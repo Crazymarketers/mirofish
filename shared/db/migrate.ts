@@ -39,5 +39,15 @@ export async function migrate(ownerUrl: string): Promise<string[]> {
 if (require.main === module) {
   const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) throw new Error("MIGRATION_DATABASE_URL is not set");
-  migrate(url).then((a) => console.log(a.length ? `Applied: ${a.join(", ")}` : "Up to date"));
+  migrate(url)
+    .then(async (a) => {
+      console.log(a.length ? `Applied: ${a.join(", ")}` : "Up to date");
+      // The database verifies the signed request context with this key (see 0001). Keep it in sync with the app's.
+      if (process.env.CONTEXT_SIGNING_KEY) {
+        const { installContextKey } = await import("./context-key");
+        await installContextKey(url, process.env.CONTEXT_SIGNING_KEY);
+        console.log("Context signing key installed");
+      }
+    })
+    .catch((e) => { console.error(e.message); process.exit(1); });
 }
