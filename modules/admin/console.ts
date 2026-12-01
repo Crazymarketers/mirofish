@@ -1,0 +1,206 @@
+import "server-only";
+import type { Queryable } from "@/shared/db/client";
+import { withDefaults, type RouteChoices } from "@/modules/integrations/routing";
+import { mockAdapter } from "@/modules/integrations/adapters/mock";
+import type { ProviderHealth } from "@/modules/integrations/contract";
+
+/**
+ * Read models for the platform console. Every function takes the platform transaction's `q`
+ * (from withPlatform after requireActor('platform.console')), so RLS applies as platform staff.
+ */
+
+export type BizStatus = "Active" | "Low balance" | "Invited" | "Suspended" | "Deleting";
+export type Biz = {
+  id: string; slug: string; name: string; city: string; country: string; planKey: string; plan: string; fee: number;
+  users: number; seats: number; owner: string; ownerId: string | null; balance: number; used: number; cost: number;
+  renews: string; status: BizStatus; suspended: boolean; deleting: boolean; deleteAfter: Date | null;
+  revenue: number; kept: number; margin: number; products: { ideas: boolean; sales: boolean }; route: RouteChoices; initials: string;
+};
+
+export type Plan = { key: string; name: string; fee: number; seats: number; credits: number; version: number };
+export type PriceBook = { version: number; unit: number; plans: Plan[]; ops: { key: string; name: string; description: string; credits: number; cost: number }[];
+  versions: { version: number; note: string; starts: string; live: boolean }[] };
+
+export async function priceBook(q: Queryable): Promise<PriceBook> {
+  const v = await q.query<{ version: number; unit_price_cents: string; note: string; starts: string }>("select * from admin.price_book order by version desc");
+  const live = v.rows[0];
+  const plans = await q.query<{ key: string; name: string; price_cents: number; seats_included: number; credits_included: number; version: number }>(
+    `select distinct on (key) key, name, price_cents, seats_included, credits_included, version, sort from admin.plans order by key, version desc`);
+  const ops = await q.query<{ key: string; name: string; description: string; credits: string; partner_cost_cents: string }>(
+    "select * from admin.operation_prices where version = (select max(version) from admin.operation_prices) order by sort");
+  return {
+    version: live?.version ?? 0,
+    unit: live ? Number(live.unit_price_cents) / 100 : 0.1,
+    plans: plans.rows.sort((a, b) => a.price_cents - b.price_cents).map((p) => ({ key: p.key, name: p.name, fee: p.price_cents / 100, seats: p.seats_included, credits: p.credits_included, version: p.version })),
+    ops: ops.rows.map((o) => ({ key: o.key, name: o.name, description: o.description, credits: Number(o.credits), cost: Number(o.partner_cost_cents) / 100 })),
+    versions: v.rows.map((r, i) => ({ version: r.version, note: r.note, starts: r.starts, live: i === 0 })),
+  };
+}
+
+/** Month window: 0 = this month, 1 = last month. */
+function monthRange(monthsAgo: number): [Date, Date] {
+  const now = new Date();
+  return [new Date(now.getFullYear(), now.getMonth() - monthsAgo, 1), new Date(now.getFullYear(), now.getMonth() - monthsAgo + 1, 1)];
+}
+
+export async function businesses(q: Queryable, opts: { from?: Date; to?: Date } = {}): Promise<Biz[]> {
+  const pb = await priceBook(q);
+  const [from, to] = opts.from && opts.to ? [opts.from, opts.to] : monthRange(0);
+  const r = await q.query(`
+    select t.id, t.slug, t.name, coalesce(t.city,'') city, coalesce(t.country,'') country, t.plan_key, t.seats, t.status, t.products, t.renews_on, t.delete_after,
+      (select count(*)::int from identity.users u where u.tenant_id = t.id and u.status <> 'disabled') users,
+      (select u.name from identity.users u where u.tenant_id = t.id and u.role = 'owner' order by u.created_at limit 1) owner,
+      (select u.id from identity.users u where u.tenant_id = t.id and u.role = 'owner' order by u.created_at limit 1) owner_id,
+      (select u.status from identity.users u where u.tenant_id = t.id and u.role = 'owner' order by u.created_at limit 1) owner_status,
+      coalesce((select sum(delta) from billing.credit_ledger l where l.tenant_id = t.id), 0)::int balance,
+      coalesce((select sum(credits) from integrations.provider_calls c where c.tenant_id = t.id and c.at >= $1 and c.at < $2), 0)::int used,
+      coalesce((select sum(cost_cents) from integrations.provider_calls c where c.tenant_id = t.id and c.at >= $1 and c.at < $2), 0)::bigint cost_cents,
+      (select choices from integrations.routing r where r.tenant_id = t.id) route
+    from identity.tenants t where t.status <> 'deleted' order by t.created_at`, [from, to]);
+  return r.rows.map((x) => {
+    const plan = pb.plans.find((p) => p.key === x.plan_key) ?? pb.plans[1];
+    const deleting = x.status === "deleting";
+    const suspended = x.status === "suspended" || deleting;
+    const invited = x.owner_status === "invited";
+    const status: BizStatus = deleting ? "Deleting" : suspended ? "Suspended" : invited ? "Invited" : x.balance < 1000 ? "Low balance" : "Active";
+    const fee = x.used ? plan.fee : 0;
+    const cost = Number(x.cost_cents) / 100;
+    const revenue = fee + x.used * pb.unit;
+    return {
+      id: x.id, slug: x.slug, name: x.name, city: x.city, country: x.country, planKey: plan.key, plan: plan.name, fee: plan.fee,
+      users: x.users, seats: x.seats, owner: x.owner ?? "—", ownerId: x.owner_id, balance: x.balance, used: x.used, cost,
+      renews: x.renews_on ? `${new Date(x.renews_on).getDate()} ${new Date(x.renews_on).toLocaleString("en-GB", { month: "short" })}` : suspended ? "Paused" : "—",
+      status, suspended, deleting, deleteAfter: x.delete_after, revenue, kept: revenue - cost, margin: revenue ? Math.round(((revenue - cost) / revenue) * 100) : 0,
+      products: { ideas: !!x.products?.ideas, sales: x.products?.sales !== false }, route: withDefaults(x.route),
+      initials: x.name.split(/\s+/).slice(0, 2).map((p: string) => p[0]).join("").toUpperCase(),
+    };
+  });
+}
+
+export function totals(list: Biz[], unit: number) {
+  const t = { revenue: 0, cost: 0, used: 0, users: 0, balance: 0, fees: 0, kept: 0, margin: 0 };
+  for (const b of list) { t.revenue += b.revenue; t.cost += b.cost; t.used += b.used; t.users += b.users; t.balance += Math.max(0, b.balance); }
+  t.fees = t.revenue - t.used * unit;
+  t.kept = t.revenue - t.cost;
+  t.margin = t.revenue ? Math.round((t.kept / t.revenue) * 100) : 0;
+  return t;
+}
+
+/** Revenue and partner cost for the last six months, from provider calls. */
+export async function monthlyRevenue(q: Queryable) {
+  const pb = await priceBook(q);
+  const out: { label: string; revenue: number; cost: number }[] = [];
+  for (let m = 5; m >= 0; m--) {
+    const [from, to] = monthRange(m);
+    const list = await businesses(q, { from, to });
+    const t = totals(list, pb.unit);
+    out.push({ label: from.toLocaleString("en-GB", { month: "short" }), revenue: t.revenue, cost: t.cost });
+  }
+  return out;
+}
+export { monthRange };
+
+export type Partner = {
+  key: string; name: string; pillar: string; seenAs: string; keyType: string; usedFor: string; backup: string; paused: boolean;
+  status: "Healthy" | "Slow" | "Paused" | "Errors"; mask: string; rotates: string; capCents: number | null; cost: number; costShare: number;
+  businesses: { id: string; name: string; used: number; role: "First choice" | "Backup" }[]; health: ProviderHealth; revoked: boolean; rotatedRecently: boolean;
+};
+
+const USES: Record<string, (r: RouteChoices) => "First choice" | "Backup" | null> = {
+  TheirStack: (r) => (r.sig.startsWith("TheirStack") ? "First choice" : null),
+  Apollo: (r) => (r.con.startsWith("Apollo") ? "First choice" : r.con.includes("→ Apollo") ? "Backup" : null),
+  Lusha: (r) => (r.con.startsWith("Lusha") ? "First choice" : r.con.includes("→ Lusha") ? "Backup" : null),
+  treg: (r) => (r.ver === "treg" ? "First choice" : null),
+  Telnyx: (r) => (r.voice === "Telnyx" ? "First choice" : null),
+  RingCentral: (r) => (r.voice === "Customer RingCentral" ? "First choice" : null),
+  OpenAI: (r) => (r.ai === "OpenAI" ? "First choice" : null),
+  Claude: (r) => (r.ai === "Claude" ? "First choice" : null),
+};
+
+export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
+  const bizs = list ?? (await businesses(q));
+  const [from, to] = monthRange(0);
+  const r = await q.query(`
+    select p.*, k.prefix, k.last4, k.rotate_by, k.created_at key_created, k.revoked_at,
+      coalesce((select sum(cost_cents) from integrations.provider_calls c where c.provider_id = p.id and c.at >= $1 and c.at < $2), 0)::bigint cost_cents
+    from integrations.providers p
+    left join lateral (select * from integrations.provider_keys k where k.provider_id = p.id order by k.created_at desc limit 1) k on true
+    order by p.sort`, [from, to]);
+  const totalCost = r.rows.reduce((a, x) => a + Number(x.cost_cents), 0) || 1;
+  return Promise.all(r.rows.map(async (x) => {
+    const health = await mockAdapter(x.key).health();
+    const revoked = !!x.revoked_at && new Date(x.revoked_at).getTime() <= Date.now();
+    const uses = USES[x.key];
+    const using = bizs.filter((b) => !b.suspended && (uses ? uses(b.route) : x.pillar === "Payments" || (x.pillar === "Marketing" && b.products.ideas)));
+    const status: Partner["status"] = x.paused ? "Paused" : health.errorRatePct >= 2 || x.status === "down" ? "Errors" : x.status === "degraded" || health.latencyMs > 2000 ? "Slow" : "Healthy";
+    return {
+      key: x.key, name: x.display_name, pillar: x.pillar, seenAs: x.business_label, keyType: x.key_type, usedFor: x.used_for, backup: x.backup, paused: x.paused,
+      status, mask: x.last4 ? `${x.prefix}••••${x.last4}` : x.key_type === "Customer sign-in" ? "Held by each business" : "Runs on our servers",
+      rotates: x.rotate_by ? new Date(x.rotate_by).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—",
+      capCents: x.spend_cap_cents ? Number(x.spend_cap_cents) : null, cost: Number(x.cost_cents) / 100, costShare: Number(x.cost_cents) / totalCost,
+      businesses: using.map((b) => ({ id: b.id, name: b.name, used: b.used, role: uses?.(b.route) ?? "First choice" })),
+      health, revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
+    };
+  }));
+}
+
+export async function openAlertCount(q: Queryable) {
+  return (await q.query<{ n: number }>("select count(*)::int n from admin.security_alerts where status in ('open','investigating')")).rows[0].n;
+}
+export async function currentIncident(q: Queryable) {
+  const r = await q.query("select * from admin.incidents order by started_at desc limit 1");
+  const inc = r.rows[0];
+  if (!inc) return null;
+  const ups = await q.query("select body, at from admin.incident_updates where incident_id = $1 order by at", [inc.id]);
+  return { id: inc.id as string, title: inc.title as string, status: inc.status as string, notify: inc.notify as boolean, summary: inc.summary as string,
+    affected: inc.affected as { tenantId: string; waiting: number }[], startedAt: inc.started_at as Date, updates: ups.rows as { body: string; at: Date }[] };
+}
+
+export type Alert = { id: string; tenantId: string | null; kind: string; label: string; severity: "High" | "Medium" | "Low" | "Critical"; summary: string;
+  status: "Open" | "Investigating" | "Closed"; who: string; ip: string; location: string; at: Date; timeline: [string, string][]; userId: string | null; signedOut: boolean };
+const SEV: Record<string, Alert["severity"]> = { high: "High", medium: "Medium", low: "Low", critical: "Critical" };
+const KIND_LABEL: Record<string, string> = { mass_export: "Mass export", unusual_login: "Unusual login", failed_permission_check: "Failed permission checks", brute_force: "Failed logins", key_leak: "Key leak" };
+export async function alerts(q: Queryable): Promise<Alert[]> {
+  const r = await q.query("select * from admin.security_alerts order by created_at desc");
+  return r.rows.map((a) => ({
+    id: a.id, tenantId: a.tenant_id, kind: a.kind, label: a.detail?.label ?? KIND_LABEL[a.kind] ?? a.kind, severity: SEV[a.severity] ?? "Low", summary: a.summary,
+    status: a.status === "open" ? "Open" : a.status === "investigating" ? "Investigating" : "Closed",
+    who: a.detail?.who ?? (a.detail?.role ? `Someone · ${a.detail.role}` : "Unknown"), ip: a.detail?.ip ?? "—", location: a.detail?.location ?? "—",
+    at: a.created_at, timeline: a.detail?.timeline ?? [], userId: a.detail?.userId ?? null, signedOut: !!a.detail?.signedOut,
+  }));
+}
+
+export type AuditRow = { id: string; at: Date; who: string; kind: "Staff" | "Business" | "System"; action: string; business: string; tenantId: string | null;
+  reason: string; field: string; before: string; after: string; ip: string };
+
+const ACTION_LABEL: Record<string, string> = {
+  "routing.changed": "Routing changed", "campaign.approved": "Campaign approved", "routing.failover_started": "Failover started",
+  "credits.promo_added": "Promotional credits added", "support_access.requested": "Support access requested", "billing.payment_failed": "Payment failed",
+  "business.suspended": "Business suspended", "business.reactivated": "Business reactivated", "pricing.published": "Pricing version published",
+  "business.created": "Business created", "business.deletion_started": "Business deletion started", "business.restored": "Business restored",
+  "plan.changed": "Plan changed", "seats.changed": "Seat limit changed", "credits.added": "Credits added", "credits.corrected": "Credits corrected",
+  "credits.refunded": "Credits refunded", "owner.changed": "Owner changed", "product.turned_on": "Product turned on", "product.turned_off": "Product turned off",
+  "price.changed": "Price changed", "provider.paused": "Provider paused", "provider.resumed": "Provider resumed", "key.rotated": "Key rotated",
+  "key.revoked": "Key revoked", "key.restored": "Key restored", "cap.set": "Spending cap set", "delivery.resent": "Delivery sent again",
+  "deliveries.resent": "Deliveries sent again", "job.retried": "Job retried", "jobs.retried": "Jobs retried", "queue.paused": "Queue paused", "queue.resumed": "Queue resumed",
+  "routing.default_applied": "Default routing applied", "routing.rule_changed": "Routing rule changed", "support_access.cancelled": "Access request cancelled",
+  "support_access.approved": "Access approved by owner (simulated)", "support_access.opened": "Support session opened", "support_access.ended": "Support session ended",
+  "security.alert_taken": "Security alert taken", "security.alert_closed": "Security alert closed", "security.alert_reopened": "Security alert reopened",
+  "security.signed_out": "Person signed out", "incident.update": "Incident update", "incident.status": "Incident status changed", "incident.notify": "Incident notices changed",
+  "audit.exported": "Audit log exported", "security.permission_denied": "Permission refused", "auth.signed_in": "Signed in", "auth.signed_out": "Signed out",
+  "auth.mfa_enabled": "Sign-in codes set up", "action.undone": "Undone",
+};
+export const actionLabel = (a: string) => ACTION_LABEL[a] ?? a.replace(/[._]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+export async function auditRows(q: Queryable, limit = 500): Promise<AuditRow[]> {
+  const r = await q.query(`
+    select a.id, a.at, a.actor_role, a.action, a.reason, a.ip, a.metadata, a.tenant_id, u.name actor_name, t.name tenant_name
+    from platform.audit_log a left join identity.users u on u.id = a.actor_user_id left join identity.tenants t on t.id = a.tenant_id
+    order by a.at desc, a.id desc limit $1`, [limit]);
+  return r.rows.map((a) => ({
+    id: String(a.id), at: a.at, who: a.actor_name ?? (a.actor_role === "system" ? "System" : a.metadata?.actorName ?? "Unknown"),
+    kind: a.actor_role === "super_admin" ? "Staff" : a.actor_role === "system" || !a.actor_role ? "System" : "Business",
+    action: a.metadata?.label ?? actionLabel(a.action), business: a.tenant_name ?? "All businesses", tenantId: a.tenant_id, reason: a.reason ?? "—",
+    field: a.metadata?.field ?? "—", before: a.metadata?.before ?? "—", after: a.metadata?.after ?? "—", ip: a.ip ?? "—",
+  }));
+}
