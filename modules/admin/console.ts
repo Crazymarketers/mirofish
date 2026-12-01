@@ -59,7 +59,7 @@ export async function businesses(q: Queryable, opts: { from?: Date; to?: Date } 
       (select choices from integrations.routing r where r.tenant_id = t.id) route
     from identity.tenants t where t.status <> 'deleted' order by t.created_at`, [from, to]);
   return r.rows.map((x) => {
-    const plan = pb.plans.find((p) => p.key === x.plan_key) ?? pb.plans[1];
+    const plan = pb.plans.find((p) => p.key === x.plan_key) ?? pb.plans[1] ?? pb.plans[0] ?? { key: x.plan_key ?? "none", name: "No plan", fee: 0, seats: x.seats, credits: 0, version: 0 };
     const deleting = x.status === "deleting";
     const suspended = x.status === "suspended" || deleting;
     const invited = x.owner_status === "invited";
@@ -193,11 +193,12 @@ const ACTION_LABEL: Record<string, string> = {
 };
 export const actionLabel = (a: string) => ACTION_LABEL[a] ?? a.replace(/[._]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
-export async function auditRows(q: Queryable, limit = 500): Promise<AuditRow[]> {
+export async function auditRows(q: Queryable, limit = 500, opts: { tenantId?: string } = {}): Promise<AuditRow[]> {
   const r = await q.query(`
     select a.id, a.at, a.actor_role, a.action, a.reason, a.ip, a.metadata, a.tenant_id, u.name actor_name, t.name tenant_name
     from platform.audit_log a left join identity.users u on u.id = a.actor_user_id left join identity.tenants t on t.id = a.tenant_id
-    order by a.at desc, a.id desc limit $1`, [limit]);
+    where ($2::uuid is null or a.tenant_id = $2)
+    order by a.at desc, a.id desc limit $1`, [limit, opts.tenantId ?? null]);
   return r.rows.map((a) => ({
     id: String(a.id), at: a.at, who: a.actor_name ?? (a.actor_role === "system" ? "System" : a.metadata?.actorName ?? "Unknown"),
     kind: a.actor_role === "super_admin" ? "Staff" : a.actor_role === "system" || !a.actor_role ? "System" : "Business",
@@ -213,4 +214,32 @@ export async function costByProvider(q: Queryable, from: Date, to: Date) {
     left join integrations.provider_calls c on c.provider_id = p.id and c.at >= $1 and c.at < $2
     group by p.id order by p.sort`, [from, to]);
   return r.rows.map((x) => ({ name: x.name, pillar: x.pillar, cost: Number(x.cents) / 100 })).filter((x) => x.cost > 0).sort((a, b) => b.cost - a.cost);
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ROLE_NAME: Record<string, string> = { owner: "Owner", cmo: "CMO", sales: "Sales" };
+export type Person = { id: string; name: string; role: string; lastSeen: Date | null; mfa: boolean; status: "Active" | "Invited" | "Signed out" | "Disabled" };
+export type BizDetail = { biz: Biz; people: Person[]; usage: { label: string; credits: number }[]; failedJobs: number; openAlerts: number; activity: AuditRow[] };
+
+/** One business for the console detail page. Returns null for an unknown or malformed id. */
+export async function businessDetail(q: Queryable, id: string, opts: { from?: Date; to?: Date } = {}): Promise<BizDetail | null> {
+  if (!UUID.test(id)) return null;
+  const biz = (await businesses(q, opts)).find((b) => b.id === id);
+  if (!biz) return null;
+  const [from, to] = opts.from && opts.to ? [opts.from, opts.to] : monthRange(0);
+  const ppl = await q.query(`select id, name, role, status, mfa_enabled, last_login_at from identity.users where tenant_id = $1
+    order by (role = 'owner') desc, status, name`, [id]);
+  const use = await q.query(`select coalesce(o.name, c.operation) label, sum(c.credits)::int credits from integrations.provider_calls c
+    left join admin.operation_prices o on o.key = c.operation and o.version = (select max(version) from admin.operation_prices)
+    where c.tenant_id = $1 and c.at >= $2 and c.at < $3 and c.credits > 0 group by 1 order by 2 desc`, [id, from, to]);
+  const jobs = await q.query("select count(*)::int n from platform.failed_jobs where tenant_id = $1 and status = 'failed'", [id]);
+  const al = await q.query("select count(*)::int n from admin.security_alerts where tenant_id = $1 and status = 'open'", [id]);
+  return {
+    biz,
+    people: ppl.rows.map((u) => ({ id: u.id, name: u.name, role: ROLE_NAME[u.role] ?? u.role, lastSeen: u.last_login_at, mfa: u.mfa_enabled,
+      status: u.status === "invited" ? "Invited" : u.status === "disabled" ? "Disabled" : biz.suspended ? "Signed out" : "Active" })),
+    usage: use.rows.map((u) => ({ label: u.label, credits: u.credits })),
+    failedJobs: jobs.rows[0].n, openAlerts: al.rows[0].n,
+    activity: await auditRows(q, 100, { tenantId: id }),
+  };
 }

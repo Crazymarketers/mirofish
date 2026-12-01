@@ -9,4 +9,5 @@
   .pc .li{flex-wrap:wrap}
   .pc .li>.grow{flex:1 1 calc(100% - 140px);min-width:0}
 }
+.pc .tbl-wrap{position:relative} /* keeps visually hidden headers inside the scroll area */
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
