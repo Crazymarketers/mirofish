@@ -11,12 +11,11 @@
     "test:watch": "vitest",
     "db:migrate": "tsx shared/db/migrate.ts",
     "db:seed": "tsx shared/db/seed.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
     "next": "16.4.6",
-    "otplib": "^13.6.0",
     "pg": "^8.23.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",

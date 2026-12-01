@@ -1,0 +1,65 @@
+import "server-only";
+import { withAnonymous } from "@/shared/db/tenant";
+import { hashToken, newToken } from "@/shared/security/crypto";
+import type { Role } from "./permissions";
+
+export const SESSION = { absoluteHours: 8, idleMinutes: 30, pendingMinutes: 10, cookie: "__Host-mf_session" } as const;
+/** Roles that must pass MFA before they get a session (brief: super admin and owners). */
+export const MFA_REQUIRED: readonly Role[] = ["super_admin", "owner"];
+
+export type SessionUser = {
+  sessionId: string; userId: string; tenantId: string | null; role: Role; name: string; email: string;
+};
+
+export async function createSession(
+  userId: string,
+  meta: { ip: string; userAgent: string; mfaPassed: boolean; pending?: boolean },
+): Promise<{ token: string; expiresAt: Date }> {
+  const token = newToken();
+  const ms = meta.pending ? SESSION.pendingMinutes * 60_000 : SESSION.absoluteHours * 3_600_000;
+  const expiresAt = new Date(Date.now() + ms);
+  await withAnonymous((q) =>
+    q.query("select identity.create_session($1, $2, $3, $4, $5, $6)", [
+      userId, hashToken(token), meta.mfaPassed, meta.ip, meta.userAgent.slice(0, 400), expiresAt,
+    ]),
+  );
+  return { token, expiresAt };
+}
+
+type Row = {
+  session_id: string; user_id: string; tenant_id: string | null; role: Role; name: string; email: string;
+  mfa_passed: boolean; expires_at: Date; last_seen_at: Date; revoked_at: Date | null;
+  user_status: string; tenant_status: string | null; mfa_enabled: boolean;
+};
+
+/** Raw row for a token, with no validity checks. Used by the MFA step on pending tokens. */
+export async function lookupToken(token: string): Promise<Row | null> {
+  const r = await withAnonymous((q) => q.query<Row>("select * from identity.session_lookup($1)", [hashToken(token)]));
+  return r.rows[0] ?? null;
+}
+
+export function isLive(s: Row, now = Date.now()): boolean {
+  if (s.revoked_at) return false;
+  if (new Date(s.expires_at).getTime() <= now) return false;
+  if (new Date(s.last_seen_at).getTime() < now - SESSION.idleMinutes * 60_000) return false;
+  return true;
+}
+
+export async function getSession(token: string | undefined | null): Promise<SessionUser | null> {
+  if (!token || token.length > 200) return null;
+  const s = await lookupToken(token);
+  if (!s || !isLive(s)) return null;
+  if (s.user_status !== "active") return null;
+  if (s.role !== "super_admin" && s.tenant_status !== "active") return null;
+  if ((MFA_REQUIRED.includes(s.role) || s.mfa_enabled) && !s.mfa_passed) return null;
+  await withAnonymous((q) => q.query("select identity.touch_session($1)", [s.session_id]));
+  return { sessionId: s.session_id, userId: s.user_id, tenantId: s.tenant_id, role: s.role, name: s.name, email: s.email };
+}
+
+export async function revokeSession(token: string): Promise<void> {
+  await withAnonymous((q) => q.query("select identity.revoke_session_by_hash($1)", [hashToken(token)]));
+}
+
+export async function revokeAllSessions(userId: string): Promise<void> {
+  await withAnonymous((q) => q.query("select identity.revoke_all_sessions($1)", [userId]));
+}
