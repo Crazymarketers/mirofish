@@ -1,0 +1,152 @@
+import { describe, it, expect, beforeAll } from "vitest";
+import { Client } from "pg";
+import { withTenant, withPlatform, withAnonymous } from "@/shared/db/tenant";
+import { twoTenants, PLATFORM_ACTOR } from "../helpers/fixtures";
+
+const TENANT_TABLES = [
+  "identity.users",
+  "identity.sessions",
+  "identity.invitations",
+  "platform.audit_log",
+  "billing.credit_ledger",
+  "admin.support_access",
+];
+const PLATFORM_ONLY = [
+  "integrations.providers",
+  "integrations.provider_keys",
+  "integrations.routing",
+  "integrations.provider_calls",
+  "admin.security_alerts",
+  "admin.incidents",
+  "identity.login_attempts",
+];
+
+let f: Awaited<ReturnType<typeof twoTenants>>;
+const asA = () => ({ tenantId: f.a, userId: f.ownerA, role: "owner" as const });
+
+beforeAll(async () => {
+  f = await twoTenants();
+});
+
+describe("tenant isolation (row-level security)", () => {
+  it.each(TENANT_TABLES)("tenant A sees only its own rows in %s", async (table) => {
+    const rows = await withTenant(asA(), (q) => q.query(`select tenant_id from ${table}`));
+    expect(rows.rowCount).toBeGreaterThan(0);
+    expect(new Set(rows.rows.map((r) => r.tenant_id))).toEqual(new Set([f.a]));
+  });
+
+  it("tenant A sees only its own business row", async () => {
+    const rows = await withTenant(asA(), (q) => q.query("select id from identity.tenants"));
+    expect(rows.rows.map((r) => r.id)).toEqual([f.a]);
+  });
+
+  it("tenant A cannot insert a row for tenant B", async () => {
+    await expect(
+      withTenant(asA(), (q) =>
+        q.query("insert into billing.credit_ledger(tenant_id, delta, reason, actor_user_id) values ($1, 999, 'steal', $2)", [f.b, f.ownerA]),
+      ),
+    ).rejects.toThrow(/row-level security/);
+  });
+
+  it("tenant A cannot move its own row into tenant B", async () => {
+    await expect(
+      withTenant(asA(), (q) => q.query("update identity.users set tenant_id = $1 where id = $2", [f.b, f.ownerA])),
+    ).rejects.toThrow(/row-level security/);
+  });
+
+  it("tenant A updating or deleting tenant B's rows affects nothing", async () => {
+    const upd = await withTenant(asA(), (q) => q.query("update identity.users set name = 'hacked' where tenant_id = $1", [f.b]));
+    const del = await withTenant(asA(), (q) => q.query("delete from identity.invitations where tenant_id = $1", [f.b]));
+    expect(upd.rowCount).toBe(0);
+    expect(del.rowCount).toBe(0);
+    const still = await withPlatform(PLATFORM_ACTOR, (q) => q.query("select name from identity.users where id = $1", [f.ownerB]));
+    expect(still.rows[0].name).not.toBe("hacked");
+  });
+
+  it.each(PLATFORM_ONLY)("a business can never read platform-only table %s", async (table) => {
+    const rows = await withTenant(asA(), (q) => q.query(`select * from ${table}`));
+    expect(rows.rowCount).toBe(0);
+  });
+
+  it("the platform context sees every business", async () => {
+    const rows = await withPlatform(PLATFORM_ACTOR, (q) => q.query("select distinct tenant_id from billing.credit_ledger"));
+    const ids = rows.rows.map((r) => r.tenant_id);
+    expect(ids).toEqual(expect.arrayContaining([f.a, f.b]));
+  });
+
+  it.each([...TENANT_TABLES, ...PLATFORM_ONLY, "identity.tenants"])("an anonymous context sees nothing in %s", async (table) => {
+    const rows = await withAnonymous((q) => q.query(`select * from ${table}`));
+    expect(rows.rowCount).toBe(0);
+  });
+
+  it("a spoofed platform flag without the platform context is ignored", async () => {
+    const rows = await withTenant(asA(), async (q) => {
+      await q.query("select set_config('app.role', 'super_admin', true)");
+      return q.query("select distinct tenant_id from billing.credit_ledger");
+    });
+    expect(rows.rows.map((r) => r.tenant_id)).toEqual([f.a]);
+  });
+
+  it("a forged unsigned platform context is ignored", async () => {
+    const forged = Buffer.from(JSON.stringify({ t: null, u: f.ownerA, r: "super_admin" })).toString("base64") + ".deadbeef";
+    const rows = await withAnonymous(async (q) => {
+      await q.query("select set_config('app.ctx', $1, true)", [forged]);
+      return q.query("select * from billing.credit_ledger");
+    });
+    expect(rows.rowCount).toBe(0);
+  });
+
+  it("settings do not leak between transactions on the same pooled connection", async () => {
+    await withTenant(asA(), (q) => q.query("select 1"));
+    const rows = await withAnonymous((q) => q.query("select * from billing.credit_ledger"));
+    expect(rows.rowCount).toBe(0);
+  });
+});
+
+describe("database roles and RLS coverage", () => {
+  it("the app role cannot bypass RLS and owns no tables", async () => {
+    const c = new Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+    await c.connect();
+    try {
+      const r = await c.query("select rolsuper, rolbypassrls from pg_roles where rolname = 'mirofish_app'");
+      expect(r.rows[0]).toEqual({ rolsuper: false, rolbypassrls: false });
+      const owned = await c.query(
+        "select count(*)::int as n from pg_class c join pg_roles r on r.oid = c.relowner where r.rolname = 'mirofish_app' and c.relkind = 'r'",
+      );
+      expect(owned.rows[0].n).toBe(0);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it("every table in every module schema has RLS enabled and forced", async () => {
+    const c = new Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+    await c.connect();
+    try {
+      const r = await c.query(`
+        select n.nspname || '.' || c.relname as t, c.relrowsecurity as on, c.relforcerowsecurity as forced
+        from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where c.relkind = 'r' and n.nspname in ('identity','platform','admin','billing','integrations')`);
+      expect(r.rowCount).toBeGreaterThan(10);
+      const bad = r.rows.filter((x) => !x.on || !x.forced).map((x) => x.t);
+      expect(bad).toEqual([]);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it("every tenant-owned table has a tenant_id column", async () => {
+    const c = new Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+    await c.connect();
+    try {
+      const r = await c.query(`
+        select table_schema || '.' || table_name as t from information_schema.tables
+        where table_schema in ('identity','platform','admin','billing','integrations') and table_type = 'BASE TABLE'
+          and table_schema || '.' || table_name not in ('identity.tenants','admin.plans','admin.incidents','admin.incident_updates','integrations.providers','integrations.provider_keys')
+          and not exists (select 1 from information_schema.columns c where c.table_schema = tables.table_schema and c.table_name = tables.table_name and c.column_name = 'tenant_id')`);
+      expect(r.rows.map((x) => x.t)).toEqual([]);
+    } finally {
+      await c.end();
+    }
+  });
+});

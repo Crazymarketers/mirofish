@@ -1,0 +1,57 @@
+import { Client } from "pg";
+
+/**
+ * Creates the database and the two roles. Run once per environment as a superuser
+ * (local dev, CI). On Supabase, run the same statements in the SQL editor.
+ */
+export async function bootstrap(opts: {
+  superuserUrl: string;
+  database: string;
+  ownerPassword: string;
+  appPassword: string;
+  dropExisting?: boolean;
+}) {
+  const su = new Client({ connectionString: opts.superuserUrl });
+  await su.connect();
+  try {
+    const q = (s: string) => su.query(s);
+    const lit = (s: string) => `'${s.replace(/'/g, "''")}'`;
+    const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
+    for (const [role, pw, extra] of [
+      // The owner runs migrations and owns security-definer functions, so it bypasses RLS.
+      // It is never used by the running app.
+      ["mirofish_owner", opts.ownerPassword, " BYPASSRLS"],
+      ["mirofish_app", opts.appPassword, " NOCREATEDB NOCREATEROLE"],
+    ] as const) {
+      const exists = await su.query("select 1 from pg_roles where rolname = $1", [role]);
+      if (exists.rowCount === 0) {
+        await q(`CREATE ROLE ${role} LOGIN NOSUPERUSER${extra.includes("BYPASSRLS") ? "" : " NOBYPASSRLS"}${extra} PASSWORD ${lit(pw)}`);
+      } else {
+        await q(`ALTER ROLE ${role} LOGIN NOSUPERUSER${extra.includes("BYPASSRLS") ? " BYPASSRLS" : " NOBYPASSRLS"} PASSWORD ${lit(pw)}`);
+      }
+    }
+    if (opts.dropExisting) {
+      await q(`DROP DATABASE IF EXISTS ${ident(opts.database)} WITH (FORCE)`);
+    }
+    const db = await su.query("select 1 from pg_database where datname = $1", [opts.database]);
+    if (db.rowCount === 0) {
+      await q(`CREATE DATABASE ${ident(opts.database)} OWNER mirofish_owner`);
+    }
+  } finally {
+    await su.end();
+  }
+  // Lock down the public schema in the new database.
+  const url = new URL(opts.superuserUrl);
+  url.pathname = `/${opts.database}`;
+  const c = new Client({ connectionString: url.toString() });
+  await c.connect();
+  try {
+    await c.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
+    await c.query("GRANT USAGE ON SCHEMA public TO mirofish_owner, mirofish_app");
+    await c.query("GRANT CREATE ON SCHEMA public TO mirofish_owner");
+    await c.query('CREATE EXTENSION IF NOT EXISTS citext');
+    await c.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+  } finally {
+    await c.end();
+  }
+}

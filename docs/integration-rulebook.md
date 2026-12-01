@@ -1,0 +1,170 @@
+
+## MiroFish Integration Rulebook
+
+No integration goes live until it passes every rule below and the checklist at the end is signed off. Not legal advice; have a lawyer confirm the legal sections before launch.
+
+### 1. Legal and contract rules
+- Read the provider's terms of service and API terms before writing any code.
+- Confirm in writing what the license allows: storing data, how long, reselling or sharing with clients, using it to train or improve models.
+- If storing or reselling is not allowed, get a reseller or partner agreement first, or do not cache that provider's data.
+- Record the contract, its limits and its renewal date in the integration register.
+- Never work around a provider's limits, detection or audit rights.
+
+### 2. Privacy and data rules
+- Every stored contact keeps its source, date retrieved and last verified date.
+- Honor opt-out and deletion requests across all tenants within 30 days (GDPR, CCPA, Nigeria NDPA).
+- Keep a suppression list: anyone who opts out is never contacted again by any client.
+- Collect only the fields the feature needs.
+- Personal data is encrypted at rest and in transit.
+- Each business's call notes, transcripts and outcomes stay inside its own tenant.
+
+### 3. Communication compliance rules
+
+#### Calls
+- Play a recording disclosure at the start of every recorded or transcribed call ("This call may be recorded").
+- Treat transcripts exactly like recordings.
+- Check the National Do Not Call Registry and the internal suppression list before dialing.
+- No autodialing or prerecorded calls to mobile numbers without prior consent (TCPA).
+- Respect calling hours: 8am to 9pm in the recipient's local time.
+- Register caller IDs (STIR/SHAKEN) and rotate or retire numbers flagged as spam.
+
+#### Texts
+- Register business texting with carriers (A2P 10DLC) before sending.
+- Text only people who gave consent; honor STOP immediately.
+
+#### Email
+- Every sales email has a working unsubscribe link and a physical business address (CAN-SPAM).
+- No misleading subject lines or sender names.
+- Each client domain must have SPF, DKIM and DMARC set up before sending.
+- Warm up new sending accounts gradually and enforce daily sending limits.
+
+### 4. Technical rules
+- One adapter per provider, behind a shared contract; the rest of the app never calls a provider directly.
+- Normalize every response into MiroFish's own data model.
+- Cache-first: check MiroFish's data store before calling a provider, where the license allows caching.
+- All calls run as background jobs with timeouts, retries with backoff, and rate limits below the provider's cap.
+- Circuit breaker: when a provider fails, fall back to another provider or cached data and alert the super admin.
+- Log every call: tenant, user, provider, cost, result, time. Never log secrets or full personal data.
+- Track credit usage per tenant so billing always matches provider cost plus margin.
+- Webhooks are verified by signature before processing.
+- Version the adapter; changes ship behind a feature flag and can be rolled back.
+
+### 5. Security rules
+- API keys live in a secrets vault, server-side only, visible and editable only by the super admin.
+- Rotate keys at least every 90 days and immediately after any suspected leak.
+- Use the least-privileged scope the provider offers.
+- Treat all provider data as untrusted: validate it, and guard AI features against prompt injection hidden in imported text.
+- Alert on unusual volume, failed authentication or mass exports.
+
+### 6. Integration register
+
+Provider
+
+Purpose
+
+Data stored
+
+License allows caching/resale
+
+Compliance needs
+
+Status
+
+Apollo
+
+Contacts, companies
+
+Contacts, companies
+
+To confirm
+
+Privacy, suppression
+
+Planned
+
+Lusha
+
+Contacts, phones
+
+Contacts, phones
+
+To confirm
+
+Privacy, DNC
+
+Planned
+
+TheirStack
+
+Tech stack, jobs
+
+Company signals
+
+To confirm
+
+Privacy
+
+Planned
+
+Treg
+
+To define
+
+To define
+
+To confirm
+
+To define
+
+Planned
+
+RingCentral (or other)
+
+Calls, recording, transcripts
+
+Call logs, transcripts
+
+To confirm
+
+TCPA, recording consent, DNC
+
+Under consideration
+
+Stripe
+
+Payments
+
+Customer and billing IDs only
+
+Yes
+
+PCI (handled by Stripe)
+
+Planned
+
+Meta, Google Ads
+
+Ads (research phase)
+
+Campaign results
+
+To confirm
+
+Platform ad policies
+
+Later
+
+### 7. Go-live checklist (every integration)
+- ☐ Terms reviewed; caching and resale rights confirmed in writing
+- ☐ Entry added to the integration register
+- ☐ Adapter built behind the shared contract
+- ☐ Data normalized; source and dates stored
+- ☐ Cache-first logic added (if license allows)
+- ☐ Retries, rate limits, timeouts and circuit breaker in place
+- ☐ Keys in vault; least-privilege scope; rotation scheduled
+- ☐ Opt-out, deletion and suppression list connected
+- ☐ Call, text and email compliance rules applied where relevant
+- ☐ Usage and credit tracking per tenant tested
+- ☐ Tenant isolation and permission tests passing
+- ☐ Monitoring and alerts live
+- ☐ Super admin sign-off
