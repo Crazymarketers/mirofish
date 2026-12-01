@@ -1,7 +1,8 @@
 import "server-only";
 import { withAnonymous } from "@/shared/db/tenant";
 import { checkLock, recordAttempt } from "@/shared/security/rate-limit";
-import { decryptSecret, encryptSecret } from "@/shared/security/crypto";
+import { randomInt } from "node:crypto";
+import { decryptSecret, encryptSecret, hashToken } from "@/shared/security/crypto";
 import { hashPassword, verifyPassword } from "./passwords";
 import { createSession, isLive, lookupToken, MFA_REQUIRED, revokeSession } from "./sessions";
 import { newTotpSecret, otpauthUrl, verifyTotp } from "./totp";
@@ -15,12 +16,16 @@ export type SignInResult =
   | { status: "suspended" };
 
 export type MfaResult =
-  | { status: "ok"; token: string; expiresAt: Date; role: Role }
-  | { status: "invalid_code" }
+  | { status: "ok"; token: string; expiresAt: Date; role: Role; recoveryCodes?: string[] }
+  | { status: "invalid_code"; triesLeft?: number }
   | { status: "expired" }
   | { status: "locked"; until: Date };
 
 type Meta = { ip: string; ua: string };
+
+/** Design copy: "There were 3 codes that didn't match … It opens again in 15 minutes." */
+export const MFA_CODE_LOCK = { max: 3, minutes: 15 } as const;
+const RECOVERY_COUNT = 8;
 
 let dummyHash: Promise<string> | null = null;
 /** Verify against a fixed hash when the email is unknown, so timing doesn't reveal which emails exist. */
@@ -28,7 +33,7 @@ function dummy() { return (dummyHash ??= hashPassword("not-a-real-password-" + M
 
 type LoginRow = {
   id: string; tenant_id: string | null; role: Role; name: string; password_hash: string; mfa_enabled: boolean;
-  status: string; tenant_status: string | null;
+  status: string; tenant_status: string | null; locked_until: Date | null;
 };
 
 export async function signIn(input: { email: string; password: string; ip: string; ua: string }): Promise<SignInResult> {
@@ -43,6 +48,7 @@ export async function signIn(input: { email: string; password: string; ip: strin
     await recordAttempt(email, input.ip, false);
     return { status: "invalid" };
   }
+  if (u.locked_until && new Date(u.locked_until).getTime() > Date.now()) return { status: "locked", until: new Date(u.locked_until) };
   if (u.role !== "super_admin" && u.tenant_status !== "active") return { status: "suspended" };
 
   const meta = { ip: input.ip, userAgent: input.ua };
@@ -91,11 +97,49 @@ async function checkCode(pendingToken: string, code: string, meta: Meta, wantEna
     : null;
   const spent = step !== null && (await withAnonymous((q) =>
     q.query<{ ok: boolean }>("select identity.use_mfa_step($1, $2) ok", [s.user_id, step]))).rows[0].ok;
-  if (!spent) {
-    await recordAttempt(s.email, meta.ip, false);
-    return { status: "invalid_code" };
-  }
+  if (!spent) return codeFailed(s.session_id, s.email, meta);
   // New token after the second factor: the pending token can't be replayed (no session fixation).
+  await revokeSession(pendingToken);
+  const out = await finish(s.user_id, s.role, s.email, { ip: meta.ip, userAgent: meta.ua });
+  return wantEnabled ? out : { ...out, recoveryCodes: await newRecoveryCodes(s.user_id) };
+}
+
+async function codeFailed(sessionId: string, email: string, meta: Meta): Promise<MfaResult> {
+  await recordAttempt(email, meta.ip, false);
+  const r = await withAnonymous((q) =>
+    q.query<{ failures: number; locked_until: Date | null }>("select * from identity.code_failed($1, $2, $3)",
+      [sessionId, MFA_CODE_LOCK.max, MFA_CODE_LOCK.minutes]));
+  const { failures, locked_until } = r.rows[0];
+  if (locked_until) return { status: "locked", until: new Date(locked_until) };
+  return { status: "invalid_code", triesLeft: MFA_CODE_LOCK.max - failures };
+}
+
+const RC_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+function normaliseRecovery(code: string) {
+  const c = code.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  return c.length === 8 ? `${c.slice(0, 4)}-${c.slice(4)}` : null;
+}
+
+/** Makes 8 fresh one-time codes, stores only their hashes, and returns them to show once. */
+export async function newRecoveryCodes(userId: string): Promise<string[]> {
+  const codes = Array.from({ length: RECOVERY_COUNT }, () => {
+    const raw = Array.from({ length: 8 }, () => RC_ALPHABET[randomInt(RC_ALPHABET.length)]).join("");
+    return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+  });
+  await withAnonymous((q) => q.query("select identity.replace_recovery_codes($1, $2)", [userId, codes.map(hashToken)]));
+  return codes;
+}
+
+/** Signs in with a recovery code instead of the authenticator app. Each code works once. */
+export async function useRecoveryCode(pendingToken: string, code: string, meta: Meta): Promise<MfaResult> {
+  const s = await lookupToken(pendingToken);
+  if (!s || !isLive(s) || s.mfa_passed || s.user_status !== "active" || !s.mfa_enabled) return { status: "expired" };
+  const lock = await checkLock(s.email, meta.ip);
+  if (lock.locked) return { status: "locked", until: lock.until! };
+  const norm = normaliseRecovery(code);
+  const ok = norm !== null && (await withAnonymous((q) =>
+    q.query<{ ok: boolean }>("select identity.use_recovery_code($1, $2) ok", [s.user_id, hashToken(norm)]))).rows[0].ok;
+  if (!ok) return codeFailed(s.session_id, s.email, meta);
   await revokeSession(pendingToken);
   return finish(s.user_id, s.role, s.email, { ip: meta.ip, userAgent: meta.ua });
 }

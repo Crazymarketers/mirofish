@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { signIn, completeMfa, beginMfaEnrollment, confirmMfa } from "@/modules/identity/login";
+import { signIn, completeMfa, beginMfaEnrollment, confirmMfa, useRecoveryCode, MFA_CODE_LOCK } from "@/modules/identity/login";
 import { getSession } from "@/modules/identity/sessions";
 import { hashPassword } from "@/modules/identity/passwords";
 import { totpAt } from "@/modules/identity/totp";
@@ -71,7 +71,7 @@ describe("signIn", () => {
     const second = await signIn({ email: u.email, password: PW, ip: addr, ua });
     expect(second.status).toBe("mfa_required");
     if (second.status !== "mfa_required") return;
-    expect(await completeMfa(second.pendingToken, "000000", { ip: addr, ua })).toEqual({ status: "invalid_code" });
+    expect(await completeMfa(second.pendingToken, "000000", { ip: addr, ua })).toMatchObject({ status: "invalid_code" });
     const fails = await withPlatform(PLATFORM_ACTOR, (q) =>
       q.query("select count(*)::int n from identity.login_attempts where email = $1 and not success", [u.email]));
     expect(fails.rows[0].n).toBeGreaterThanOrEqual(1);
@@ -99,5 +99,46 @@ describe("signIn", () => {
     const u = await user("sales", t);
     await withPlatform(PLATFORM_ACTOR, (q) => q.query("update identity.users set status='disabled' where id=$1", [u.id]));
     expect(await signIn({ email: u.email, password: PW, ip: ip(), ua })).toEqual({ status: "invalid" });
+  });});
+
+describe("second factor details from the design", () => {
+  async function enrolledOwner() {
+    const t = await makeTenant();
+    const u = await user("owner", t);
+    const first = await signIn({ email: u.email, password: PW, ip: ip(), ua });
+    if (first.status !== "mfa_setup_required") throw new Error(first.status);
+    const { secret } = await beginMfaEnrollment(u.id);
+    const done = await confirmMfa(u.id, first.pendingToken, totpAt(secret, Date.now()));
+    if (done.status !== "ok") throw new Error(done.status);
+    return { ...u, secret, recoveryCodes: done.recoveryCodes! };
+  }
+
+  it("enrolment hands out 8 recovery codes once", async () => {
+    const u = await enrolledOwner();
+    expect(u.recoveryCodes).toHaveLength(8);
+    expect(new Set(u.recoveryCodes).size).toBe(8);
+    for (const c of u.recoveryCodes) expect(c).toMatch(/^[a-z0-9]{4}-[a-z0-9]{4}$/);
+  });
+
+  it("a recovery code signs in once and is then spent", async () => {
+    const u = await enrolledOwner();
+    const a = await signIn({ email: u.email, password: PW, ip: ip(), ua });
+    if (a.status !== "mfa_required") throw new Error(a.status);
+    expect((await useRecoveryCode(a.pendingToken, u.recoveryCodes[0].toUpperCase(), { ip: ip(), ua })).status).toBe("ok");
+    const b = await signIn({ email: u.email, password: PW, ip: ip(), ua });
+    if (b.status !== "mfa_required") throw new Error(b.status);
+    expect(await useRecoveryCode(b.pendingToken, u.recoveryCodes[0], { ip: ip(), ua })).toMatchObject({ status: "invalid_code" });
+  });
+
+  it(`${MFA_CODE_LOCK.max} wrong codes pause sign-in for ${MFA_CODE_LOCK.minutes} minutes`, async () => {
+    const u = await enrolledOwner();
+    const a = await signIn({ email: u.email, password: PW, ip: ip(), ua });
+    if (a.status !== "mfa_required") throw new Error(a.status);
+    expect(await completeMfa(a.pendingToken, "000000", { ip: ip(), ua })).toEqual({ status: "invalid_code", triesLeft: 2 });
+    expect(await completeMfa(a.pendingToken, "000000", { ip: ip(), ua })).toEqual({ status: "invalid_code", triesLeft: 1 });
+    const third = await completeMfa(a.pendingToken, "000000", { ip: ip(), ua });
+    expect(third.status).toBe("locked");
+    // Even the right password is refused while paused.
+    expect((await signIn({ email: u.email, password: PW, ip: ip(), ua })).status).toBe("locked");
   });
 });
