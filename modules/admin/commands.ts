@@ -224,11 +224,11 @@ export function createBusiness(actor: Actor, meta: Meta, input: z.input<typeof N
       values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
       [p.name, `${slug}-${randomBytes(3).toString("hex")}`, p.website || null, p.country, p.industry || null, plan.key, planRow.rows[0].id, plan.seats, { ideas: p.ideas, sales: p.sales }])).rows[0].id;
     // The owner is invited: they set their own password and MFA when they accept (Phase 2 screens).
-    const owner = (await q.query<{ id: string }>("insert into identity.users(tenant_id, email, name, role, password_hash, status) values ($1,$2,$3,'owner','!invited','invited') returning id",
-      [t, p.ownerEmail, p.ownerName])).rows[0].id;
+    await q.query("insert into identity.users(tenant_id, email, name, role, password_hash, status) values ($1,$2,$3,'owner','!invited','invited')",
+      [t, p.ownerEmail, p.ownerName]);
     const token = newToken();
     await q.query("insert into identity.invitations(tenant_id, email, role, token_hash, invited_by, expires_at) values ($1,$2,'owner',$3,$4, now() + interval '7 days')",
-      [t, p.ownerEmail, hashToken(token), owner]);
+      [t, p.ownerEmail, hashToken(token), actor.userId]);
     if (p.credits) await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, kind, actor_user_id) values ($1,$2,'Opening credits','opening',$3)", [t, p.credits, actor.userId]);
     await q.query("insert into integrations.routing(tenant_id, choices) values ($1,$2)", [t, PRESETS[p.route].route]);
     await log(q, meta, { action: "business.created", tenantId: t, reason: `${plan.name} plan`, field: "Status", before: "—", after: "Invited" });
