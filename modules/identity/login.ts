@@ -1,5 +1,6 @@
 import "server-only";
-import { withAnonymous } from "@/shared/db/tenant";
+import { withAnonymous, withPlatform, withTenant } from "@/shared/db/tenant";
+import { audit } from "@/shared/security/audit";
 import { checkLock, recordAttempt } from "@/shared/security/rate-limit";
 import { randomInt } from "node:crypto";
 import { decryptSecret, encryptSecret, hashToken } from "@/shared/security/crypto";
@@ -9,14 +10,14 @@ import { newTotpSecret, otpauthUrl, verifyTotp } from "./totp";
 import type { Role } from "./permissions";
 
 export type SignInResult =
-  | { status: "ok"; token: string; expiresAt: Date; role: Role }
+  | { status: "ok"; token: string; expiresAt: Date; role: Role; previousLogin: Date | null }
   | { status: "mfa_required" | "mfa_setup_required"; pendingToken: string }
   | { status: "invalid" }
   | { status: "locked"; until: Date }
   | { status: "suspended" };
 
 export type MfaResult =
-  | { status: "ok"; token: string; expiresAt: Date; role: Role; recoveryCodes?: string[] }
+  | { status: "ok"; token: string; expiresAt: Date; role: Role; previousLogin: Date | null; recoveryCodes?: string[] }
   | { status: "invalid_code"; triesLeft?: number }
   | { status: "expired" }
   | { status: "locked"; until: Date };
@@ -59,11 +60,19 @@ export async function signIn(input: { email: string; password: string; ip: strin
   return finish(u.id, u.role, email, meta);
 }
 
-async function finish(userId: string, role: Role, email: string, meta: { ip: string; userAgent: string }) {
+async function finish(userId: string, role: Role, email: string, meta: { ip: string; userAgent: string }, how = "password") {
+  const previous = (await withAnonymous((q) => q.query<{ t: Date | null }>("select identity.last_login($1) t", [userId]))).rows[0].t;
   const s = await createSession(userId, { ...meta, mfaPassed: true });
   await recordAttempt(email, meta.ip, true);
   await withAnonymous((q) => q.query("select identity.mark_login($1)", [userId]));
-  return { status: "ok" as const, token: s.token, expiresAt: s.expiresAt, role };
+  // "Every sign-in is logged."
+  const entry = { action: "auth.signed_in", ip: meta.ip, userAgent: meta.userAgent, metadata: { method: how } };
+  if (role === "super_admin") await withPlatform({ userId }, (q) => audit(q, entry));
+  else {
+    const t = (await withAnonymous((q) => q.query<{ tenant_id: string }>("select tenant_id from identity.login_lookup($1)", [email]))).rows[0]?.tenant_id;
+    if (t) await withTenant({ tenantId: t, userId, role }, (q) => audit(q, entry));
+  }
+  return { status: "ok" as const, token: s.token, expiresAt: s.expiresAt, role, previousLogin: previous };
 }
 
 async function mfaState(userId: string) {
@@ -100,7 +109,7 @@ async function checkCode(pendingToken: string, code: string, meta: Meta, wantEna
   if (!spent) return codeFailed(s.session_id, s.email, meta);
   // New token after the second factor: the pending token can't be replayed (no session fixation).
   await revokeSession(pendingToken);
-  const out = await finish(s.user_id, s.role, s.email, { ip: meta.ip, userAgent: meta.ua });
+  const out = await finish(s.user_id, s.role, s.email, { ip: meta.ip, userAgent: meta.ua }, wantEnabled ? "password + code" : "password + new code");
   return wantEnabled ? out : { ...out, recoveryCodes: await newRecoveryCodes(s.user_id) };
 }
 
@@ -141,7 +150,7 @@ export async function useRecoveryCode(pendingToken: string, code: string, meta: 
     q.query<{ ok: boolean }>("select identity.use_recovery_code($1, $2) ok", [s.user_id, hashToken(norm)]))).rows[0].ok;
   if (!ok) return codeFailed(s.session_id, s.email, meta);
   await revokeSession(pendingToken);
-  return finish(s.user_id, s.role, s.email, { ip: meta.ip, userAgent: meta.ua });
+  return finish(s.user_id, s.role, s.email, { ip: meta.ip, userAgent: meta.ua }, "password + recovery code");
 }
 
 /** Finishes enrolment with the first code from the authenticator app. */

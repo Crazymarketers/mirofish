@@ -3,6 +3,7 @@ import type { Queryable } from "@/shared/db/client";
 import { withDefaults, type RouteChoices } from "@/modules/integrations/routing";
 import { mockAdapter } from "@/modules/integrations/adapters/mock";
 import type { ProviderHealth } from "@/modules/integrations/contract";
+import { monthShort, shortDate } from "@/shared/format";
 
 /**
  * Read models for the platform console. Every function takes the platform transaction's `q`
@@ -69,7 +70,7 @@ export async function businesses(q: Queryable, opts: { from?: Date; to?: Date } 
     return {
       id: x.id, slug: x.slug, name: x.name, city: x.city, country: x.country, planKey: plan.key, plan: plan.name, fee: plan.fee,
       users: x.users, seats: x.seats, owner: x.owner ?? "—", ownerId: x.owner_id, balance: x.balance, used: x.used, cost,
-      renews: x.renews_on ? `${new Date(x.renews_on).getDate()} ${new Date(x.renews_on).toLocaleString("en-GB", { month: "short" })}` : suspended ? "Paused" : "—",
+      renews: x.renews_on ? shortDate(x.renews_on) : suspended ? "Paused" : "—",
       status, suspended, deleting, deleteAfter: x.delete_after, revenue, kept: revenue - cost, margin: revenue ? Math.round(((revenue - cost) / revenue) * 100) : 0,
       products: { ideas: !!x.products?.ideas, sales: x.products?.sales !== false }, route: withDefaults(x.route),
       initials: x.name.split(/\s+/).slice(0, 2).map((p: string) => p[0]).join("").toUpperCase(),
@@ -94,7 +95,7 @@ export async function monthlyRevenue(q: Queryable) {
     const [from, to] = monthRange(m);
     const list = await businesses(q, { from, to });
     const t = totals(list, pb.unit);
-    out.push({ label: from.toLocaleString("en-GB", { month: "short" }), revenue: t.revenue, cost: t.cost });
+    out.push({ label: monthShort(from), revenue: t.revenue, cost: t.cost });
   }
   return out;
 }
@@ -136,7 +137,7 @@ export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
     return {
       key: x.key, name: x.display_name, pillar: x.pillar, seenAs: x.business_label, keyType: x.key_type, usedFor: x.used_for, backup: x.backup, paused: x.paused,
       status, mask: x.last4 ? `${x.prefix}••••${x.last4}` : x.key_type === "Customer sign-in" ? "Held by each business" : "Runs on our servers",
-      rotates: x.rotate_by ? new Date(x.rotate_by).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—",
+      rotates: x.rotate_by ? shortDate(x.rotate_by) : "—",
       capCents: x.spend_cap_cents ? Number(x.spend_cap_cents) : null, cost: Number(x.cost_cents) / 100, costShare: Number(x.cost_cents) / totalCost,
       businesses: using.map((b) => ({ id: b.id, name: b.name, used: b.used, role: uses?.(b.route) ?? "First choice" })),
       health, revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
@@ -203,4 +204,13 @@ export async function auditRows(q: Queryable, limit = 500): Promise<AuditRow[]> 
     action: a.metadata?.label ?? actionLabel(a.action), business: a.tenant_name ?? "All businesses", tenantId: a.tenant_id, reason: a.reason ?? "—",
     field: a.metadata?.field ?? "—", before: a.metadata?.before ?? "—", after: a.metadata?.after ?? "—", ip: a.ip ?? "—",
   }));
+}
+
+/** Partner cost by provider for a period (console only: provider names). */
+export async function costByProvider(q: Queryable, from: Date, to: Date) {
+  const r = await q.query<{ name: string; pillar: string; cents: string }>(`
+    select p.display_name name, p.pillar, coalesce(sum(c.cost_cents),0)::bigint cents from integrations.providers p
+    left join integrations.provider_calls c on c.provider_id = p.id and c.at >= $1 and c.at < $2
+    group by p.id order by p.sort`, [from, to]);
+  return r.rows.map((x) => ({ name: x.name, pillar: x.pillar, cost: Number(x.cents) / 100 })).filter((x) => x.cost > 0).sort((a, b) => b.cost - a.cost);
 }
