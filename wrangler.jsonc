@@ -11,11 +11,11 @@
   // Provider sync, job retries and cache retention (worker.ts scheduled → /api/jobs/run, needs the JOBS_SECRET secret).
   "triggers": { "crons": ["*/5 * * * *"] },
   // Supabase Postgres through Hyperdrive. Create it with:
-  //   npx wrangler hyperdrive create proveandlaunch-db --connection-string="postgres://proveandlaunch_app:…@db.<project>.supabase.co:5432/postgres"
+  //   npx wrangler hyperdrive create proveandlaunch-db --connection-string="postgres://proveandlaunch_app.<ref>:…@aws-1-us-west-2.pooler.supabase.com:5432/postgres"
   // then put its id here. Without the binding, DATABASE_URL (a secret) is used directly.
-  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "REPLACE_WITH_HYPERDRIVE_ID", "localConnectionString": "postgres://proveandlaunch_app:app-test-pw@localhost:54329/proveandlaunch_dev" }],
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "83bd9002011f49b5bbf61765975d29be", "localConnectionString": "postgres://proveandlaunch_app:app-test-pw@localhost:54329/proveandlaunch_dev" }],
   // Plain settings only. Secrets (CONTEXT_SIGNING_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, DATABASE_URL,
   // VAULT_ENCRYPTION_KEY, JOBS_SECRET)
   // go in with `npx wrangler secret put NAME`, never in this file.
-  "vars": { "APP_ENV": "production", "APP_URL": "https://proveandlaunch.example.com", "BREACHED_PASSWORD_CHECK": "true" }
+  "vars": { "APP_ENV": "production", "APP_URL": "https://proveandlaunch.ajibola-2bb.workers.dev", "BREACHED_PASSWORD_CHECK": "true" }
 }
