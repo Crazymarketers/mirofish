@@ -34,10 +34,14 @@ function dummy() { return (dummyHash ??= hashPassword("not-a-real-password-" + M
 
 type LoginRow = {
   id: string; tenant_id: string | null; role: Role; name: string; password_hash: string; mfa_enabled: boolean;
-  status: string; tenant_status: string | null; locked_until: Date | null;
+  status: string; tenant_status: string | null; locked_until: Date | null; tenant_require_mfa: boolean;
 };
 
-export async function signIn(input: { email: string; password: string; ip: string; ua: string }): Promise<SignInResult> {
+/**
+ * `audience` is the page the person used: platform staff sign in only on the staff page and everyone else
+ * only on the business page. The wrong page gets the same answer as a wrong password.
+ */
+export async function signIn(input: { email: string; password: string; ip: string; ua: string; audience?: "staff" | "business" }): Promise<SignInResult> {
   const email = input.email.trim().toLowerCase().slice(0, 320);
   const lock = await checkLock(email, input.ip);
   if (lock.locked) return { status: "locked", until: lock.until! };
@@ -45,7 +49,8 @@ export async function signIn(input: { email: string; password: string; ip: strin
   const r = await withAnonymous((q) => q.query<LoginRow>("select * from identity.login_lookup($1)", [email]));
   const u = r.rows[0];
   const ok = u ? await verifyPassword(u.password_hash, input.password) : (await verifyPassword(await dummy(), input.password), false);
-  if (!u || !ok || u.status !== "active") {
+  const wrongPage = u && input.audience && (input.audience === "staff") !== (u.role === "super_admin");
+  if (!u || !ok || u.status !== "active" || wrongPage) {
     await recordAttempt(email, input.ip, false);
     return { status: "invalid" };
   }
@@ -53,7 +58,7 @@ export async function signIn(input: { email: string; password: string; ip: strin
   if (u.role !== "super_admin" && u.tenant_status !== "active") return { status: "suspended" };
 
   const meta = { ip: input.ip, userAgent: input.ua };
-  if (u.mfa_enabled || MFA_REQUIRED.includes(u.role)) {
+  if (u.mfa_enabled || MFA_REQUIRED.includes(u.role) || u.tenant_require_mfa) {
     const pending = await createSession(u.id, { ...meta, mfaPassed: false, pending: true });
     return { status: u.mfa_enabled ? "mfa_required" : "mfa_setup_required", pendingToken: pending.token };
   }

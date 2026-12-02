@@ -1,0 +1,84 @@
+import "server-only";
+import type { Queryable } from "@/shared/db/client";
+
+/**
+ * The billing module's own tables: a business's billing account, its invoices and its checkouts.
+ * Every function takes the caller's transaction; callers have already passed their permission check.
+ */
+
+export type BillingAccount = {
+  tenantId: string; stripeCustomerId: string | null; subscriptionId: string | null; cardBrand: string | null; cardLast4: string | null;
+  trialEndsAt: Date | null; planChosenAt: Date | null; paymentFailedAt: Date | null; failedAmountCents: number | null;
+};
+type Row = { tenant_id: string; stripe_customer_id: string | null; subscription_id: string | null; card_brand: string | null; card_last4: string | null;
+  trial_ends_at: Date | null; plan_chosen_at: Date | null; payment_failed_at: Date | null; failed_amount_cents: number | null };
+const toAccount = (r: Row): BillingAccount => ({ tenantId: r.tenant_id, stripeCustomerId: r.stripe_customer_id, subscriptionId: r.subscription_id,
+  cardBrand: r.card_brand, cardLast4: r.card_last4, trialEndsAt: r.trial_ends_at, planChosenAt: r.plan_chosen_at, paymentFailedAt: r.payment_failed_at,
+  failedAmountCents: r.failed_amount_cents });
+
+export async function openAccount(q: Queryable, tenantId: string, trialEndsAt: Date): Promise<void> {
+  await q.query("insert into billing.accounts(tenant_id, trial_ends_at) values ($1, $2) on conflict (tenant_id) do nothing", [tenantId, trialEndsAt]);
+}
+
+/** A business made from the console before Phase 2 has no row yet; it reads as a fresh account. */
+export async function getAccount(q: Queryable, tenantId: string): Promise<BillingAccount> {
+  const r = await q.query<Row>("select * from billing.accounts where tenant_id = $1", [tenantId]);
+  return r.rows[0] ? toAccount(r.rows[0]) : { tenantId, stripeCustomerId: null, subscriptionId: null, cardBrand: null, cardLast4: null,
+    trialEndsAt: null, planChosenAt: null, paymentFailedAt: null, failedAmountCents: null };
+}
+
+type AccountPatch = Partial<{ stripeCustomerId: string; subscriptionId: string | null; cardBrand: string; cardLast4: string; planChosenAt: Date;
+  paymentFailedAt: Date | null; failedAmountCents: number | null }>;
+const COLS: Record<keyof AccountPatch, string> = { stripeCustomerId: "stripe_customer_id", subscriptionId: "subscription_id", cardBrand: "card_brand",
+  cardLast4: "card_last4", planChosenAt: "plan_chosen_at", paymentFailedAt: "payment_failed_at", failedAmountCents: "failed_amount_cents" };
+export async function updateAccount(q: Queryable, tenantId: string, patch: AccountPatch): Promise<void> {
+  const keys = (Object.keys(patch) as (keyof AccountPatch)[]).filter((k) => patch[k] !== undefined);
+  if (!keys.length) return;
+  await q.query("insert into billing.accounts(tenant_id) values ($1) on conflict (tenant_id) do nothing", [tenantId]);
+  // Column names come from the fixed map above, never from input.
+  await q.query(`update billing.accounts set ${keys.map((k, i) => `${COLS[k]} = $${i + 2}`).join(", ")}, updated_at = now() where tenant_id = $1`,
+    [tenantId, ...keys.map((k) => patch[k])]);
+}
+
+export async function tenantForCustomer(q: Queryable, customerId: string): Promise<string | null> {
+  return (await q.query<{ tenant_id: string }>("select tenant_id from billing.accounts where stripe_customer_id = $1", [customerId])).rows[0]?.tenant_id ?? null;
+}
+
+// ---------- Invoices ----------
+export type Invoice = { id: string; number: string; amountCents: number; currency: string; status: string; issuedAt: Date; url: string | null };
+export async function listInvoices(q: Queryable, tenantId: string, limit = 24): Promise<Invoice[]> {
+  const r = await q.query<{ id: string; number: string | null; amount_cents: number; currency: string; status: string; issued_at: Date; hosted_url: string | null; pdf_url: string | null }>(
+    "select * from billing.invoices where tenant_id = $1 and status <> 'draft' order by issued_at desc limit $2", [tenantId, limit]);
+  return r.rows.map((x) => ({ id: x.id, number: x.number ?? x.id.slice(-8).toUpperCase(), amountCents: x.amount_cents, currency: x.currency, status: x.status,
+    issuedAt: x.issued_at, url: x.pdf_url ?? x.hosted_url }));
+}
+export async function getInvoice(q: Queryable, tenantId: string, id: string): Promise<Invoice | null> {
+  return (await listInvoices(q, tenantId, 500)).find((i) => i.id === id) ?? null;
+}
+export async function upsertInvoice(q: Queryable, i: { id: string; tenantId: string; number: string | null; amountCents: number; currency: string; status: string; issuedAt: Date; hostedUrl: string | null; pdfUrl: string | null }) {
+  await q.query(`insert into billing.invoices(id, tenant_id, number, amount_cents, currency, status, issued_at, hosted_url, pdf_url)
+    values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    on conflict (id) do update set number = excluded.number, amount_cents = excluded.amount_cents, status = excluded.status,
+      hosted_url = excluded.hosted_url, pdf_url = excluded.pdf_url`,
+    [i.id, i.tenantId, i.number, i.amountCents, i.currency, i.status, i.issuedAt, i.hostedUrl, i.pdfUrl]);
+}
+
+// ---------- Checkouts ----------
+export async function recordCheckout(q: Queryable, c: { id: string; tenantId: string; kind: "card" | "credits"; credits: number | null; amountCents: number | null; createdBy: string }) {
+  await q.query("insert into billing.checkout_sessions(id, tenant_id, kind, credits, amount_cents, created_by) values ($1,$2,$3,$4,$5,$6) on conflict (id) do nothing",
+    [c.id, c.tenantId, c.kind, c.credits, c.amountCents, c.createdBy]);
+}
+export async function getCheckout(q: Queryable, id: string) {
+  return (await q.query<{ id: string; tenant_id: string; kind: "card" | "credits"; credits: number | null; amount_cents: number | null; status: string; fulfilled_at: Date | null }>(
+    "select * from billing.checkout_sessions where id = $1", [id])).rows[0] ?? null;
+}
+/** Marks a checkout done. Returns false if it was already fulfilled, so callers credit it exactly once. */
+export async function markCheckoutFulfilled(q: Queryable, id: string): Promise<boolean> {
+  return !!(await q.query("update billing.checkout_sessions set status = 'complete', fulfilled_at = now() where id = $1 and fulfilled_at is null", [id])).rowCount;
+}
+
+// ---------- Webhook events ----------
+/** Returns false when this Stripe event was handled before. */
+export async function claimEvent(q: Queryable, e: { id: string; tenantId: string; type: string }): Promise<boolean> {
+  return !!(await q.query("insert into billing.stripe_events(id, tenant_id, type) values ($1,$2,$3) on conflict (id) do nothing", [e.id, e.tenantId, e.type])).rowCount;
+}

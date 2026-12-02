@@ -43,9 +43,34 @@ export async function twoTenants() {
       await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, actor_user_id) values ($1, 100, 'seed', $2)", [t, u]);
       await q.query("insert into integrations.routing(tenant_id) values ($1)", [t]);
       await q.query("insert into admin.support_access(tenant_id, requested_by, reason, scope) values ($1,$2,'test','activity')", [t, PLATFORM_ACTOR.userId]);
+      const tag = randomUUID().slice(0, 8);
+      await q.query("insert into business.settings(tenant_id) values ($1)", [t]);
+      await q.query("insert into billing.accounts(tenant_id, stripe_customer_id) values ($1, $2)", [t, "cus_" + tag]);
+      await q.query("insert into billing.invoices(id, tenant_id, amount_cents, status, issued_at) values ($1, $2, 9900, 'paid', now())", ["in_" + tag, t]);
+      await q.query("insert into billing.checkout_sessions(id, tenant_id, kind) values ($1, $2, 'card')", ["cs_" + tag, t]);
+      await q.query("insert into billing.stripe_events(id, tenant_id, type) values ($1, $2, 'test')", ["evt_" + tag, t]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
     await q.query("insert into integrations.providers(key, display_name, category) values ($1,'Test provider','contacts')", ["p-" + randomUUID().slice(0, 6)]);
   });
   return { a, b, ownerA, ownerB };
+}
+
+/** The price book every business screen reads: Starter and Growth plans, one credit at 10 cents, a few operations. */
+export async function seedPriceBook() {
+  await withPlatform(PLATFORM_ACTOR, async (q) => {
+    await q.query("insert into admin.price_book(version, unit_price_cents, note, starts) values (1, 10, 'seed', 'now') on conflict do nothing");
+    for (const [k, n, fee, seats, cr, s] of [["starter", "Starter", 9900, 15, 1000, 0], ["growth", "Growth", 49900, 75, 6000, 1]] as const)
+      await q.query("insert into admin.plans(key, name, price_cents, seats_included, credits_included, version, sort) values ($1,$2,$3,$4,$5,1,$6) on conflict do nothing", [k, n, fee, seats, cr, s]);
+    for (const [k, n, c, i] of [["lookup", "Contact lookup", 2, 0], ["verify", "Email or phone check", 1, 1], ["minute", "Call minute", 3, 2], ["sms", "Text message", 2, 3], ["ai", "AI summary or draft", 1, 4]] as const)
+      await q.query("insert into admin.operation_prices(version, key, name, description, credits, partner_cost_cents, sort) values (1,$1,$2,'x',$3,1,$4) on conflict do nothing", [k, n, c, i]);
+  });
+}
+
+/** For test set-up only: runs SQL as the table owner, past RLS and grants (e.g. to age a sign-up code). */
+export async function asOwner<T = Record<string, unknown>>(sql: string, args: unknown[] = []): Promise<T[]> {
+  const { Client } = await import("pg");
+  const c = new Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
+  await c.connect();
+  try { return (await c.query(sql, args)).rows as T[]; } finally { await c.end(); }
 }

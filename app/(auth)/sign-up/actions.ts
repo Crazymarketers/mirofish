@@ -1,0 +1,56 @@
+"use server";
+import { cookies } from "next/headers";
+import { startSignup, verifySignupCode, resendSignupCode, signupState, SIGNUP } from "@/modules/identity/signup";
+import { requestMeta } from "@/shared/security/request-context";
+
+import { SIGNUP_COOKIE } from "./cookie";
+
+export type SignupStep =
+  | { step: "f"; en?: string; ee?: string; ep?: string }
+  | { step: "c"; email: string; ec?: string; sentT?: string }
+  | { step: "x" }
+  | { step: "d" };
+
+async function token() { return (await cookies()).get(SIGNUP_COOKIE)?.value; }
+
+export async function submitSignup(name: string, email: string, password: string): Promise<SignupStep> {
+  const meta = await requestMeta();
+  const r = await startSignup({ name: String(name ?? ""), email: String(email ?? ""), password: String(password ?? "").slice(0, 1024), ip: meta.ip });
+  switch (r.status) {
+    case "invalid": return { step: "f", en: r.errors.name, ee: r.errors.email, ep: r.errors.password };
+    case "exists": return { step: "x" };
+    case "limited": return { step: "f", ee: "Several accounts were started from this network in the last hour. Try again later." };
+    case "code_sent":
+      (await cookies()).set(SIGNUP_COOKIE, r.token, { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: SIGNUP.flowHours * 3600 });
+      return { step: "c", email: String(email).trim().toLowerCase() };
+  }
+}
+
+const gone: SignupStep = { step: "f", ee: "That took too long, so we stopped for safety. Start again." };
+
+export async function submitCode(code: string): Promise<SignupStep> {
+  const t = await token();
+  const st = await signupState(t);
+  if (!t || !st) return gone;
+  switch (await verifySignupCode(t, String(code ?? ""))) {
+    case "ok": return { step: "d" };
+    case "invalid": return { step: "c", email: st.email, ec: "Enter all 6 digits from the email." };
+    case "wrong": return { step: "c", email: st.email, ec: "That code didn’t match. Check the latest email, or send a new code." };
+    case "locked": return { step: "c", email: st.email, ec: "Too many codes didn’t match. Send a new code to try again." };
+    case "expired": return { step: "c", email: st.email, ec: "That code has expired. Send a new code." };
+    case "gone": return gone;
+  }
+}
+
+export async function sendNewCode(): Promise<SignupStep> {
+  const t = await token();
+  const st = await signupState(t);
+  if (!t || !st) return gone;
+  switch (await resendSignupCode(t)) {
+    case "ok": return { step: "c", email: st.email, sentT: "New code sent." };
+    case "wait": return { step: "c", email: st.email, sentT: "Wait a few seconds, then send a new code." };
+    case "limit": return { step: "c", email: st.email, sentT: "You’ve asked for several codes. Change email to start again." };
+    case "verified": return { step: "d" };
+    case "gone": return gone;
+  }
+}

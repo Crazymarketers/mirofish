@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Activity · Business</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./mf.css">
+<link rel="stylesheet" href="./sf.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Anton&amp;family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}a{color:#111}a:hover{color:#000}
+.pc .side{border-right:3px solid #D5F500;background:#0B0B0A;flex-basis:228px}
+.pc .nav-i{text-align:left;line-height:1.35}
+.pc .wm{font:800 17px/1 Inter,Arial,sans-serif;letter-spacing:-.02em;color:#F8F7F4;text-decoration:none}
+.pc .wm:hover{color:#D5F500}
+.pc .top{background:#0B0B0A;color:#F8F7F4;border-bottom:0}
+.pc .top .eyebrow{color:#D5F500}
+.pc .top a{color:#F8F7F4}
+.pc .sr{position:relative;width:280px;max-width:100%}
+.pc .sr input{width:100%;min-height:38px;background:#1C1C19;border:1px solid #3A3A35;border-radius:3px;color:#F8F7F4;padding:0 12px;outline:0}
+.pc .sr input:focus{border-color:#D5F500}
+.pc .sr input::placeholder{color:#A3A399}
+.pc .srx{position:absolute;right:0;top:44px;width:340px;max-width:90vw;background:#fff;border:1px solid #111;border-radius:4px;z-index:60;box-shadow:0 16px 40px -16px rgba(0,0,0,.5);overflow:hidden}
+.pc .srx a{display:flex;justify-content:space-between;gap:12px;padding:11px 14px;text-decoration:none;color:#111;border-bottom:1px solid #E4E2DB;font-size:13px}
+.pc .srx a:hover{background:#F5FCD0}
+.pc .srx p{padding:14px;color:#5C5D55;font-size:13px}
+.pc .sp{flex:1 1 0}
+.pc .content{gap:24px}
+.pc .lede{color:#5C5D55;max-width:680px;margin:0}
+.pc .kpis.k4{grid-template-columns:repeat(4,minmax(0,1fr))}.pc .kpis.k3{grid-template-columns:repeat(3,minmax(0,1fr))}.pc .kpis.k5{grid-template-columns:repeat(5,minmax(0,1fr))}
+.pc .hero{background:#111;color:#F8F7F4;border-radius:4px;padding:28px 32px;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.6fr);gap:36px;align-items:center}
+.pc .hero .eyebrow{color:#D5F500}.pc .hero .sub{color:#BDBDB3}
+.pc .pl-row{display:flex;justify-content:space-between;gap:16px;padding:9px 0;border-bottom:1px solid #33332E;font-size:13.5px}
+.pc .pl-row.t{border-bottom:0;color:#D5F500;font-weight:600}
+.pc .cols{display:flex;align-items:flex-end;gap:18px;height:170px;padding-top:10px}
+.pc .cols>div{flex:1 1 0;display:flex;flex-direction:column;gap:8px;height:100%;justify-content:flex-end;min-width:0}
+.pc .cols .pr{display:flex;gap:4px;align-items:flex-end;flex:1 1 0}
+.pc .cols .pr i{flex:1 1 0;background:#111;border-radius:2px 2px 0 0;min-height:2px}.pc .cols .pr i.c{background:#D5F500}
+.pc .cols small{font:500 11px/1 'JetBrains Mono',monospace;color:#5C5D55;text-align:center}
+.pc .lg{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#5C5D55}.pc .lg i{width:10px;height:10px;background:#111;border-radius:1px}.pc .lg i.c{background:#D5F500}
+.pc .st{display:inline-flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap}
+.pc .st::before{content:"";width:8px;height:8px;border-radius:50%;background:#8A8B82;flex:0 0 auto}
+.pc .st.ok::before{background:#3E9B3B}.pc .st.warn::before{background:#E0A100}.pc .st.bad::before{background:#B93A0B}.pc .st.off::before{background:#fff;box-shadow:inset 0 0 0 2px #8A8B82}
+.pc .tbl td .btn.sm+.btn.sm{margin-left:6px}
+.pc .tbl td{font-size:13.5px}
+.pc .tbl a{font-weight:600;text-underline-offset:2px}
+.pc .tbl .acts{white-space:nowrap;text-align:right}
+.pc .textarea{padding:10px 12px;min-height:84px}
+.pc .steps{display:flex;flex-direction:column;gap:2px}
+.pc .stp{display:flex;align-items:center;gap:12px;border:0;background:transparent;text-align:left;padding:11px 12px;border-radius:3px;font-weight:500;color:#5C5D55;min-height:44px}
+.pc .stp b{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font:600 11px/1 'JetBrains Mono',monospace;background:#EFEEE9;color:#111;flex:0 0 auto}
+.pc .stp.on{background:#111;color:#fff}.pc .stp.on b{background:#D5F500}.pc .stp.done{color:#111}.pc .stp.done b{background:#111;color:#D5F500}
+.pc .opt{display:flex;flex-direction:column;gap:4px;text-align:left;padding:12px 14px;border:1px solid #CFCCC2;border-radius:4px;background:#fff;min-height:64px}
+.pc .opt:hover{border-color:#111}.pc .opt.on{border-color:#111;box-shadow:inset 0 0 0 1px #111;background:#F5FCD0}
+.pc .opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
+.pc .kv{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid #E4E2DB;font-size:13.5px}.pc .kv:last-child{border-bottom:0}.pc .kv span:first-child{color:#5C5D55}.pc .kv b{font-weight:600;text-align:right}
+.pc .tl2{display:flex;flex-direction:column}.pc .tl2>div{display:grid;grid-template-columns:84px minmax(0,1fr);gap:14px;padding:12px 0;border-bottom:1px solid #E4E2DB;font-size:13.5px}.pc .tl2>div:last-child{border-bottom:0}.pc .tl2 .w{font:500 12px/1.5 'JetBrains Mono',monospace;color:#5C5D55}
+.pc .seven{display:flex;gap:4px;align-items:flex-end;height:64px}.pc .seven i{flex:1 1 0;background:#111;border-radius:2px 2px 0 0}.pc .seven i.b{background:#B93A0B}
+.pc .draft{position:sticky;bottom:16px;background:#111;color:#F8F7F4;border-radius:4px;padding:14px 18px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;z-index:20}
+.pc .draft .btn.ghost{color:#F8F7F4;border-color:#55554E}
+.pc .err-t{color:#B93A0B;font-size:13px}
+.pc .diff{display:grid;grid-template-columns:1fr 1fr;border:1px solid #E4E2DB;border-radius:4px;overflow:hidden}.pc .diff>div{padding:16px}.pc .diff>div+div{background:#F5FCD0;border-left:1px solid #E4E2DB}
+.pc .btn.dark-link{background:transparent;border-color:#55554E;color:#F8F7F4}
+.pc button:focus-visible,.pc a:focus-visible,.pc select:focus-visible,.pc input:focus-visible{outline:2px solid #111;outline-offset:2px}
+.pc .side a:focus-visible,.pc .top a:focus-visible,.pc .top input:focus-visible{outline-color:#D5F500}
+.pc .onb{display:grid;grid-template-columns:220px minmax(0,1fr) 320px;gap:20px;align-items:start}
+.pc .onb .g2{grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))}
+.pc{font-variant-numeric:tabular-nums}
+.pc h1,.pc h2,.pc h3{text-wrap:balance}.pc p{text-wrap:pretty}
+.pc .eyebrow,.pc .tiny,.pc .tag,.pc .tbl th,.pc .tbl td small,.pc .cols small{font-size:12px}
+.pc .small,.pc .kv,.pc .st,.pc .tbl td,.pc .hbar,.pc .field label,.pc .flabel,.pc .li .grow small,.pc .notice,.pc .seg button,.pc .kpi .delta,.pc .crumbs,.pc .pl-row,.pc .tl2>div{font-size:14px}
+.pc .tl2 .w,.pc .lg{font-size:12px}
+.pc b,.pc strong,.pc .h1,.pc .h2,.pc .h3,.pc .btn,.pc .tbl td.nm{font-weight:600}
+.pc .pad{padding:24px}.pc .btn.sm{min-height:40px;position:relative}.pc .btn.sm::after{content:"";position:absolute;inset:-2px}
+.pc .seg button{min-height:40px}.pc .seg{flex-wrap:wrap}.pc .display,.pc b.display{font-weight:400}.pc .btn{gap:.3em}.pc .hbar{grid-template-columns:minmax(90px,150px) minmax(0,1fr) 78px}.pc .hbar .num{text-align:right}.pc .opt .tag{align-self:flex-start}.pc .tbl td.num{white-space:nowrap}.pc .tab .num{color:#5C5D55}.pc .toggle{position:relative}.pc .toggle::before{content:"";position:absolute;inset:-9px 0}
+.pc .check input{width:24px;height:24px;flex:0 0 24px}.pc .ini,.pc .co-ini{font-weight:600}
+.pc .crumbs a{min-height:32px;display:inline-flex;align-items:center}
+.pc .btn,.pc .opt,.pc .stp,.pc .nav-i,.pc .tab,.pc .seg button,.pc .li.btnli{transition:background-color .14s ease-out,border-color .14s ease-out,color .14s ease-out,transform .12s ease-out;touch-action:manipulation}
+.pc .btn:active{transform:scale(.97)}.pc .btn[aria-busy=true]{opacity:.8}
+.pc .modal{overscroll-behavior:contain;animation:pcin .16s ease-out}.pc .toast{animation:pcin .16s ease-out}
+@keyframes pcin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.pc .skip{position:absolute;left:-999px;top:8px;background:#D5F500;color:#111;padding:12px 16px;z-index:100;font-weight:600}.pc .skip:focus{left:8px}
+.pc .menu-b{display:none}
+.pc .sk{background:#EFEEE9;border-radius:3px;display:block}.pc .skr{display:flex;gap:24px;align-items:center;padding:18px 20px;border-bottom:1px solid #E4E2DB}
+@media (pointer:coarse){.pc .input,.pc .select,.pc .textarea{font-size:16px}}@media (prefers-reduced-motion:no-preference){.pc .sk{animation:pcsk 1.4s ease-in-out infinite}}@keyframes pcsk{50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce){.pc *,.pc *::before,.pc *::after{transition-duration:0s!important;animation:none!important}.pc .btn:active{transform:none}}
+.pc .ferr{color:#B93A0B;font-size:14px}.pc .input[aria-invalid=true]{border-color:#B93A0B}
+.pc .up{display:flex;gap:2px;height:28px}.pc .up i{flex:1 1 0;background:#111;border-radius:1px}.pc .up i.w{background:#E0A100}.pc .up i.b{background:#B93A0B}
+.pc .sev{width:72px}
+@media (max-width:760px){.pc .menu-b{display:inline-flex}.pc .side{flex-wrap:wrap}.pc .side .nav{display:none;width:100%;flex-direction:column}.pc .side.mo .nav{display:flex}.pc .side .tag{display:none}.pc .side .brand{flex:1}.pc .nav-i svg{display:block!important}.pc .nav-i{min-height:44px}}
+@media (max-width:1100px){.pc .onb{grid-template-columns:minmax(0,1fr)}.pc .hero{grid-template-columns:minmax(0,1fr)}.pc .kpis.k4,.pc .kpis.k3,.pc .kpis.k5{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:760px){.pc .sr{width:100%}.pc .diff{grid-template-columns:1fr}.pc .diff>div+div{border-left:0;border-top:1px solid #E4E2DB}.pc .kpis.k4,.pc .kpis.k3,.pc .kpis.k5{grid-template-columns:repeat(2,minmax(0,1fr))}.pc .kpi{padding:14px 16px}.pc .hero{grid-template-columns:minmax(0,1fr)!important;gap:20px;padding:24px}.pc .cols{gap:8px}}
+.bx .side{background:#111;border-right:0}
+.bx .top{background:#fff;color:#111;border-bottom:1px solid #E4E2DB}.bx .top .eyebrow{color:#5C5D55}.bx .top a{color:#111}
+.bx .drawer{position:fixed;inset:0 0 0 auto;width:min(460px,100%);background:#fff;z-index:85;overflow:auto;overscroll-behavior:contain;padding:28px;display:flex;flex-direction:column;gap:20px;animation:bxin .18s ease-out}
+@keyframes bxin{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
+.bx .scr2{position:fixed;inset:0;background:rgba(17,17,17,.42);z-index:84}
+.bx .wiz{display:flex;gap:8px;list-style:none;margin:0;padding:0;flex-wrap:wrap}.bx .wiz li{flex:1 1 120px;border-top:4px solid #E4E2DB;padding-top:8px;font-size:14px;color:#5C5D55}.bx .wiz li.on{border-color:#111;color:#111;font-weight:600}.bx .wiz li.dn{border-color:#D5F500;color:#111}
+.bx .chk{display:flex;gap:14px;align-items:center;padding:16px 20px;border-bottom:1px solid #E4E2DB}.bx .chk:last-child{border-bottom:0}.bx .chk i{width:24px;height:24px;border-radius:50%;border:2px solid #8A8B82;flex:0 0 24px;display:grid;place-items:center;font:600 13px/1 Inter;font-style:normal}.bx .chk.dn i{background:#D5F500;border-color:#111}.bx .chk.dn b{color:#5C5D55}
+.bx .sw{width:44px;height:44px;border-radius:4px;border:1px solid #CFCCC2}
+.bx .prev{border:1px solid #E4E2DB;border-radius:4px;overflow:hidden}
+.bx .auth{display:flex;flex-wrap:wrap;min-height:100vh;background:#F8F7F4}.bx .auth>section{flex:1 1 420px;background:#111;color:#F8F7F4;padding:56px;display:flex;flex-direction:column;justify-content:space-between;gap:48px}.bx .auth>main{flex:1 1 420px;display:flex;align-items:center;justify-content:center;padding:40px 24px}.bx .auth form,.bx .auth .box{width:min(420px,100%);display:flex;flex-direction:column;gap:20px}
+@media (pointer:coarse){.bx .input,.bx .select,.bx .textarea{font-size:16px}}
+@media (max-width:760px){.bx .auth>section{padding:24px;gap:16px;flex:1 0 100%}.bx .auth>section .tiny{display:none}}
+</style>
+</helmet>
+<div class="app v3 pc bx"><a class="skip" href="#main">Skip to main content</a>
+<aside class="{{sideC}}"><div class="brand"><a class="wm" href="BizHome.dc.html">MIROFISH<sup style="font-size: 9px">®</sup></a><button class="btn dark-link sm menu-b" aria-expanded="{{menuO}}" aria-label="Show or hide menu" onClick="{{tgMenu}}">Menu</button></div><nav class="nav" aria-label="Business"><a class="nav-i" href="BizHome.dc.html"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"></path></svg><span class="lbl">Dashboard</span></a>
+<a class="nav-i" href="BizTeam.dc.html"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M17 11a3 3 0 1 0-1-5.8M18 14a5 5 0 0 1 3.5 5"></path></svg><span class="lbl">Team</span></a>
+<a class="nav-i" href="BizSales.dc.html"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h4v16H4zM10 4h4v11h-4zM16 4h4v7h-4z"></path></svg><span class="lbl">Sales</span></a>
+<a class="nav-i" href="BizBilling.dc.html"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v12H3zM3 10h18M7 15h4"></path></svg><span class="lbl">Billing</span></a>
+<a class="nav-i" href="BizSettings.dc.html"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M8 15v4"></path></svg><span class="lbl">Settings</span></a>
+<a class="nav-i on" href="BizActivity.dc.html" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7"></path></svg><span class="lbl">Activity</span></a></nav><div class="side-foot"><b style="color: #F8F7F4">{{bzO}}</b><span>Owner · {{bzN}}</span><a href="BizSignin.dc.html" style="color: #D5F500">Sign out</a></div></aside>
+<div class="main"><header class="top"><div class="stack s4"><span class="eyebrow">{{bzN}}</span><b>Activity</b></div><span class="sp"></span><a class="btn ghost sm" href="BizCredits.dc.html" aria-label="{{credT}} credits, buy more"><span class="num">{{credT}}</span> credits</a><span class="ini s" style="width: 36px; height: 36px; font-size: 12px" aria-hidden="true">{{bzI}}</span></header>
+<main class="content" id="main"><sc-if value="{{sHead}}" hint-placeholder-val="{{ true }}"><div class="ph"><div class="ph-l"><span class="eyebrow">Record</span><h1 class="display d-m">Activity</h1><p class="lede">Who did what in your business.</p></div></div></sc-if><sc-if value="{{sReady}}" hint-placeholder-val="{{ true }}">
+<div class="row"><input class="input" style="width: 260px" aria-label="Search activity" placeholder="Search activity…" autocomplete="off" value="{{q}}" onChange="{{setQ}}"><select class="select" style="width: 200px" aria-label="Person" value="{{w}}" onChange="{{setW}}"><option>Everyone</option><sc-for list="{{ws}}" as="o" hint-placeholder-count="4"><option>{{o}}</option></sc-for></select><select class="select" style="width: 160px" aria-label="Period" value="{{p}}" onChange="{{setP}}"><option>All time</option><option>Today</option><option>Last 7 days</option></select></div>
+<section class="panel"><div class="list"><sc-for list="{{rows}}" as="a" hint-placeholder-count="6"><div class="li"><span class="num muted" style="width: 110px">{{a.w}}</span><span class="grow"><b>{{a.a}}</b><small>{{a.d}}</small></span><span>{{a.u}}</span></div></sc-for><sc-if value="{{none}}" hint-placeholder-val="{{ false }}"><div class="empty"><h2 class="h2">Nothing matches</h2><span class="small">Try broader words or a longer period.</span><button class="btn ghost sm" onClick="{{clr}}">Clear all filters</button></div></sc-if></div></section></sc-if><sc-if value="{{sLoad}}" hint-placeholder-val="{{ false }}"><div class="stack" style="gap: 24px" aria-busy="true" aria-label="Loading"><div class="tbl-wrap"><div class="skr"><span class="sk" style="width: 22%; height: 16px"></span><span class="sk" style="width: 16%; height: 16px"></span><span class="sk" style="width: 12%; height: 16px"></span><span class="sk" style="width: 18%; height: 16px"></span><span class="sk" style="width: 10%; height: 16px"></span></div><div class="skr"><span class="sk" style="width: 22%; height: 16px"></span><span class="sk" style="width: 16%; height: 16px"></span><span class="sk" style="width: 12%; height: 16px"></span><span class="sk" style="width: 18%; height: 16px"></span><span class="sk" style="width: 10%; height: 16px"></span></div><div class="skr"><span class="sk" style="width: 22%; height: 16px"></span><span class="sk" style="width: 16%; height: 16px"></span><span class="sk" style="width: 12%; height: 16px"></span><span class="sk" style="width: 18%; height: 16px"></span><span class="sk" style="width: 10%; height: 16px"></span></div><div class="skr"><span class="sk" style="width: 22%; height: 16px"></span><span class="sk" style="width: 16%; height: 16px"></span><span class="sk" style="width: 12%; height: 16px"></span><span class="sk" style="width: 18%; height: 16px"></span><span class="sk" style="width: 10%; height: 16px"></span></div><div class="skr"><span class="sk" style="width: 22%; height: 16px"></span><span class="sk" style="width: 16%; height: 16px"></span><span class="sk" style="width: 12%; height: 16px"></span><span class="sk" style="width: 18%; height: 16px"></span><span class="sk" style="width: 10%; height: 16px"></span></div><div class="skr"><span class="sk" style="width: 22%; height: 16px"></span><span class="sk" style="width: 16%; height: 16px"></span><span class="sk" style="width: 12%; height: 16px"></span><span class="sk" style="width: 18%; height: 16px"></span><span class="sk" style="width: 10%; height: 16px"></span></div></div></div></sc-if><sc-if value="{{sErr}}" hint-placeholder-val="{{ false }}"><section class="panel empty" role="alert"><h2 class="h2">We couldn’t load activity</h2><span class="small" style="max-width: 440px">Nothing was lost. Check your connection and try again, or copy the details for support.</span><div class="row"><button class="btn lime" onClick="{{retryLoad}}">Try again</button><button class="btn ghost" onClick="{{copyErr}}">Copy error details</button></div></section></sc-if><sc-if value="{{sDen}}" hint-placeholder-val="{{ false }}"><section class="panel empty" style="margin: 40px auto; max-width: 520px"><h1 class="h1">Only the owner can open this</h1><span class="small">Your role doesn’t include this page. Ask the owner if you need something from it.</span><a class="btn lime" href="SalesDay.dc.html">Go to my day</a></section></sc-if></main></div>
+
+<sc-if value="{{cfOpen}}" hint-placeholder-val="{{ false }}"><div class="scrim ov"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="cfh"><div class="modal-h"><h2 class="h1" id="cfh">{{cfT}}</h2></div><div class="modal-b"><p>{{cfD}}</p><sc-if value="{{cfType}}" hint-placeholder-val="{{ false }}"><div class="field"><label for="cft">Type “{{cfTypeT}}” to confirm</label><input id="cft" class="input" autocomplete="off" spellcheck="false" value="{{cft}}" onChange="{{setCft}}"></div></sc-if><sc-if value="{{cfe}}" hint-placeholder-val="{{ false }}"><p class="ferr" id="cfx" role="alert">{{cfe}}</p></sc-if></div><div class="modal-f"><button class="btn ghost cancel" onClick="{{cfNo}}">Cancel</button><button class="{{cfCls}}" onClick="{{cfYes}}">{{cfBtn}}</button></div></div></div></sc-if>
+<div aria-live="polite"><sc-if value="{{toast}}" hint-placeholder-val="{{ false }}"><div class="toast">{{toast}}<sc-if value="{{hasUndo}}" hint-placeholder-val="{{ false }}"><button class="btn lime sm" onClick="{{undo}}">Undo</button></sc-if></div></sc-if></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000},"screenState":{"editor":"enum","options":["ready","loading","error","denied"],"default":"ready","section":"Review"}}'>
+/* BUSINESS APP · generated by biz_core.js */
+var PG={init:function(){return {q:'',w:'Everyone',p:'All time'};},vals:function(s,st){var A=BAUD(),lo={'All time':-99,'Today':30,'Last 7 days':24}[st.p],U=[];A.forEach(function(a){if(U.indexOf(a[1])<0){U.push(a[1]);}});var L=A.filter(function(a){return a[4]>=lo&&(st.w==='Everyone'||a[1]===st.w)&&a.join(' ').toLowerCase().indexOf(st.q.toLowerCase())>-1;});var S=function(k){return function(x){var o={};o[k]=x.target.value;s.setState(o);};};return {q:st.q,w:st.w,p:st.p,setQ:S('q'),setW:S('w'),setP:S('p'),ws:U,rows:L.map(function(a){return {w:a[0],u:a[1],a:a[2],d:a[3]};}),none:!L.length,clr:function(){s.setState({q:'',w:'Everyone',p:'All time'});}};}};
+var K='sx-v1';
+function J(k,d){try{var x=JSON.parse(window.localStorage.getItem(k)||'null');return x===null?d:x;}catch(e){return d;}}
+function JS(k,v){try{window.localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+function sel(k,v){try{window.localStorage.setItem(k,String(v));}catch(e){}}
+function getSel(k){try{return window.localStorage.getItem(k);}catch(e){return null;}}
+function SX(){return J(K,{})||{};}
+function put(p){JS(K,Object.assign({},SX(),p));}
+function setIn(f,k,v){var o=Object.assign({},SX()[f]||{});o[k]=v;var p={};p[f]=o;put(p);}
+function push(f,v){var p={};p[f]=[v].concat(SX()[f]||[]).slice(0,120);put(p);}
+function num(n){return Math.round(n).toLocaleString('en-US');}
+function money(n){return '$'+num(n);}
+function mmss(s){return ('0'+Math.floor(s/60)).slice(-2)+':'+('0'+s%60).slice(-2);}
+function clock(){var t=new Date();return ('0'+t.getHours()).slice(-2)+':'+('0'+t.getMinutes()).slice(-2);}
+var ME='jordan';
+var PPL={jordan:['Jordan Brooks','JB','Salesperson'],maya:['Maya Lindqvist','ML','Salesperson'],tobi:['Tobi Adebayo','TA','Salesperson'],priya:['Priya Raman','PR','Sales co-admin']};
+/* key,name,industry,size,city,owner,campaign,about */
+var AC=[['acme','Acme Labs','Logistics software','51–200','Dallas, TX','jordan','AI teams','Routing software for regional carriers.'],['bright','Brightpath Health','Healthcare','201–500','Austin, TX','jordan','AI teams','Clinics that follow up with patients by phone.'],['kora','Kora Pay','Payments','51–200','Lagos','jordan','Fintech','Payments for African merchants.'],['tinker','Tinker Labs','Software','11–50','Denver, CO','jordan','AI teams','Planning tools for small factories.'],['lonestar','Lonestar Freight','Transport','201–500','Houston, TX','maya','AI teams','Freight brokerage across the south.'],['crest','Crestview Hospitals','Healthcare','1,000+','Houston, TX','maya','AI teams','Nine hospitals and a research arm.'],['sava','Savanna Foods','Food','201–500','Nairobi','tobi','Fintech','Packaged food across East Africa.'],['vela','Vela Bank','Banking','501–1,000','Accra','tobi','Fintech','Digital bank for small businesses.'],['north','Northwind Retail','Retail','1,000+','Chicago, IL','priya','AI teams','Home goods, 140 stores.']];
+/* id,name,title,account,email,phone,textOk,doNotContact */
+var CT=[['c1','Daniel Mitchell','Chief Technology Officer','acme','daniel@acmelabs.example','+1 214 555 0142',true,false],['c2','Renee Park','VP of Engineering','acme','renee@acmelabs.example','+1 214 555 0177',false,false],['c3','Meera Shah','Head of Operations','bright','meera@brightpath.example','+1 512 555 0119',true,false],['c4','Tunde Bello','Head of Growth','kora','tunde@korapay.example','+234 1 555 0103',true,false],['c5','Liam Walsh','Founder','tinker','liam@tinkerlabs.example','+1 303 555 0121',false,false],['c6','Nora Vance','Office manager','tinker','nora@tinkerlabs.example','+1 303 555 0150',false,true],['c7','Grant Ellison','Chief Operating Officer','lonestar','grant@lonestar.example','+1 713 555 0166',true,false],['c8','Dr. Ana Ruiz','Chief Information Officer','crest','ana@crestview.example','+1 713 555 0188',false,false],['c9','Wanjiru Maina','Finance Director','sava','wanjiru@savanna.example','+254 20 555 014',true,false],['c10','Kofi Antwi','Head of Digital','vela','kofi@velabank.example','+233 30 555 017',true,false],['c11','Sam Okafor','VP of Stores','north','sam@northwind.example','+1 312 555 0130',false,false]];
+var ST=['New','Contacted','Meeting','Proposal','Won'];
+var DL=[['d1','acme','AI engineering team','Meeting',84000,'19 Dec'],['d2','bright','Patient follow-up calls','Contacted',36000,'16 Jan'],['d3','kora','Growth experiments','New',18000,'30 Jan'],['d4','tinker','Planning assistant','Proposal',27000,'12 Dec'],['d5','lonestar','Dispatch AI','Proposal',96000,'10 Dec'],['d6','crest','Clinical AI team','Meeting',140000,'28 Feb'],['d7','sava','Invoice automation','Contacted',22000,'20 Jan'],['d8','vela','Onboarding assistant','Won',60000,'21 Nov'],['d9','north','Store forecasting','New',75000,'3 Mar']];
+/* id,account,contact,signal,when,heat,why */
+var SG=[['s1','acme','c1','Posted three AI engineering jobs','4 min ago',96,'They need people within a month and have not used an outside team.'],['s2','bright','c3','Opened a Head of AI role','9 min ago',90,'First AI hire. Meera asked about pricing last week.'],['s3','tinker','c5','Founder wrote about missing a release','1 h ago',82,'The same problem their proposal solves.'],['s4','kora','c4','Raised a new funding round','3 h ago',77,'Growth budget usually follows within a quarter.'],['s5','lonestar','c7','Replaced its dispatch lead','Fri',71,'New leaders review suppliers early.'],['s6','vela','c10','Opened two new branches','Fri',58,'More customers to onboard.']];
+var SGNEW=['s7','acme','c2','VP of Engineering joined','just now',88,'Second decision-maker at an account you already own.'];
+var CL0=[{id:'l1',c:'c3',w:'Fri 15:40',d:185,o:'Call back later',n:'Between meetings. Try Monday after 10.'},{id:'l2',c:'c1',w:'Fri 10:12',d:400,o:'Meeting booked',n:'Wants a cost comparison against hiring. VP joins Thursday.'},{id:'l3',c:'c4',w:'26 Nov 14:05',d:0,o:'No answer',n:''}];
+function CLS(){return (SX().calls||[]).concat(CL0);}
+var OUTC=['Interested','Meeting booked','Call back later','Asked for information','Wrong person','No answer','Voicemail','Not interested','Do not contact'];
+var EM0=[{id:'e1',c:'c1',s:'Re: AI engineering team',un:true,m:[['Jordan','24 Nov','Thanks for the call, Daniel. Here is the cost comparison.'],['Daniel','24 Nov','Looks good. Can you do Thursday 3 December at 2 PM with our VP of Engineering?']],ai:'Thursday at 2 PM works. I’ll send the invite to you and Renee now, with the agenda and the cost comparison attached.'},{id:'e2',c:'c3',s:'Pricing question',un:true,m:[['Meera','25 Nov','Before we talk again: do you charge per seat or per team?']],ai:'Hi Meera, it’s per team, so adding people doesn’t raise the price. Is Monday after 10 still good for a call?'},{id:'e3',c:'c5',s:'Proposal for Tinker Labs',un:false,m:[['Jordan','23 Nov','Liam, the proposal is attached. Happy to go through it.']],ai:'Hi Liam, did you get a chance to look at the proposal? I can take you through it in 15 minutes.'}];
+function EMS(){var ex=SX().em||{},nw=SX().emNew||[],rd=SX().emRead||{};return nw.concat(EM0).map(function(e){return Object.assign({},e,{m:e.m.concat(ex[e.id]||[]),un:e.un&&!rd[e.id]});});}
+var TX0={c1:[['them','27 Nov','Parking is round the back on Thursday.'],['me','27 Nov','Perfect, thank you.']],c3:[['me','27 Nov','Hi Meera, is Monday after 10 still good?'],['them','27 Nov','Yes, 10:15 is best.']],c4:[['me','27 Nov','Hi Tunde, congratulations on the raise.']]};
+function TXS(c){return (TX0[c]||[]).concat((SX().tx||{})[c]||[]);}
+var MT0=[['m1','c1','Discovery call','Thu 3 Dec','14:00','Video call','They are hiring three AI engineers and need them within a month.',['Their hiring timeline','How a team starts in about three weeks','Cost compared with hiring','Agree a next step']],['m2','c3','Demo','Fri 4 Dec','11:00','Video call','They want to automate patient follow-up calls.',['How they follow up today','Live demo','Pricing is per team','Pick a trial date']],['m3','c5','Proposal review','Mon 7 Dec','15:30','Phone','Proposal sent a week ago, no reply yet.',['What has changed','Walk through the proposal','Decide who signs']]];
+function MTS(){return (SX().mt||[]).concat(MT0);}
+var TK0=[['t1','c3','Call Meera back','Today 10:15','call'],['t2','c1','Send Daniel the Thursday invite','Today 12:00','mail'],['t3','c5','Chase the proposal','Today 16:00','mail'],['t4','c4','Text Tunde a short idea','Tomorrow','text'],['t5','c2','Introduce yourself to Renee','Wed 2 Dec','mail']];
+function TKS(){var d=SX().done||{};return (SX().tk||[]).concat(TK0).map(function(t){return {id:t[0],c:t[1],t:t[2],w:t[3],k:t[4],done:!!d[t[0]]};});}
+function addTask(c,t,w,k){push('tk',['n'+Date.now()+Math.round(Math.random()*99),c,t,w,k]);}
+var EV0={acme:[['Fri','Call','Meeting booked · 6 min 40 s'],['24 Nov','Email','Sent the cost comparison']],bright:[['Fri','Call','Asked to call back'],['23 Nov','Text','Agreed 10:15']],kora:[['26 Nov','Call','No answer']],tinker:[['23 Nov','Email','Proposal sent']],lonestar:[['Fri','Email','Maya sent contract changes'],['26 Nov','Meeting','Maya ran the demo']],crest:[['27 Nov','Call','Maya spoke to procurement']],sava:[['25 Nov','Text','Tobi shared a one-page summary']],vela:[['21 Nov','Deal','Won by Tobi']],north:[['24 Nov','Note','Priya is mapping the buying team']]};
+function ev(a,k,t){var o=Object.assign({},SX().ev||{});o[a]=[['Just now',k,t]].concat(o[a]||[]);put({ev:o});}
+function EVS(a){return ((SX().ev||{})[a]||[]).concat(EV0[a]||[]);}
+function acc(k){var a=AC.filter(function(x){return x[0]===k;})[0]||AC[0];var ow=(J('bz-own',{})||{})[a[0]];if(ow&&PPL[ow]){a=a.slice();a[5]=ow;}var sh=(SX().share||{})[a[0]]||'';return {k:a[0],n:a[1],ind:a[2],size:a[3],city:a[4],own:a[5],ownN:PPL[a[5]][0],camp:a[6],about:a[7],mine:a[5]===ME,share:sh,can:a[5]===ME||sh==='yes',ini:a[1].slice(0,2).toUpperCase(),val:DL.filter(function(d){return d[1]===a[0];}).reduce(function(t,d){return t+d[4];},0)};}
+function ACS(){return AC.map(function(a){return acc(a[0]);});}
+function ct(id){var c=CT.filter(function(x){return x[0]===id;})[0]||CT[0];var a=acc(c[3]);var dnc=c[7]||!!(SX().dnc||{})[c[0]];return {id:c[0],n:c[1],first:c[1].replace('Dr. ','').split(' ')[0],t:c[2],a:a,ak:c[3],co:a.n,em:c[4],ph:c[5],txt:c[6],dnc:dnc,ini:c[1].replace('Dr. ','').split(' ').map(function(w){return w[0];}).join(''),can:a.can&&!dnc};}
+function CTS(){return CT.map(function(c){return ct(c[0]);});}
+function why(c){return c.dnc?c.first+' asked not to be contacted.':(!c.a.can?c.a.ownN+' owns this account. Ask them to share it first.':'');}
+function dl(id){var d=DL.filter(function(x){return x[0]===id;})[0]||DL[0];var a=acc(d[1]);return {id:d[0],ak:d[1],a:a,n:d[2],st:(SX().stage||{})[d[0]]||d[3],v:(SX().val||{})[d[0]]!=null?SX().val[d[0]]:d[4],cl:d[5],own:a.ownN,can:a.can};}
+function DLS(){return DL.map(function(d){return dl(d[0]);});}
+function SGS(){var l=SG.slice();if(SX().fresh){l.unshift(SGNEW);}var h=SX().hide||{};return l.filter(function(s){return !h[s[0]];}).map(function(s){return {id:s[0],a:acc(s[1]),c:ct(s[2]),t:s[3],w:s[4],h:s[5],y:s[6],hc:'heat'+(s[5]>=80?' h':'')};});}
+function pick(c){sel('sx-c',c.id);sel('sx-a',c.ak);}
+function setStage(d,s){setIn('stage',d.id,s);ev(d.ak,'Deal',d.n+' moved to '+s);}
+AC=AC.concat(SX().nac||[]);CT=CT.concat(SX().nct||[]);DL=DL.concat(SX().ndl||[]);
+var TAGS=['Interested','Too expensive','Not now','Wrong fit'];
+function TG(){return SX().tags||[];}
+function tagC(c,o,w){push('tags',{id:'g'+Date.now()+Math.round(Math.random()*99),c:c.id,o:o,w:w||'Just now'});ev(c.ak,'Outcome',c.first+': '+o);}
+function untag(){var t=(SX().tags||[]).slice(1);put({tags:t});}
+function lastTag(id){var t=TG().filter(function(x){return x.c===id;})[0];return t?t.o:'';}
+function bal(){var f=(J('bz-v1',{})||{}).fresh;if(f){return f.bal!=null?f.bal:0;}var b=(J('mf-sales-v3',{})||{}).bal||{};return b.northlake!=null?b.northlake:12450;}
+function spend(n,what){var f=(J('bz-v1',{})||{}).fresh;if(f){var z=J('bz-v1',{})||{};z.fresh=Object.assign({},f,{bal:bal()-n});JS('bz-v1',z);return;}var m=J('mf-sales-v3',{})||{},b=Object.assign({},m.bal||{});b.northlake=bal()-n;JS('mf-sales-v3',Object.assign({},m,{bal:b,ledger:[{d:what,u:-n,op:what,camp:'—',user:'Jordan Brooks',prov:'—',t:'Just now',co:'northlake'}].concat(m.ledger||[])}));}
+function price(k,d){var p=(J('pc-v1',{})||{}).prices||{};return p[k]!=null?p[k]:d;}
+function costR(){return price('lookup',2)+price('verify',1);}
+/* id,name,title,company,industry,size,country,signal,when,email,phone,state: ok | none | own */
+var PRX=[['p1','Amina Yusuf','Head of Operations','Savanna Freight','Transport','51–200','Kenya','Hiring 4 dispatchers','Today','amina@savannafreight.example','+254 20 555 0141','ok'],['p2','Carlos Vega','VP of Engineering','Northstar Robotics','Software','201–500','United States','Raised a new round','Today','carlos@northstar.example','+1 415 555 0132','ok'],['p3','Grace Boateng','Chief Operating Officer','Accra Medical Group','Healthcare','201–500','Ghana','Opened 2 clinics','Yesterday','grace@accramedical.example','+233 30 555 0122','ok'],['p4','Ife Balogun','Finance Director','Lagoon Bank','Finance','501–1,000','Nigeria','New finance chief','Yesterday','ife@lagoonbank.example','+234 1 555 0177','ok'],['p5','Tom Reed','Head of Sales','Prairie Foods','Food','51–200','United States','Hiring 3 sales reps','27 Nov','tom@prairiefoods.example','+1 312 555 0188','none'],['p6','Daniel Mitchell','Chief Technology Officer','Acme Labs','Software','51–200','United States','Posted 3 AI jobs','Today','daniel@acmelabs.example','+1 214 555 0142','own'],['p7','Njeri Kamau','Founder','Baobab Pay','Finance','11–50','Kenya','Launched in Uganda','27 Nov','njeri@baobabpay.example','+254 20 555 0119','ok'],['p8','Ben Osei','Head of Digital','Volta Retail','Retail','201–500','Ghana','New online store','26 Nov','ben@voltaretail.example','+233 30 555 0150','ok'],['p9','Laura Chen','Chief Information Officer','Harbor Health','Healthcare','501–1,000','United States','Hiring a Head of AI','Today','laura@harborhealth.example','+1 617 555 0104','ok'],['p10','Musa Ibrahim','Operations Manager','Sahel Logistics','Transport','51–200','Nigeria','Opened a depot','25 Nov','musa@sahel.example','+234 1 555 0166','ok']];
+function PRS(){var r=SX().rev||{},ad=SX().added||{};return PRX.map(function(p){var own=p[11]==='own',rv=r[p[0]];return {id:p[0],n:p[1],t:p[2],co:p[3],ind:p[4],size:p[5],ctry:p[6],sig:p[7],w:p[8],em:p[9],ph:p[10],own:own,rv:rv||(own?'ok':''),added:own||!!ad[p[0]],find:p[11]};});}
+function LISTS(){return SX().lists||[{id:'li1',n:'Transport, hiring now',ids:['p1','p10']}];}
+function SAVED(){return SX().saved||[{id:'sv1',n:'Health in the US',f:{ind:'Healthcare',ctry:'United States',size:'Any',q:''}}];}
+/* AI: what it read, with public evidence only */
+var AIX={c1:['Acme Labs is hiring fast and Daniel wants people within a month.',['Ask who signs off the team','Bring the cost comparison','Offer a start in about three weeks'],[['Careers page, acmelabs.example','Three AI engineering jobs, posted today'],['Your call, Friday 10:12','“We need people in about a month”'],['Daniel’s email, 24 Nov','Asked for Thursday 3 December at 2 PM']],'Send Daniel the Thursday invite','mail',true],c3:['Meera is choosing a tool for patient follow-up and asked how pricing works.',['Answer per team, not per seat','Show a two-minute demo','Ask which clinic starts'],[['Careers page, brightpath.example','Head of AI role, posted today'],['Meera’s email, 25 Nov','Asked if pricing is per seat or per team']],'Call Meera back at 10:15','call',true],c4:['Kora Pay has new money and a growth lead who hasn’t replied yet.',['Congratulate, then one idea','Keep it under 40 words'],[['News story, techdaily.example','New funding round, announced today'],['Your text, 27 Nov','No reply yet']],'Text Tunde a short idea','text',false],c5:['Liam has had the proposal for a week and wrote about a missed release.',['Ask what slipped','Walk through page two','Agree who decides'],[['Public post, tinkerlabs.example','Wrote about missing a release, 1 hour ago'],['Your email, 23 Nov','Proposal sent']],'Chase the proposal','mail',true]};
+function AI(c){var x=AIX[c.id],e=EVS(c.ak)[0];if(!x){return {s:c.co+' hasn’t shown a strong reason to buy yet.',p:['Ask what they’re working on this quarter','Listen for hiring or new budget'],src:e?[['Your activity, '+e[0],e[1]+' · '+e[2]]]:[],nx:'Introduce yourself to '+c.first,k:'mail',hot:false};}return {s:x[0],p:x[1],src:x[2],nx:x[3],k:x[4],hot:x[5]};}
+function aiV(s,c){var a=AI(c),off=(SX().aiOff||{})[c.id],H={mail:'SalesEmailNew',call:'SalesCall',text:'SalesText'};return {aiOn:!off&&c.can,aiS:a.s,aiP:a.p,aiSrc:a.src.map(function(x,i){return {i:String(i+1),t:x[0],d:x[1]};}),aiHas:a.src.length>0,aiNone:!a.src.length,aiHot:a.hot,aiNx:a.nx,aiH:H[a.k]+'.dc.html',aiGo:function(){pick(c);sel('sx-ai','1');},aiLater:function(){addTask(c.id,a.nx,'Tomorrow 10:00',a.k);s.flash('Added to follow-ups for tomorrow');},aiNo:function(){setIn('aiOff',c.id,true);s.flash('Suggestion hidden',function(){setIn('aiOff',c.id,false);});}};}
+function tagV(s,c,w){var l=lastTag(c.id);return {tags:TAGS.map(function(t){return {l:t,cls:l===t?'on':'',on:l===t?'true':'false',go:function(){tagC(c,t,w);s.flash('Saved: '+t,function(){untag();});}};})};}
+var LIM=50;
+function sentToday(){var n=12;(SX().emNew||[]).forEach(function(){n++;});var e=SX().em||{};Object.keys(e).forEach(function(k){n+=e[k].length;});return n;}
+function unsub(id){return id==='c11'||!!(SX().unsub||{})[id];}
+var IX=[['Prospects','SalesProspects'],['Lists','SalesLists'],['My day','SalesDay'],['Follow-ups','SalesTasks'],['Listening','SalesListen'],['Calling','SalesCall'],['Call history','SalesCalls'],['Email','SalesEmail'],['Write an email','SalesEmailNew'],['Texts','SalesText'],['Meetings','SalesMeetings'],['Accounts','SalesAccounts'],['Contacts','SalesContacts'],['Pipeline','SalesDeals'],['Team accounts','SalesTeam'],['My results','SalesResults'],['My profile','SalesProfile']];
+
+var KB='bz-v1',BK='northlake';
+function B(){return J(KB,{})||{};}
+function bput(p){JS(KB,Object.assign({},B(),p));}
+function P0(){return J('pc-v1',{})||{};}
+function L3(){return J('mf-sales-v3',{})||{};}
+var UNIT=P0().unit||0.10;
+var PLB=[['Starter',99,15,1000],['Growth',499,75,6000],['Scale',1490,150,20000],['Enterprise',4000,250,100000]];
+function PLANS(){var o=P0().plans||{};return PLB.map(function(p){var x=o[p[0]]||{};return {n:p[0],fee:x.fee!=null?x.fee:p[1],seats:x.seats!=null?x.seats:p[2],cr:x.cr!=null?x.cr:p[3]};});}
+function fresh(){return B().fresh||null;}
+function biz(){var f=fresh(),n=f?(f.plan||'Starter'):((P0().planOf||{})[BK]||'Growth'),p=PLANS().filter(function(x){return x.n===n;})[0],so=(P0().seatOf||{})[BK];var bal=f?(f.bal!=null?f.bal:p.cr):((L3().bal||{})[BK]!=null?L3().bal[BK]:12450);return {n:f?f.n:(B().name||'Northlake Digital'),owner:f?f.owner:'Morgan Ellis',email:f?f.email:'morgan@northlake.example',plan:p,seats:!f&&so!=null?so:p.seats,bal:bal,used:f?0:9550,fresh:!!f};}
+function addBal(n,what){var f=fresh();if(f){bput({fresh:Object.assign({},f,{bal:biz().bal+n})});}else{var b=L3(),bl=Object.assign({},b.bal||{});bl[BK]=biz().bal+n;JS('mf-sales-v3',Object.assign({},b,{bal:bl,ledger:[{d:what,u:n,op:what,camp:'—',user:biz().owner,prov:'—',t:'Just now',co:BK}].concat(b.ledger||[])}));}}
+function setPlan(n){var f=fresh();if(f){bput({fresh:Object.assign({},f,{plan:n})});}else{var p=P0(),o=Object.assign({},p.planOf||{});o[BK]=n;var s=Object.assign({},p.seatOf||{});delete s[BK];JS('pc-v1',Object.assign({},p,{planOf:o,seatOf:s}));}}
+var TM0=[{id:'u1',n:'Morgan Ellis',e:'morgan@northlake.example',r:'Owner',st:'Active',mfa:true,seen:'Now',k:''},{id:'u2',n:'Priya Raman',e:'priya@northlake.example',r:'Sales',st:'Active',mfa:true,seen:'12 min ago',k:'priya'},{id:'u3',n:'Jordan Brooks',e:'jordan@northlake.example',r:'Sales',st:'Active',mfa:true,seen:'4 min ago',k:'jordan'},{id:'u4',n:'Maya Lindqvist',e:'maya@northlake.example',r:'Sales',st:'Active',mfa:false,seen:'1 h ago',k:'maya'},{id:'u5',n:'Tobi Adebayo',e:'tobi@northlake.example',r:'Sales',st:'Active',mfa:true,seen:'Yesterday',k:'tobi'},{id:'u6',n:'Elena Cruz',e:'elena@northlake.example',r:'Sales',st:'Invited',mfa:false,seen:'—',k:''}];
+function TEAM(){var f=fresh();var base=f?[{id:'u1',n:f.owner,e:f.email,r:'Owner',st:'Active',mfa:true,seen:'Now',k:''}]:TM0,o=(f?f.tm:B().tm)||{},ad=(f?f.add:B().add)||[];return base.concat(ad).map(function(u){return Object.assign({},u,o[u.id]||{});}).filter(function(u){return u.st!=='Removed';});}
+function tset(id,p){var f=fresh();if(f){var o=Object.assign({},f.tm||{});o[id]=Object.assign({},o[id]||{},p);bput({fresh:Object.assign({},f,{tm:o})});}else{var q=Object.assign({},B().tm||{});q[id]=Object.assign({},q[id]||{},p);bput({tm:q});}}
+function tadd(u){var f=fresh();if(f){bput({fresh:Object.assign({},f,{add:(f.add||[]).concat([u])})});}else{bput({add:(B().add||[]).concat([u])});}}
+function seatsUsed(){return TEAM().length;}
+var BA0=[['Today 10:15','Jordan Brooks','Meeting booked','Acme Labs',30],['Today 09:40','Priya Raman','Signed in','Dallas, usual device',30],['Yesterday','Morgan Ellis','Invited Elena Cruz','Sales',29],['27 Nov','Morgan Ellis','Bought 20,000 credits','$2,000',27],['25 Nov','Maya Lindqvist','Deal moved to Proposal','Lonestar Freight',25],['21 Nov','Tobi Adebayo','Deal won','Vela Bank · $60,000',21],['20 Nov','System','Invoice paid','$499',20]];
+function BAUD(){return ((fresh()?fresh().log:B().log)||[]).concat(fresh()?[]:BA0);}
+function blog(a,d){var e=['Just now',biz().owner,a,d||'—',30],f=fresh();if(f){bput({fresh:Object.assign({},f,{log:[e].concat(f.log||[])})});}else{bput({log:[e].concat(B().log||[]).slice(0,80)});}}
+function SETS(){var f=fresh();return Object.assign({name:biz().n,web:f?'':'northlake.example',ind:f?f.ind:'Professional services',size:f?f.size:'11–50',logo:'',acc:'#D5F500',mfa:true,idle:'8 hours',dom:f?'':'northlake.example',keep:'1 year'},(f?f.set:B().set)||{});}
+function sput(p){var f=fresh();if(f){bput({fresh:Object.assign({},f,{set:Object.assign({},f.set||{},p),n:p.name||f.n})});}else{bput({set:Object.assign({},B().set||{},p),name:p.name||B().name});}}
+var okMail=function(v){return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v).trim());};
+class Component extends DCLogic{
+  constructor(p){super(p);this.state=Object.assign({tick:0,toast:'',cf:null,cfr:'',cft:'',cfe:'',dr:''},PG.init());}
+  componentDidMount(){var s=this;this._h=function(){s.setState({tick:s.state.tick+1});};this._k=function(e){s.keys(e);};try{window.addEventListener('storage',this._h);document.addEventListener('keydown',this._k);}catch(e){}}
+  componentWillUnmount(){try{window.removeEventListener('storage',this._h);document.removeEventListener('keydown',this._k);}catch(e){}clearTimeout(this._t);}
+  up(p){this.setState(Object.assign({tick:this.state.tick+1},p||{}));}
+  flash(m,undo){var s=this;this._u=undo||null;this.up({toast:m,hasUndo:!!undo});clearTimeout(this._t);this._t=setTimeout(function(){s._u=null;s.setState({toast:'',hasUndo:false});},undo?8000:3200);}
+  foc(id){try{setTimeout(function(){var e=document.getElementById(id);if(e){e.focus();}},40);}catch(e){}}
+  ask(o){try{this._tr=document.activeElement;}catch(e){}this.setState({cf:o,cfr:'',cft:'',cfe:''});try{setTimeout(function(){var el=document.querySelector('.ov .cancel');if(el){el.focus();}},40);}catch(e){}}
+  openDr(n,id){try{this._tr=document.activeElement;}catch(e){}this.setState({dr:n});this.foc(id);}
+  shut(){var s=this;this.setState({cf:null,cfe:'',dr:''});try{setTimeout(function(){if(s._tr&&s._tr.focus){s._tr.focus();}},40);}catch(e){}}
+  keys(e){var st=this.state;if(e.target&&e.target.getAttribute&&e.target.getAttribute('role')==='tab'&&(e.key==='ArrowRight'||e.key==='ArrowLeft')){var t=[].slice.call(e.target.parentNode.querySelectorAll('[role=tab]')),i=t.indexOf(e.target)+(e.key==='ArrowRight'?1:-1);var n=t[(i+t.length)%t.length];n.focus();n.click();e.preventDefault();return;}
+    if(!st.cf&&!st.dr){return;}if(e.key==='Escape'){e.preventDefault();this.shut();return;}if(e.key==='Tab'){var f=[].slice.call(document.querySelectorAll('.ov button,.ov input,.ov select,.ov textarea,.ov a[href]'));if(!f.length){return;}var k=f.indexOf(document.activeElement);if(e.shiftKey&&k<=0){e.preventDefault();f[f.length-1].focus();}else if(!e.shiftKey&&k===f.length-1){e.preventDefault();f[0].focus();}}}
+  renderVals(){var s=this,st=this.state,b=biz(),cf=st.cf,hs='';try{hs=String(window.location.hash||'').slice(1);}catch(e){}var ss=(this.props&&this.props.screenState)||'ready';if(['loading','error','denied'].indexOf(hs)>-1){ss=hs;}
+    var base={bzN:b.n,bzO:b.owner,bzI:b.owner.split(' ').map(function(w){return w[0];}).join('').slice(0,2),credT:num(b.bal),toast:st.toast,hasUndo:!!st.hasUndo,undo:function(){var f=s._u;s._u=null;if(f){f();}s.flash('Undone');},sReady:ss==='ready',sLoad:ss==='loading',sErr:ss==='error',sDen:ss==='denied',sHead:ss!=='denied',sideC:'side'+(st.menu?' mo':''),menuO:st.menu?'true':'false',tgMenu:function(){s.setState({menu:!st.menu});},retryLoad:function(){try{window.location.hash='';}catch(e){}s.flash('Loaded');},copyErr:function(){try{window.navigator.clipboard.writeText('Reference BZ-'+Date.now()).then(function(){s.flash('Error details copied');},function(){s.flash('Copying is blocked here');});}catch(e){s.flash('Copying is blocked here');}},
+      cfOpen:!!cf,cfT:cf?cf.t:'',cfD:cf?cf.d:'',cfBtn:cf?cf.btn:'',cfType:!!(cf&&cf.type),cfTypeT:cf&&cf.type||'',cft:st.cft,setCft:function(e){s.setState({cft:e.target.value,cfe:''});},cfe:st.cfe,cfCls:'btn'+(cf&&cf.danger?' danger':' lime'),cfNo:function(){s.shut();},cfYes:function(){if(cf.type&&st.cft.trim()!==cf.type){s.setState({cfe:'Type “'+cf.type+'” exactly as shown.'});return;}var f=cf.run;s.shut();f();}};
+    return Object.assign(base,PG.vals(s,st,b));}
+}
+</script>
+</body>
+</html>

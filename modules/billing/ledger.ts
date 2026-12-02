@@ -31,3 +31,16 @@ export async function totalsFor(q: Queryable, from: Date, to: Date) {
     from billing.credit_ledger`, [from, to])).rows[0];
   return { opening: Number(r.opening), added: Number(r.added), used: Number(r.used), closing: Number(r.closing) };
 }
+
+/** Adds a purchase once per reference (a Stripe Checkout Session id). Returns false if it was already credited. */
+export async function addPurchase(q: Queryable, e: { tenantId: string; credits: number; ref: string; reason: string; actorUserId: string | null }): Promise<boolean> {
+  return !!(await q.query(
+    "insert into billing.credit_ledger(tenant_id, delta, reason, kind, actor_user_id, ref) values ($1,$2,$3,'purchase',$4,$5) on conflict (tenant_id, ref) where ref is not null do nothing",
+    [e.tenantId, e.credits, e.reason, e.actorUserId, e.ref])).rowCount;
+}
+
+/** Credits a business used since a date (usage entries are negative). */
+export async function usedSince(q: Queryable, tenantId: string, since: Date): Promise<number> {
+  return (await q.query<{ n: number }>("select coalesce(-sum(delta), 0)::int n from billing.credit_ledger where tenant_id = $1 and kind = 'usage' and created_at >= $2",
+    [tenantId, since])).rows[0].n;
+}

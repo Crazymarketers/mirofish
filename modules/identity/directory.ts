@@ -58,7 +58,8 @@ export async function tenantNameTaken(q: Queryable, name: string): Promise<boole
   return !!(await q.query("select 1 from identity.tenants where lower(name) = lower($1) and status <> 'deleted'", [name])).rowCount;
 }
 export async function emailTaken(q: Queryable, email: string): Promise<boolean> {
-  return !!(await q.query("select 1 from identity.users where email = $1", [email])).rowCount;
+  // Asks the database directly: under a business's context RLS hides other businesses' people.
+  return (await q.query<{ t: boolean }>("select identity.email_in_use($1) t", [email])).rows[0].t;
 }
 
 /** A new business with its owner invited (they set their own password and MFA when they accept). Returns the business id. */
@@ -109,4 +110,76 @@ export async function userNames(q: Queryable, ids: (string | null | undefined)[]
 /** Callers must check canAssignRole first. */
 export async function setRole(q: Queryable, userId: string, role: "owner" | "cmo" | "sales"): Promise<void> {
   await q.query("update identity.users set role = $2 where id = $1", [userId, role]);
+}
+
+// ---------- Phase 2: a business running its own team and settings ----------
+
+export type Invitation = { id: string; tenantId: string; email: string; name: string; role: string; invitedBy: string; expiresAt: Date; createdAt: Date };
+type InviteRow = { id: string; tenant_id: string; email: string; name: string | null; role: string; invited_by: string; expires_at: Date; created_at: Date };
+const toInvite = (r: InviteRow): Invitation => ({ id: r.id, tenantId: r.tenant_id, email: r.email, name: r.name ?? r.email.split("@")[0], role: r.role,
+  invitedBy: r.invited_by, expiresAt: r.expires_at, createdAt: r.created_at });
+
+/** Invitations still waiting to be accepted (expired ones included, so the owner can resend them). */
+export async function pendingInvitations(q: Queryable, tenantId: string): Promise<Invitation[]> {
+  const r = await q.query<InviteRow>(`select i.id, i.tenant_id, i.email::text, i.name, i.role, i.invited_by, i.expires_at, i.created_at from identity.invitations i
+    where i.tenant_id = $1 and i.accepted_at is null and i.revoked_at is null
+      and not exists (select 1 from identity.users u where u.email = i.email and u.status = 'active')
+    order by i.created_at`, [tenantId]);
+  return r.rows.map(toInvite);
+}
+export async function getInvitation(q: Queryable, id: string): Promise<Invitation | null> {
+  const r = await q.query<InviteRow>("select id, tenant_id, email::text, name, role, invited_by, expires_at, created_at from identity.invitations where id = $1 and accepted_at is null", [id]);
+  return r.rows[0] ? toInvite(r.rows[0]) : null;
+}
+export async function createInvitation(q: Queryable, i: { tenantId: string; email: string; name: string; role: "sales"; tokenHash: string; invitedBy: string; days: number }): Promise<string> {
+  return (await q.query<{ id: string }>(`insert into identity.invitations(tenant_id, email, name, role, token_hash, invited_by, expires_at)
+    values ($1, lower($2)::citext, $3, $4, $5, $6, now() + make_interval(days => $7)) returning id`,
+    [i.tenantId, i.email, i.name, i.role, i.tokenHash, i.invitedBy, i.days])).rows[0].id;
+}
+/** A fresh link: the old one stops working. */
+export async function refreshInvitation(q: Queryable, id: string, tokenHash: string, days: number): Promise<void> {
+  await q.query("update identity.invitations set token_hash = $2, expires_at = now() + make_interval(days => $3) where id = $1 and accepted_at is null", [id, tokenHash, days]);
+}
+export async function setInvitationRevoked(q: Queryable, id: string, revoked: boolean): Promise<boolean> {
+  return !!(await q.query(`update identity.invitations set revoked_at = ${revoked ? "now()" : "null"} where id = $1 and accepted_at is null`, [id])).rowCount;
+}
+/** Is this email already on the team (a person or a waiting invitation)? */
+export async function onTeam(q: Queryable, tenantId: string, email: string): Promise<boolean> {
+  return !!(await q.query(`select 1 from identity.users where tenant_id = $1 and email = lower($2)::citext and status <> 'disabled'
+    union all select 1 from identity.invitations where tenant_id = $1 and email = lower($2)::citext and accepted_at is null and revoked_at is null and expires_at > now()`,
+    [tenantId, email])).rowCount;
+}
+export async function userEmail(q: Queryable, id: string): Promise<string | null> {
+  return (await q.query<{ email: string }>("select email::text from identity.users where id = $1", [id])).rows[0]?.email ?? null;
+}
+export async function setUserStatus(q: Queryable, id: string, status: "active" | "disabled"): Promise<void> {
+  await q.query("update identity.users set status = $2 where id = $1", [id, status]);
+}
+/** People and live invitations together, the way the Team screen counts seats. */
+export async function seatsTaken(q: Queryable, tenantId: string): Promise<number> {
+  return (await seatsInUse(q, tenantId)) + (await pendingInvitations(q, tenantId)).filter((i) => i.expiresAt > new Date()).length;
+}
+
+export type TenantProfile = { name: string; website: string; industry: string; requireMfa: boolean; allowedDomain: string; sessionHours: number;
+  closingRequestedAt: Date | null; createdAt: Date };
+export async function getProfile(q: Queryable, tenantId: string): Promise<TenantProfile | null> {
+  const r = await q.query<{ name: string; website: string | null; industry: string | null; require_mfa: boolean; allowed_domain: string | null; session_hours: number;
+    closing_requested_at: Date | null; created_at: Date }>(
+    "select name, website, industry, require_mfa, allowed_domain, session_hours, closing_requested_at, created_at from identity.tenants where id = $1", [tenantId]);
+  const t = r.rows[0];
+  return t ? { name: t.name, website: t.website ?? "", industry: t.industry ?? "", requireMfa: t.require_mfa, allowedDomain: t.allowed_domain ?? "",
+    sessionHours: t.session_hours, closingRequestedAt: t.closing_requested_at, createdAt: t.created_at } : null;
+}
+type ProfilePatch = Partial<{ name: string; website: string | null; industry: string | null; requireMfa: boolean; allowedDomain: string | null; sessionHours: number; closingRequestedAt: Date }>;
+const PROFILE_COLS: Record<keyof ProfilePatch, string> = { name: "name", website: "website", industry: "industry", requireMfa: "require_mfa",
+  allowedDomain: "allowed_domain", sessionHours: "session_hours", closingRequestedAt: "closing_requested_at" };
+export async function updateProfile(q: Queryable, tenantId: string, patch: ProfilePatch): Promise<void> {
+  const keys = (Object.keys(patch) as (keyof ProfilePatch)[]).filter((k) => patch[k] !== undefined);
+  if (!keys.length) return;
+  // Column names come from the fixed map above, never from input.
+  await q.query(`update identity.tenants set ${keys.map((k, i) => `${PROFILE_COLS[k]} = $${i + 2}`).join(", ")} where id = $1`, [tenantId, ...keys.map((k) => patch[k])]);
+}
+/** Name check across all businesses, ignoring this one. RLS hides other businesses from a member, so the database answers it. */
+export async function nameTakenByOther(q: Queryable, tenantId: string, name: string): Promise<boolean> {
+  return (await q.query<{ t: boolean }>("select identity.tenant_name_taken($1, $2) t", [name, tenantId])).rows[0].t;
 }
