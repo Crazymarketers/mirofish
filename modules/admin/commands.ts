@@ -496,7 +496,7 @@ export function signOutPerson(actor: Actor, meta: Meta, input: { alertId: string
     const p = z.object({ alertId: z.string().uuid(), reason: Reason }).parse(input);
     const a = (await q.query("select * from admin.security_alerts where id = $1", [p.alertId])).rows[0] ?? refuse("That alert no longer exists.");
     const userId: string | null = a.detail?.userId ?? null;
-    if (userId) await revokeAllSessions(userId);
+    if (userId) await revokeAllSessions(userId, q);
     await q.query("update admin.security_alerts set detail = detail || '{\"signedOut\": true}'::jsonb, status = case when status = 'open' then 'investigating' else status end where id = $1", [a.id]);
     await log(q, meta, { action: "security.signed_out", tenantId: a.tenant_id, reason: p.reason, field: "Sessions", before: "Active", after: "Signed out", targetType: "user", targetId: userId ?? undefined });
     if (userId) await publish(q, { type: "session.revoked_all", tenantId: a.tenant_id, payload: { userId } });

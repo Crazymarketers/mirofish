@@ -151,6 +151,7 @@ async function main() {
         for (const [mi, f] of MONTHS.entries()) {
           const monthsAgo = MONTHS.length - 1 - mi;
           const d = new Date(); d.setDate(10); d.setMonth(d.getMonth() - monthsAgo);
+          if (d.getTime() > Date.now()) d.setTime(Date.now() - 60_000); // never date usage in the future
           for (const [op, share] of MIX) {
             await q("insert into integrations.provider_calls(tenant_id, provider_id, operation, cost_cents, result, units, credits, at) values ($1,$2,$3,0,'ok',$4,$5,$6)",
               [t, prov.Apollo, op, Math.max(1, Math.round(used * share * f)), Math.round(used * share * f), d]);

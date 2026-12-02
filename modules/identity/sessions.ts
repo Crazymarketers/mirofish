@@ -1,4 +1,5 @@
 import "server-only";
+import type { Queryable } from "@/shared/db/client";
 import { withAnonymous } from "@/shared/db/tenant";
 import { hashToken, newToken } from "@/shared/security/crypto";
 import type { Role } from "./permissions";
@@ -60,6 +61,8 @@ export async function revokeSession(token: string): Promise<void> {
   await withAnonymous((q) => q.query("select identity.revoke_session_by_hash($1)", [hashToken(token)]));
 }
 
-export async function revokeAllSessions(userId: string): Promise<void> {
+/** Signs a person out everywhere. Pass the caller's transaction so the sign-out and its audit entry commit together. */
+export async function revokeAllSessions(userId: string, tx?: Queryable): Promise<void> {
+  if (tx) { await tx.query("select identity.revoke_all_sessions($1)", [userId]); return; }
   await withAnonymous((q) => q.query("select identity.revoke_all_sessions($1)", [userId]));
 }
