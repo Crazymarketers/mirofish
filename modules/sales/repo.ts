@@ -191,3 +191,64 @@ export async function saveSetupSection(q: Queryable, tenantId: string, section: 
   await q.query(`insert into sales.setup(tenant_id, data, updated_by) values ($1, jsonb_build_object($2::text, $3::jsonb), $4)
     on conflict (tenant_id) do update set data = sales.setup.data || jsonb_build_object($2::text, $3::jsonb), updated_at = now(), updated_by = $4`, [tenantId, section, JSON.stringify(data), by]);
 }
+
+// ---------- Rep continuity ----------
+
+export type TransferRow = { id: string; fromUser: string; toUser: string; reason: string; lastDay: string | null; count: number; createdAt: Date; undoneAt: Date | null };
+type TransferDb = { id: string; from_user: string; to_user: string; reason: string; last_day: string | null; n: number; created_at: Date; undone_at: Date | null };
+const transferRow = (r: TransferDb): TransferRow =>
+  ({ id: r.id, fromUser: r.from_user, toUser: r.to_user, reason: r.reason, lastDay: r.last_day, count: r.n, createdAt: r.created_at, undoneAt: r.undone_at });
+const TRANSFER_COLS = "id, from_user, to_user, reason, to_char(last_day, 'YYYY-MM-DD') last_day, cardinality(lead_ids)::int n, created_at, undone_at";
+
+/** Moves every open lead from one person to another and records which ones moved. */
+export async function transferOpenLeads(q: Queryable, tenantId: string, t: { from: string; to: string; reason: string; lastDay: string | null; by: string }) {
+  const moved = (await q.query<{ id: string }>("update sales.leads set owner_id = $3, updated_at = now() where tenant_id = $1 and owner_id = $2 and stage not in ('won','lost') returning id",
+    [tenantId, t.from, t.to])).rows.map((r) => r.id);
+  const id = (await q.query<{ id: string }>("insert into sales.transfers(tenant_id, from_user, to_user, reason, last_day, lead_ids, created_by) values ($1,$2,$3,$4,$5,$6,$7) returning id",
+    [tenantId, t.from, t.to, t.reason, t.lastDay, moved, t.by])).rows[0].id;
+  return { id, count: moved.length };
+}
+export async function getTransfer(q: Queryable, tenantId: string, id: string): Promise<(TransferRow & { leadIds: string[] }) | null> {
+  const r = (await q.query<TransferDb & { lead_ids: string[] }>(`select ${TRANSFER_COLS}, lead_ids from sales.transfers where tenant_id = $1 and id = $2 for update`, [tenantId, id])).rows[0];
+  return r ? { ...transferRow(r), leadIds: r.lead_ids } : null;
+}
+/** Moves back the leads from a transfer that the new owner still holds and that are still open. */
+export async function undoTransfer(q: Queryable, tenantId: string, t: { id: string; fromUser: string; toUser: string; leadIds: string[] }): Promise<number> {
+  const n = (await q.query("update sales.leads set owner_id = $3, updated_at = now() where tenant_id = $1 and id = any($4::uuid[]) and owner_id = $2 and stage not in ('won','lost')",
+    [tenantId, t.toUser, t.fromUser, t.leadIds])).rowCount ?? 0;
+  await q.query("update sales.transfers set undone_at = now() where tenant_id = $1 and id = $2", [tenantId, t.id]);
+  return n;
+}
+export async function transfers(q: Queryable, tenantId: string, limit = 20): Promise<TransferRow[]> {
+  return (await q.query<TransferDb>(`select ${TRANSFER_COLS} from sales.transfers where tenant_id = $1 order by created_at desc limit $2`, [tenantId, limit])).rows.map(transferRow);
+}
+
+// ---------- Owner setup panels ----------
+
+/** Revealed contacts where nothing verified came back: a person should look before anyone calls. */
+export async function unverifiedContacts(q: Queryable, tenantId: string, limit = 50) {
+  return (await q.query<{ id: string; name: string; title: string; company_id: string; company: string; revealed_at: Date }>(`
+    select ct.id, ct.name, ct.title, ct.company_id, co.name company, ct.revealed_at from sales.contacts ct join sales.companies co on co.id = ct.company_id
+    where ct.tenant_id = $1 and ct.verified = false order by ct.revealed_at desc nulls last limit $2`, [tenantId, limit])).rows
+    .map((r) => ({ id: r.id, name: r.name, title: r.title, companyId: r.company_id, company: r.company, at: r.revealed_at }));
+}
+export async function verificationCounts(q: Queryable, tenantId: string) {
+  const r = (await q.query<{ verified: number; unverified: number; hidden: number }>(`select count(*) filter (where verified)::int verified,
+    count(*) filter (where verified = false)::int unverified, count(*) filter (where verified is null)::int hidden from sales.contacts where tenant_id = $1`, [tenantId])).rows[0];
+  return r;
+}
+/** Companies in the cache with at least one buying signal, newest first. */
+export async function companiesWithSignals(q: Queryable, tenantId: string, limit = 20) {
+  return (await q.query<{ id: string; name: string; city: string; industry: string; signals: Signal[]; refreshed_at: Date }>(`
+    select id, name, city, industry, signals, refreshed_at from sales.companies where tenant_id = $1 and jsonb_array_length(signals) > 0
+    order by refreshed_at desc limit $2`, [tenantId, limit])).rows
+    .map((r) => ({ id: r.id, name: r.name, city: r.city, industry: r.industry, signals: r.signals, at: r.refreshed_at }));
+}
+/** Calls, meetings and outcome tags per person since a time. */
+export async function activityByUser(q: Queryable, tenantId: string, since: Date) {
+  return (await q.query<{ user_id: string; calls: number; meetings: number; tagged: number; interested: number }>(`select user_id,
+    count(*) filter (where kind = 'call')::int calls, count(*) filter (where kind = 'meeting')::int meetings,
+    count(*) filter (where outcome is not null)::int tagged, count(*) filter (where outcome = 'interested')::int interested
+    from sales.activities where tenant_id = $1 and at >= $2 group by user_id`, [tenantId, since])).rows
+    .map((r) => ({ userId: r.user_id, calls: r.calls, meetings: r.meetings, tagged: r.tagged, interested: r.interested }));
+}

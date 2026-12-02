@@ -19,7 +19,7 @@ export default async function Sales() {
   return (
     <>
       <div className="ph"><div className="ph-l"><span className="eyebrow">Your team</span><h1 className="display d-m">Sales</h1><p className="lede">How the pipeline is moving and who is moving it.</p></div>
-        <div className="ph-r"><Link className="btn ghost" href="/sales">Open the sales app</Link></div></div>
+        <div className="ph-r"><Link className="btn ghost" href="/app/sales/setup">Sales setup</Link><Link className="btn ghost" href="/sales">Open the sales app</Link></div></div>
       {!d.deals.length ? (
         <section className="panel empty">
           <h2 className="h2">No sales yet</h2>

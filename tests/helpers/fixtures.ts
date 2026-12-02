@@ -29,6 +29,7 @@ export async function twoTenants() {
   const b = await makeTenant("Bravo Freight");
   const ownerA = await makeUser(a, "owner");
   const ownerB = await makeUser(b, "owner");
+  const repOf = { [a]: await makeUser(a, "sales"), [b]: await makeUser(b, "sales") };
   await withPlatform(PLATFORM_ACTOR, async (q) => {
     for (const [t, u] of [[a, ownerA], [b, ownerB]]) {
       await q.query(
@@ -57,6 +58,7 @@ export async function twoTenants() {
       await q.query("insert into sales.activities(tenant_id, lead_id, user_id, kind) values ($1, $2, $3, 'note')", [t, ld, u]);
       await q.query("insert into sales.suppressions(tenant_id, value) values ($1, $2)", [t, `no-${tag}@example.test`]);
       await q.query("insert into sales.setup(tenant_id) values ($1)", [t]);
+      await q.query("insert into sales.transfers(tenant_id, from_user, to_user, reason, created_by) values ($1, $2, $3, 'resigned', $2)", [t, u, repOf[t]]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
     await q.query("insert into integrations.providers(key, display_name, category) values ($1,'Test provider','contacts')", ["p-" + randomUUID().slice(0, 6)]);

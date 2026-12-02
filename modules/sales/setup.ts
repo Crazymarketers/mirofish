@@ -59,3 +59,16 @@ export function removeSuppression(actor: Actor, meta: Meta, input: { id: string 
     return ok(undefined, `${value} removed`);
   });
 }
+
+/** Owner only. The real numbers behind the setup screens: data quality, the review queue, signals and per-person activity. */
+export function setupInsights(actor: Actor) {
+  return run(actor, "business.settings", async (c) => {
+    const since = new Date(Date.now() - 30 * 86400000);
+    return ok({
+      verification: await R.verificationCounts(c.q, c.tenantId),
+      review: await R.unverifiedContacts(c.q, c.tenantId),
+      signals: await R.companiesWithSignals(c.q, c.tenantId),
+      activity: await R.activityByUser(c.q, c.tenantId, since),
+    });
+  });
+}

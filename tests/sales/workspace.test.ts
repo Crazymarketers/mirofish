@@ -219,3 +219,53 @@ describe("rep continuity", () => {
     expect(ok(await S.leadDetail(rep2, leadId))!.lead.ownerId).toBe(rep2.userId);
   });
 });
+
+describe("rep continuity handovers", () => {
+  it("hands every open lead to the person picked, audited, and undoes it once", async () => {
+    const leaver: Actor = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
+    const cos = ok(await S.searchCompanies(leaver, { industry: "Med spas" }));
+    const people = [ok(await S.companyDetail(leaver, cos[0].id))!.people[0], ok(await S.companyDetail(leaver, cos[1].id))!.people[0]];
+    const a = ok(await S.createLead(leaver, meta, { contactId: people[0].id })).leadId;
+    const b = ok(await S.createLead(leaver, meta, { contactId: people[1].id })).leadId;
+    ok(await S.moveStage(leaver, meta, { leadId: b, stage: "won", value: 100 }));
+
+    await expect(S.transferBook(rep, meta, { from: leaver.userId, to: rep.userId, reason: "resigned" })).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await S.transferBook(owner, meta, { from: leaver.userId, to: leaver.userId, reason: "resigned" })).toEqual({ ok: false, error: "Pick someone else to take over.", field: "to" });
+    expect((await S.transferBook(owner, meta, { from: leaver.userId, to: rep2.userId, reason: "bored" })).ok).toBe(false);
+    expect(await S.transferBook(owner, meta, { from: leaver.userId, to: outsider.userId, reason: "resigned" })).toEqual({ ok: false, error: "Pick someone on your team.", field: "to" });
+
+    const r = ok(await S.transferBook(owner, meta, { from: leaver.userId, to: rep2.userId, reason: "resigned", lastDay: "2026-12-31" }));
+    expect(r.count).toBe(1);
+    expect(ok(await S.leadDetail(rep2, a))!.lead.ownerId).toBe(rep2.userId);
+    expect(ok(await S.leadDetail(owner, b))!.lead.ownerId).toBe(leaver.userId);
+    expect((await audits(t, "leads.transferred")).length).toBe(1);
+    expect((await events(t, "leads.transferred")).at(-1)!.payload).toEqual({ transferId: r.transferId, from: leaver.userId, to: rep2.userId, count: 1 });
+    const c = ok(await S.continuity(owner));
+    expect(c.history[0]).toMatchObject({ id: r.transferId, count: 1, canUndo: true, lastDay: "2026-12-31" });
+    expect(await S.transferBook(owner, meta, { from: leaver.userId, to: rep2.userId, reason: "resigned" })).toMatchObject({ ok: false, field: "from" });
+
+    expect(ok(await S.undoTransfer(owner, meta, { id: r.transferId })).count).toBe(1);
+    expect(ok(await S.leadDetail(leaver, a))!.lead.ownerId).toBe(leaver.userId);
+    expect(await S.undoTransfer(owner, meta, { id: r.transferId })).toEqual({ ok: false, error: "That handover was already undone." });
+    expect((await audits(t, "leads.transfer_undone")).length).toBe(1);
+  });
+
+  it("can't see or undo another business's handovers", async () => {
+    const [x] = await db<{ id: string }>("select id from sales.transfers where tenant_id = $1 limit 1", [t]);
+    const otherOwner: Actor = { userId: await makeUser(outsider.tenantId!, "owner"), tenantId: outsider.tenantId, role: "owner" };
+    expect(await S.undoTransfer(otherOwner, meta, { id: x.id })).toEqual({ ok: false, error: "That handover no longer exists." });
+    expect(ok(await S.continuity(otherOwner)).history).toEqual([]);
+  });
+});
+
+describe("the owner's setup insights", () => {
+  it("shows data quality, the review queue and per-person activity, to the owner only", async () => {
+    const d = ok(await S.setupInsights(owner));
+    expect(d.verification.verified + d.verification.unverified + d.verification.hidden).toBeGreaterThan(0);
+    expect(d.review.every((x) => typeof x.company === "string")).toBe(true);
+    expect(d.activity.find((x) => x.userId === rep.userId)!.calls).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(d)).not.toMatch(/TheirStack|Apollo|Lusha/);
+    await expect(S.setupInsights(rep)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+

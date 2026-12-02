@@ -5,6 +5,7 @@
 export type { Meta, Result } from "./common";
 export { searchCompanies, companyDetail, revealContact, addToList, lists, listMembers, REFRESH_DAYS, type CompanyRow, type CompanyDetail, type Revealed } from "./prospects";
 export { createLead, logActivity, moveStage, reassignLead, sellers, teamSales, pipeline, leadDetail, dashboard, OUTCOMES, STAGES, OUTCOME_LABEL, STAGE_LABEL, KIND_LABEL, type Outcome, type Stage } from "./leads";
-export { getSetup, saveSetup, suppressions, addSuppression, removeSuppression, SECTIONS, SECTION_LABEL, type Section, type Setup } from "./setup";
+export { getSetup, saveSetup, setupInsights, suppressions, addSuppression, removeSuppression, SECTIONS, SECTION_LABEL, type Section, type Setup } from "./setup";
 export { INDUSTRIES, SIZE_BANDS, SIGNALS } from "@/modules/integrations/contract";
 export { reassignOpenLeads } from "./repo";
+export { transferBook, undoTransfer, continuity, TRANSFER_REASONS, REASON_LABEL, UNDO_DAYS } from "./continuity";
