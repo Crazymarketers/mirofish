@@ -10,7 +10,7 @@
 | Severity | Found | Fixed in this PR | Needs a decision or a setting |
 |---|---|---|---|
 | Critical | 0 | – | – |
-| High | 2 | 1 | 1 (backups) |
+| High | 2 | 1 | 1 (backups, deferred to go-live) |
 | Medium | 7 | 1 | 6 |
 | Low | 7 | 0 | 7 |
 
@@ -31,12 +31,14 @@ The foundations are strong. Every table in every app schema has row-level securi
 
 **Fix:** new `shared/security/client-ip.ts`. It uses `CF-Connecting-IP` (set by Cloudflare, can't be set by the browser), then the **last** `X-Forwarded-For` entry (added by the nearest proxy), then `X-Real-IP`, and only accepts a valid IPv4 or IPv6 address, otherwise `unknown`. Tests in `tests/security/client-ip.test.ts`.
 
-#### H2. No daily tested backups — **needs a decision**
+#### H2. No daily tested backups — **deferred to go-live (Ajibola, 2 Dec 2026)**
 *Brief: "Audit logging, monitoring, daily tested backups". ASVS 8.1.6 (L3 in ASVS, but required by the brief)*
 
 The database is on Supabase's free plan, which has no restorable daily backups. A dropped table, a bad migration or a lost project can't be recovered.
 
-**Fix options** (decision card in the thread): upgrade to Supabase Pro (daily backups, 7 days kept, restore from the dashboard), or a nightly encrypted `pg_dump` from a GitHub Action to private storage. Either way, add a monthly restore test to a scratch project and record it.
+**Decision:** left for go-live. Until then a lost or damaged database can't be restored.
+
+**Fix options at go-live:** upgrade to Supabase Pro (daily backups, 7 days kept, restore from the dashboard), or a nightly encrypted `pg_dump` from a GitHub Action to private storage. Either way, add a monthly restore test to a scratch project and record it.
 
 ### Medium
 
@@ -117,6 +119,6 @@ In production no mail provider is registered yet, so `sendMail` throws. For a re
 
 ## Next steps
 
-1. Decide on backups (H2).
+1. Backups (H2) at go-live, before real customer data.
 2. Set `APP_URL` on the Worker (M5).
 3. Medium code fixes, in this order: M6 (RLS for reps, migration), M4 (confirm deletion requests), M2 (lockout), M3 (sign-up enumeration), M1 (sessions list, needs a design addition).
