@@ -43,3 +43,19 @@ describe("business detail read model", () => {
     expect(rows.every((r) => r.tenantId === b)).toBe(true);
   });
 });
+
+describe("credit ledger read models", () => {
+  it("balances: opening + added − used = closing for the month", async () => {
+    const t = await makeTenant("Ledger Co");
+    await withPlatform(PLATFORM_ACTOR, async (q) => {
+      await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, kind, created_at) values ($1, 1000, 'old', 'opening', now() - interval '60 days')", [t]);
+      await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 500, 'Credits added · goodwill', 'purchase'), ($1, -200, 'usage', 'usage')", [t]);
+    });
+    const { creditCheck, creditMovements } = await import("@/modules/admin/console");
+    const c = await withPlatform(PLATFORM_ACTOR, (q) => creditCheck(q));
+    expect(c.opening + c.added - c.used).toBe(c.closing);
+    const mv = await withPlatform(PLATFORM_ACTOR, (q) => creditMovements(q, 50));
+    expect(mv.some((m) => m.business === "Ledger Co" && m.credits === 500 && m.reason === "goodwill")).toBe(true);
+    expect(mv.some((m) => m.what === "Used")).toBe(false);
+  });
+});

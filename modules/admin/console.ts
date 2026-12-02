@@ -243,3 +243,25 @@ export async function businessDetail(q: Queryable, id: string, opts: { from?: Da
     activity: await auditRows(q, 100, { tenantId: id }),
   };
 }
+
+const LEDGER_LABEL: Record<string, string> = { purchase: "Pack bought", promotion: "Promotional credits", correction: "Correction", refund: "Refund", adjustment: "Adjustment", opening: "Opening credits" };
+
+/** Credit movements made by people (not usage), newest first. */
+export async function creditMovements(q: Queryable, limit = 6) {
+  const r = await q.query(`select l.id, l.delta, l.reason, l.kind, l.created_at, t.name from billing.credit_ledger l join identity.tenants t on t.id = l.tenant_id
+    where l.kind <> 'usage' order by l.created_at desc, l.id desc limit $1`, [limit]);
+  return r.rows.map((x) => ({ id: String(x.id), business: x.name as string, what: LEDGER_LABEL[x.kind] ?? x.kind, reason: String(x.reason).split(" · ").slice(1).join(" · ") || x.reason,
+    credits: Number(x.delta), at: x.created_at as Date }));
+}
+
+/** Month check for every wallet together: opening + added − used should equal closing. */
+export async function creditCheck(q: Queryable, monthsAgo = 0) {
+  const [from, to] = monthRange(monthsAgo);
+  const r = (await q.query(`select
+      coalesce(sum(delta) filter (where created_at < $1), 0)::bigint opening,
+      coalesce(sum(delta) filter (where created_at >= $1 and created_at < $2 and delta > 0), 0)::bigint added,
+      coalesce(-sum(delta) filter (where created_at >= $1 and created_at < $2 and delta < 0), 0)::bigint used,
+      coalesce(sum(delta) filter (where created_at < $2), 0)::bigint closing
+    from billing.credit_ledger`, [from, to])).rows[0];
+  return { opening: Number(r.opening), added: Number(r.added), used: Number(r.used), closing: Number(r.closing) };
+}
