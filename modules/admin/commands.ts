@@ -10,7 +10,8 @@ import { hashToken, newToken } from "@/shared/security/crypto";
 import { revokeAllSessions } from "@/modules/identity/sessions";
 import { CAPABILITIES, DEFAULT_ROUTE, LABELS, PRESETS, isValidChoice, withDefaults, type Capability, type RouteChoices } from "@/modules/integrations/routing";
 import { num } from "@/shared/format";
-import { priceBook } from "./console";
+import { auditRows, priceBook } from "./console";
+import { matchAudit, type AuditFilter } from "./audit-filter";
 
 export type Meta = { ip: string; userAgent: string };
 export type Result = { ok: true; message: string; data?: Record<string, unknown> } | { ok: false; error: string };
@@ -546,14 +547,23 @@ export function advanceIncident(actor: Actor, meta: Meta, input: { id: string })
 // ---------- Audit export ----------
 
 /** CSV with formula-injection guarding (cells starting = + - @ are prefixed with '). The export itself is audited. */
-export function exportAudit(actor: Actor, meta: Meta, input: { reason: string; rows: { w: string; who: string; a: string; org: string; b: string; af: string; ip: string; why: string }[] }) {
+const AuditFilterSchema = z.object({
+  q: z.string().max(200).optional(), kind: z.enum(["All", "Staff", "Business", "System"]).optional(), tenantId: z.string().uuid().nullable().optional(),
+  period: z.enum(["All time", "Today", "Last 7 days", "Custom"]).optional(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+/** Builds the CSV from rows read here, never from rows the browser sends, so the export and its audit entry are truthful. */
+export function exportAudit(actor: Actor, meta: Meta, input: { reason: string; filter: AuditFilter }) {
   return run(actor, "audit.read_all", async (q) => {
-    const p = z.object({ reason: Reason, rows: z.array(z.object({ w: z.string(), who: z.string(), a: z.string(), org: z.string(), b: z.string(), af: z.string(), ip: z.string(), why: z.string() })).max(10000) }).parse(input);
-    if (!p.rows.length) refuse("There is nothing to export. Clear the filters first.");
+    const p = z.object({ reason: Reason, filter: AuditFilterSchema }).parse(input);
+    const now = new Date();
+    const rows = (await auditRows(q, 10_000)).filter((r) => matchAudit(r, p.filter, now));
+    if (!rows.length) refuse("There is nothing to export. Clear the filters first.");
     const cell = (x: string) => { let s = String(x); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
-    const csv = [["When", "Who", "What", "Business", "Before", "After", "From", "Reason"], ...p.rows.map((r) => [r.w, r.who, r.a, r.org, r.b, r.af, r.ip, r.why])]
+    const csv = [["When", "Who", "What", "Business", "Before", "After", "From", "Reason"],
+      ...rows.map((r) => [new Date(r.at).toISOString(), r.who, r.action, r.business, r.before, r.after, r.ip, r.reason])]
       .map((r) => r.map(cell).join(",")).join("\n");
-    await log(q, meta, { action: "audit.exported", reason: p.reason, field: "Entries", before: "—", after: String(p.rows.length) });
+    await log(q, meta, { action: "audit.exported", reason: p.reason, field: "Entries", before: "—", after: String(rows.length) });
     return ok("Export started", { csv });
   });
 }

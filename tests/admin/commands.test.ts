@@ -29,7 +29,7 @@ describe("console commands", () => {
   it("refuses anyone who isn't platform staff, before touching data", async () => {
     await expect(C.setSuspended(owner, meta, { tenantId: tenant, suspend: true, reason: "x" })).rejects.toBeInstanceOf(ForbiddenError);
     await expect(C.adjustCredits(owner, meta, { tenantId: tenant, kind: "add", amount: 5, reason: "x" })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(C.exportAudit(owner, meta, { reason: "x", rows: [] })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(C.exportAudit(owner, meta, { reason: "x", filter: {} })).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it("suspends with a reason and writes the audit entry with the staff member and IP", async () => {
@@ -80,14 +80,23 @@ describe("console commands", () => {
     expect(await C.requestAccess(admin, meta, { tenantId: tenant, reason: "Another reason here" })).toEqual({ ok: false, error: "There is already an open request for this business." });
   });
 
-  it("escapes spreadsheet formulas in the audit export and records the export", async () => {
-    const r = await C.exportAudit(admin, meta, { reason: "Review", rows: [{ w: "Today", who: "=HYPERLINK(\"x\")", a: "+1", org: "@x", b: "-2", af: "a\"b", ip: "1.2.3.4", why: "ok" }] });
+  it("builds the audit export on the server from the filters, escapes formulas and records the export", async () => {
+    await withPlatform(PLATFORM_ACTOR, (q) => q.query(
+      "insert into platform.audit_log(tenant_id, actor_role, action, reason, ip, metadata) values ($1,'super_admin','credits.added',$2,'1.2.3.4',$3)",
+      [tenant, "=HYPERLINK(\"x\") zebra-export", JSON.stringify({ field: "Credits", before: "-2", after: "+1" })]));
+    const r = await C.exportAudit(admin, meta, { reason: "Review", filter: { q: "zebra-export" } });
     if (!r.ok) throw new Error(r.error);
     const csv = String(r.data!.csv);
-    expect(csv).toContain(`"'=HYPERLINK(""x"")"`);
+    expect(csv.split("\n")).toHaveLength(2);
+    expect(csv).toContain(`"'=HYPERLINK(""x"") zebra-export"`);
     expect(csv).toContain(`"'+1"`);
-    expect(csv).toContain(`"'@x"`);
     expect(csv).toContain(`"'-2"`);
+    expect(csv).toContain("Commands Co");
     expect((await lastAudit("audit.exported")).metadata.after).toBe("1");
+  });
+
+  it("refuses an export when no entry matches the filters", async () => {
+    expect(await C.exportAudit(admin, meta, { reason: "Review", filter: { q: "no-such-entry-anywhere" } }))
+      .toEqual({ ok: false, error: "There is nothing to export. Clear the filters first." });
   });
 });

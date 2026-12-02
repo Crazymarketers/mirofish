@@ -199,18 +199,30 @@ const ACTION_LABEL: Record<string, string> = {
 };
 export const actionLabel = (a: string) => ACTION_LABEL[a] ?? a.replace(/[._]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
-export async function auditRows(q: Queryable, limit = 500, opts: { tenantId?: string } = {}): Promise<AuditRow[]> {
+export async function auditRows(q: Queryable, limit = 500, opts: { tenantId?: string; id?: string } = {}): Promise<AuditRow[]> {
   const r = await q.query(`
     select a.id, a.at, a.actor_role, a.action, a.reason, a.ip, a.metadata, a.tenant_id, u.name actor_name, t.name tenant_name
     from platform.audit_log a left join identity.users u on u.id = a.actor_user_id left join identity.tenants t on t.id = a.tenant_id
-    where ($2::uuid is null or a.tenant_id = $2)
-    order by a.at desc, a.id desc limit $1`, [limit, opts.tenantId ?? null]);
+    where ($2::uuid is null or a.tenant_id = $2) and ($3::bigint is null or a.id = $3)
+    order by a.at desc, a.id desc limit $1`, [limit, opts.tenantId ?? null, opts.id ?? null]);
   return r.rows.map((a) => ({
     id: String(a.id), at: a.at, who: a.actor_name ?? (a.actor_role === "system" ? "System" : a.metadata?.actorName ?? "Unknown"),
     kind: a.actor_role === "super_admin" ? "Staff" : a.actor_role === "system" || !a.actor_role ? "System" : "Business",
     action: a.metadata?.label ?? actionLabel(a.action), business: a.tenant_name ?? "All businesses", tenantId: a.tenant_id, reason: a.reason ?? "—",
     field: a.metadata?.field ?? "—", before: a.metadata?.before ?? "—", after: a.metadata?.after ?? "—", ip: a.ip ?? "—",
   }));
+}
+
+/** One audit entry with the entries either side of it and up to six others for the same business. Null for an unknown or malformed id. */
+export async function auditEntry(q: Queryable, id: string): Promise<{ row: AuditRow; newerId: string | null; olderId: string | null; related: AuditRow[] } | null> {
+  if (!/^\d{1,18}$/.test(id)) return null;
+  const cur = (await q.query<{ id: string; at: Date; tenant_id: string | null }>("select id::text, at, tenant_id from platform.audit_log where id = $1", [id])).rows[0];
+  if (!cur) return null;
+  const newer = (await q.query<{ id: string }>("select id::text from platform.audit_log where (at, id) > ($1, $2::bigint) order by at, id limit 1", [cur.at, id])).rows[0];
+  const older = (await q.query<{ id: string }>("select id::text from platform.audit_log where (at, id) < ($1, $2::bigint) order by at desc, id desc limit 1", [cur.at, id])).rows[0];
+  const one = await auditRows(q, 1, { id });
+  const related = cur.tenant_id ? (await auditRows(q, 7, { tenantId: cur.tenant_id })).filter((r) => r.id !== id).slice(0, 6) : [];
+  return { row: one[0], newerId: newer?.id ?? null, olderId: older?.id ?? null, related };
 }
 
 /** Partner cost by provider for a period (console only: provider names). */

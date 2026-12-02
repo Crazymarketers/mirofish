@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { businessDetail, auditRows } from "@/modules/admin/console";
+import { businessDetail, auditRows, auditEntry, incidentById } from "@/modules/admin/console";
 import { withPlatform } from "@/shared/db/tenant";
 import { makeTenant, makeUser, PLATFORM_ACTOR } from "../helpers/fixtures";
 
@@ -78,5 +78,30 @@ describe("support access read models", () => {
     expect(await withPlatform(PLATFORM_ACTOR, (q) => liveSession(q))).toBeNull();
     const reqs = await withPlatform(PLATFORM_ACTOR, (q) => accessRequests(q));
     expect(reqs.find((r) => r.business === "Access Co")?.status).toBe("Ended");
+  });
+});
+
+describe("audit entry read model", () => {
+  it("returns one entry with its newer and older neighbours and others for the same business only", async () => {
+    const ids = await withPlatform(PLATFORM_ACTOR, async (q) => (await q.query<{ id: string }>(
+      "insert into platform.audit_log(tenant_id, actor_role, action, reason, at) values ($1,'system','plan.changed','e1', '2099-01-01T10:00Z'),($1,'system','plan.changed','e2', '2099-01-01T10:01Z'),($2,'system','plan.changed','e3', '2099-01-01T10:02Z') returning id::text",
+      [a, b])).rows.map((r) => r.id));
+    const e = await withPlatform(PLATFORM_ACTOR, (q) => auditEntry(q, ids[1]));
+    expect(e!.row.reason).toBe("e2");
+    expect(e!.newerId).toBe(ids[2]);
+    expect(e!.olderId).toBe(ids[0]);
+    expect(e!.related.map((r) => r.reason)).toContain("e1");
+    expect(e!.related.every((r) => r.tenantId === a && r.id !== ids[1])).toBe(true);
+  });
+
+  it("returns null for an unknown or malformed id", async () => {
+    for (const id of ["999999999", "abc", "1; drop table x", ""]) expect(await withPlatform(PLATFORM_ACTOR, (q) => auditEntry(q, id))).toBeNull();
+  });
+});
+
+describe("incident by id", () => {
+  it("returns null for an unknown or malformed id", async () => {
+    expect(await withPlatform(PLATFORM_ACTOR, (q) => incidentById(q, "nope"))).toBeNull();
+    expect(await withPlatform(PLATFORM_ACTOR, (q) => incidentById(q, "00000000-0000-0000-0000-000000000000"))).toBeNull();
   });
 });
