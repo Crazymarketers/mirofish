@@ -8,7 +8,8 @@ export const metadata: Metadata = { title: "Pipeline" };
 
 /** Design: Pipeline-mel7 (board, table and follow-ups). Salespeople see their own leads; the owner sees everyone's, with owners named. */
 export default async function Pipeline({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
-  const actor = (await salesPage())!;
+  const actor = await salesPage();
+  if (!actor) return null; // the layout shows the "not for your role" state
   const { view } = await searchParams;
   const p = data(await S.pipeline(actor));
   return (

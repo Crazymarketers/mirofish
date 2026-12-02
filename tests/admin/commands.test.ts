@@ -4,6 +4,8 @@ import { ForbiddenError } from "@/modules/identity/errors";
 import { withPlatform } from "@/shared/db/tenant";
 import { makeTenant, makeUser, PLATFORM_ACTOR } from "../helpers/fixtures";
 import type { Actor } from "@/modules/identity/permissions";
+import { lastMailTo } from "@/shared/mail/mailer";
+import { lookupInvitation } from "@/modules/identity/invitations";
 
 const meta = { ip: "203.0.113.20", userAgent: "vitest" };
 let admin: Actor, owner: Actor, tenant: string;
@@ -98,5 +100,20 @@ describe("console commands", () => {
   it("refuses an export when no entry matches the filters", async () => {
     expect(await C.exportAudit(admin, meta, { reason: "Review", filter: { q: "no-such-entry-anywhere" } }))
       .toEqual({ ok: false, error: "There is nothing to export. Clear the filters first." });
+  });
+  it("emails the new owner a working invitation link when staff create a business", async () => {
+    const r = await C.createBusiness(admin, meta, { name: "Invite Mail Co", country: "Nigeria", ownerName: "Ola Owner", ownerEmail: "ola@invite-mail.example",
+      planKey: "starter", ideas: false, sales: true, credits: 0, route: "Standard" });
+    expect(r).toMatchObject({ ok: true });
+    const mail = lastMailTo("ola@invite-mail.example");
+    expect(mail?.subject).toContain("Invite Mail Co");
+    const token = mail!.text.match(/\/invite\/([A-Za-z0-9_-]+)/)?.[1];
+    expect(await lookupInvitation(token)).toMatchObject({ business: "Invite Mail Co", email: "ola@invite-mail.example", role: "owner", state: "open" });
+  });
+
+  it("sends no invitation when creating the business fails", async () => {
+    expect((await C.createBusiness(admin, meta, { name: "Commands Co", country: "Nigeria", ownerName: "Dup", ownerEmail: "dup@invite-mail.example",
+      planKey: "starter", ideas: false, sales: true, credits: 0, route: "Standard" })).ok).toBe(false);
+    expect(lastMailTo("dup@invite-mail.example")).toBeUndefined();
   });
 });
