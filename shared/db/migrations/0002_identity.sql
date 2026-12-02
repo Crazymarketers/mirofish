@@ -161,13 +161,13 @@ language sql volatile security definer set search_path = pg_catalog, public as $
   update identity.users set last_login_at = now(), failed_attempts = 0, locked_until = null where id = p_user_id;
 $$;
 
-grant select, insert, update, delete on identity.tenants, identity.users, identity.sessions, identity.invitations to mirofish_app;
-grant select, insert on identity.login_attempts to mirofish_app;
-grant usage on sequence identity.login_attempts_id_seq to mirofish_app;
+grant select, insert, update, delete on identity.tenants, identity.users, identity.sessions, identity.invitations to proveandlaunch_app;
+grant select, insert on identity.login_attempts to proveandlaunch_app;
+grant usage on sequence identity.login_attempts_id_seq to proveandlaunch_app;
 grant execute on function identity.login_lookup(text), identity.session_lookup(text), identity.record_login_attempt(text,text,boolean),
   identity.recent_failures(text,text,timestamptz), identity.touch_session(uuid), identity.create_session(uuid,text,boolean,text,text,timestamptz),
-  identity.revoke_session_by_hash(text), identity.mark_login(uuid) to mirofish_app;
+  identity.revoke_session_by_hash(text), identity.mark_login(uuid) to proveandlaunch_app;
 revoke execute on all functions in schema identity from public;
 grant execute on function identity.login_lookup(text), identity.session_lookup(text), identity.record_login_attempt(text,text,boolean),
   identity.recent_failures(text,text,timestamptz), identity.touch_session(uuid), identity.create_session(uuid,text,boolean,text,text,timestamptz),
-  identity.revoke_session_by_hash(text), identity.mark_login(uuid) to mirofish_app;
+  identity.revoke_session_by_hash(text), identity.mark_login(uuid) to proveandlaunch_app;

@@ -24,7 +24,7 @@ export async function requestPasswordReset(email: string, why: "forgot" | "acces
   if (!u) return;
   await sendMail({
     to: u.email,
-    subject: why === "forgot" ? "Reset your MiroFish password" : "Your MiroFish access was reset",
+    subject: why === "forgot" ? "Reset your ProveAndLaunch password" : "Your ProveAndLaunch access was reset",
     text: `${why === "forgot" ? "Someone asked to reset the password for this account." : "Your business owner reset your access, so you were signed out everywhere."}\n\n`
       + `Choose a new password here: ${appUrl()}/reset/${token}\n\nThe link works for ${RESET.minutes} minutes and only once.`
       + (why === "forgot" ? " If it wasn’t you, ignore this email; your password stays the same." : ""),

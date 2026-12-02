@@ -1,5 +1,5 @@
 /* Sales app pieces drawn inline on the sales artboards (Lead-z369, Floor-whhg). Kept here, scoped to .sl,
-   because styles/mirofish.css is generated from the shared design CSS. */
+   because styles/proveandlaunch.css is generated from the shared design CSS. */
 .sl .g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 .sl .card{background:#fff;border:1px solid #E4E2DB;border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:10px;min-width:0}
 .sl .card h2,.sl .card h3{margin:0;font-size:16px}

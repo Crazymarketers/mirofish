@@ -2,7 +2,7 @@
 -- then worked as lists, leads and logged activity with outcome tags.
 
 create schema if not exists sales;
-grant usage on schema sales to mirofish_app;
+grant usage on schema sales to proveandlaunch_app;
 
 -- ---------- Cache of prospect data, per business (cache-first: searches and reveals reuse these rows) ----------
 create table sales.companies (
@@ -129,10 +129,10 @@ begin
   end loop;
 end $$;
 
-grant select, insert, update on sales.companies, sales.contacts, sales.lists, sales.leads, sales.setup to mirofish_app;
-grant select, insert, delete on sales.list_members, sales.suppressions to mirofish_app;
-grant select, insert on sales.activities to mirofish_app;    -- activity is a record: never edited or deleted
-grant usage on sequence sales.list_members_id_seq, sales.activities_id_seq to mirofish_app;
+grant select, insert, update on sales.companies, sales.contacts, sales.lists, sales.leads, sales.setup to proveandlaunch_app;
+grant select, insert, delete on sales.list_members, sales.suppressions to proveandlaunch_app;
+grant select, insert on sales.activities to proveandlaunch_app;    -- activity is a record: never edited or deleted
+grant usage on sequence sales.list_members_id_seq, sales.activities_id_seq to proveandlaunch_app;
 
 -- ---------- integrations: provider routing and the call log, for a business's own requests ----------
 -- Businesses can't read routing or the call log. These two functions give the server what it needs
@@ -162,4 +162,4 @@ begin
 end $$;
 
 revoke all on function integrations.route_for(text), integrations.record_call(text, text, int, int, text) from public;
-grant execute on function integrations.route_for(text), integrations.record_call(text, text, int, int, text) to mirofish_app;
+grant execute on function integrations.route_for(text), integrations.record_call(text, text, int, int, text) to proveandlaunch_app;

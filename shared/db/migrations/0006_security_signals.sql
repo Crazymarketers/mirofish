@@ -25,4 +25,4 @@ begin
   return v_id;
 end $$;
 revoke execute on function admin.record_security_signal(text,text,text,jsonb) from public;
-grant execute on function admin.record_security_signal(text,text,text,jsonb) to mirofish_app;
+grant execute on function admin.record_security_signal(text,text,text,jsonb) to proveandlaunch_app;

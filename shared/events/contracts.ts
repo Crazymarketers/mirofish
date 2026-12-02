@@ -1,5 +1,5 @@
 /**
- * Every event MiroFish emits. Modules talk to each other only through these and through
+ * Every event ProveAndLaunch emits. Modules talk to each other only through these and through
  * exported functions, never by reading each other's tables. Add new events here first.
  */
 type Role = "owner" | "cmo" | "sales";
@@ -56,7 +56,7 @@ export type EventPayloads = {
 export type EventType = keyof EventPayloads;
 
 /** What a module passes to publish(). Tenant and actor come from the signed request context. */
-export type MiroFishEvent = { [K in EventType]: { type: K; payload: EventPayloads[K]; tenantId?: string | null } }[EventType];
+export type ProveAndLaunchEvent = { [K in EventType]: { type: K; payload: EventPayloads[K]; tenantId?: string | null } }[EventType];
 
 /** What a consumer receives. */
 export type DeliveredEvent<K extends EventType = EventType> = {

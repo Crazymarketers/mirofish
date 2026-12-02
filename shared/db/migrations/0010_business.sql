@@ -200,13 +200,13 @@ begin
   return query select usr.id, usr.tenant_id, usr.role;
 end $$;
 
--- Business names are unique across MiroFish, but a member can only see their own business.
+-- Business names are unique across ProveAndLaunch, but a member can only see their own business.
 create or replace function identity.tenant_name_taken(p_name text, p_except uuid)
 returns boolean language sql stable security definer set search_path = pg_catalog, public as $$
   select exists (select 1 from identity.tenants where lower(name) = lower(trim(p_name)) and status <> 'deleted' and id is distinct from p_except)
 $$;
 
--- Emails are unique across MiroFish; an owner inviting someone can't see other businesses' people.
+-- Emails are unique across ProveAndLaunch; an owner inviting someone can't see other businesses' people.
 create or replace function identity.email_in_use(p_email text)
 returns boolean language sql stable security definer set search_path = pg_catalog, public as $$
   select exists (select 1 from identity.users where email = lower(trim(p_email))::citext)
@@ -244,11 +244,11 @@ grant execute on function identity.signup_start(text,text,text,text,text,text,in
   identity.touch_session(uuid), identity.revoke_session_by_hash(text), identity.mark_login(uuid), identity.last_login(uuid),
   identity.revoke_all_sessions(uuid), identity.mfa_state(uuid), identity.set_mfa_secret(uuid,text), identity.use_mfa_step(uuid,bigint),
   identity.replace_recovery_codes(uuid,text[]), identity.use_recovery_code(uuid,text), identity.code_failed(uuid,int,int)
-  to mirofish_app;
+  to proveandlaunch_app;
 
 -- ---------- business: how the business looks to its customers ----------
 create schema if not exists business;
-grant usage on schema business to mirofish_app;
+grant usage on schema business to proveandlaunch_app;
 
 create table business.settings (
   tenant_id uuid primary key references identity.tenants(id),
@@ -261,7 +261,7 @@ alter table business.settings enable row level security;
 alter table business.settings force row level security;
 create policy tenant_isolation on business.settings using (app.is_platform() or tenant_id = app.current_tenant())
   with check (app.is_platform() or tenant_id = app.current_tenant());
-grant select, insert, update on business.settings to mirofish_app;
+grant select, insert, update on business.settings to proveandlaunch_app;
 
 -- ---------- billing: Stripe customer, invoices, checkouts ----------
 create table billing.accounts (
@@ -315,7 +315,7 @@ returns uuid language sql stable security definer set search_path = pg_catalog, 
   select tenant_id from billing.accounts where stripe_customer_id = p_customer
 $$;
 revoke execute on function billing.tenant_for_customer(text) from public;
-grant execute on function billing.tenant_for_customer(text) to mirofish_app;
+grant execute on function billing.tenant_for_customer(text) to proveandlaunch_app;
 
 -- A purchase is credited once, however many times Stripe or the return page reports it.
 alter table billing.credit_ledger add column ref text;
@@ -330,5 +330,5 @@ begin
     execute format('create policy tenant_isolation on %s using (app.is_platform() or tenant_id = app.current_tenant()) with check (app.is_platform() or tenant_id = app.current_tenant())', t);
   end loop;
 end $$;
-grant select, insert, update on billing.accounts, billing.invoices, billing.checkout_sessions to mirofish_app;
-grant select, insert on billing.stripe_events to mirofish_app;
+grant select, insert, update on billing.accounts, billing.invoices, billing.checkout_sessions to proveandlaunch_app;
+grant select, insert on billing.stripe_events to proveandlaunch_app;

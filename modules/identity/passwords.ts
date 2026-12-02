@@ -69,7 +69,7 @@ export async function verifyPassword(stored: string, password: string): Promise<
 export async function hibpBreached(password: string): Promise<boolean> {
   const sha1 = createHash("sha1").update(password).digest("hex").toUpperCase();
   const res = await fetch(`https://api.pwnedpasswords.com/range/${sha1.slice(0, 5)}`, {
-    headers: { "Add-Padding": "true", "User-Agent": "mirofish-password-check" },
+    headers: { "Add-Padding": "true", "User-Agent": "proveandlaunch-password-check" },
     signal: AbortSignal.timeout(3000),
   });
   if (!res.ok) throw new Error(`HIBP ${res.status}`);

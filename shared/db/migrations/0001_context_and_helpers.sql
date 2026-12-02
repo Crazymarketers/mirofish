@@ -8,7 +8,7 @@ create schema if not exists integrations;
 
 -- The request context is set per transaction by shared/db/tenant.ts as
 -- set_config('app.ctx', '<base64 json>.<hmac>', true). It is signed with a key
--- that only the owner role can read, so SQL running as mirofish_app (including
+-- that only the owner role can read, so SQL running as proveandlaunch_app (including
 -- an injected statement) cannot forge a platform or cross-tenant context.
 create table if not exists app.context_key (id int primary key default 1 check (id = 1), key bytea not null);
 revoke all on app.context_key from public;
@@ -48,5 +48,5 @@ language sql stable as $$ select coalesce(app.ctx()->>'r' = 'super_admin', false
 create or replace function app.has_context() returns boolean
 language sql stable as $$ select app.ctx() is not null $$;
 
-grant usage on schema app, identity, platform, admin, billing, integrations to mirofish_app;
-grant execute on function app.ctx(), app.current_tenant(), app.current_user_id(), app.current_role(), app.is_platform(), app.has_context() to mirofish_app;
+grant usage on schema app, identity, platform, admin, billing, integrations to proveandlaunch_app;
+grant execute on function app.ctx(), app.current_tenant(), app.current_user_id(), app.current_role(), app.is_platform(), app.has_context() to proveandlaunch_app;

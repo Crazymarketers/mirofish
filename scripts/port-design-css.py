@@ -1,4 +1,4 @@
-"""Builds styles/mirofish.css from the exact design sources. Re-run if the design CSS changes.
+"""Builds styles/proveandlaunch.css from the exact design sources. Re-run if the design CSS changes.
 mf.css + sf.css + the shared console (.pc) block from the super admin screens. Only font names are
 swapped for the next/font variables; every other rule is copied unchanged."""
 import re, pathlib
@@ -33,6 +33,6 @@ override = """
 }
 """
 out = head + "\n/* ===== mf.css ===== */\n" + mf + override + "\n/* ===== sf.css ===== */\n" + fonts(sf) + "\n/* ===== console (.pc) ===== */\n" + fonts(pc) + "\n\n/* ===== business (.bx) ===== */\n" + fonts(bx) + "\n"
-(root / "styles/mirofish.css").write_text(out)
+(root / "styles/proveandlaunch.css").write_text(out)
 left = [m for m in re.findall(r"font[^;{}]*", out) if re.search(r"\b(Anton|Inter|JetBrains)\b", m) and "var(" not in m]
 print("written", len(out), "bytes; literal font names left:", left)

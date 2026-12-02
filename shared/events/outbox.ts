@@ -1,11 +1,11 @@
 import type { Queryable } from "@/shared/db/client";
-import type { MiroFishEvent } from "./contracts";
+import type { ProveAndLaunchEvent } from "./contracts";
 
 /**
  * Writes the event in the caller's transaction (transactional outbox), so it exists only if the change commits.
  * A worker (Inngest, later) reads unpublished rows and delivers them.
  */
-export async function publish(q: Queryable, event: MiroFishEvent): Promise<number> {
+export async function publish(q: Queryable, event: ProveAndLaunchEvent): Promise<number> {
   // No RETURNING: tenants may write to the outbox but not read it, and RETURNING needs read access.
   const id = Number((await q.query<{ id: string }>("select nextval('platform.events_outbox_id_seq') id")).rows[0].id);
   await q.query(

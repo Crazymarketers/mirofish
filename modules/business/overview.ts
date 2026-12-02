@@ -131,7 +131,7 @@ export async function settings(q: Queryable, tenantId: string) {
 export type ActivityRow = { id: string; at: Date; who: string; action: string; detail: string };
 
 /**
- * Platform-side entries a business may see about itself. Anything else MiroFish staff or the system did
+ * Platform-side entries a business may see about itself. Anything else ProveAndLaunch staff or the system did
  * (routing, partners, keys, jobs) can name data providers, which businesses never see (rule 4).
  */
 const PLATFORM_VISIBLE = ["business.suspended", "business.reactivated", "business.deletion_started", "business.restored", "plan.changed", "seats.changed",
@@ -152,7 +152,7 @@ export async function activity(q: Queryable, tenantId: string, limit = 500): Pro
     const detail = m.field && m.field !== "—" ? (m.before && m.before !== "—" ? `${m.field}: ${m.before} → ${m.after}` : m.after && m.after !== "—" ? `${m.field}: ${m.after}` : m.field) : "";
     return {
       id: a.id, at: a.at, action: m.label ?? actionLabel(a.action), detail,
-      who: a.actor_role === "super_admin" ? "MiroFish staff" : a.actor_role === "system" || !a.actor_user_id ? "MiroFish" : names.get(a.actor_user_id) ?? "Someone who left",
+      who: a.actor_role === "super_admin" ? "ProveAndLaunch staff" : a.actor_role === "system" || !a.actor_user_id ? "ProveAndLaunch" : names.get(a.actor_user_id) ?? "Someone who left",
     };
   });
 }

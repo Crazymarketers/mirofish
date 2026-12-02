@@ -1,5 +1,5 @@
 
-## MiroFish Build Plan
+## ProveAndLaunch Build Plan
 
 One platform: test the idea → find the real buyers → run the ads → sell → learn → test again.
 

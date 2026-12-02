@@ -13,7 +13,7 @@ alter table identity.recovery_codes force row level security;
 create policy tenant_isolation on identity.recovery_codes
   using (app.is_platform() or (tenant_id is not null and tenant_id = app.current_tenant()))
   with check (app.is_platform() or (tenant_id is not null and tenant_id = app.current_tenant()));
-grant select, insert, update, delete on identity.recovery_codes to mirofish_app;
+grant select, insert, update, delete on identity.recovery_codes to proveandlaunch_app;
 
 -- Wrong codes are counted per half-signed-in session. Three wrong codes pause sign-in for 15 minutes.
 alter table identity.sessions add column code_failures int not null default 0;
@@ -49,4 +49,4 @@ end $$;
 revoke execute on function identity.replace_recovery_codes(uuid,text[]), identity.use_recovery_code(uuid,text),
   identity.code_failed(uuid,int,int) from public;
 grant execute on function identity.replace_recovery_codes(uuid,text[]), identity.use_recovery_code(uuid,text),
-  identity.code_failed(uuid,int,int) to mirofish_app;
+  identity.code_failed(uuid,int,int) to proveandlaunch_app;

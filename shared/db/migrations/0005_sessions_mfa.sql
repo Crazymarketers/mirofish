@@ -32,4 +32,4 @@ end $$;
 revoke execute on function identity.revoke_all_sessions(uuid), identity.mfa_state(uuid), identity.set_mfa_secret(uuid,text),
   identity.use_mfa_step(uuid,bigint) from public;
 grant execute on function identity.revoke_all_sessions(uuid), identity.mfa_state(uuid), identity.set_mfa_secret(uuid,text),
-  identity.use_mfa_step(uuid,bigint) to mirofish_app;
+  identity.use_mfa_step(uuid,bigint) to proveandlaunch_app;

@@ -35,7 +35,7 @@ export function SalesShell({ business, me, initials, role, showSearch, children 
         <a className="skip" href="#main">Skip to main content</a>
         <aside className={"side" + (menu ? " mo" : "")}>
           <div className="brand">
-            <Link className="logo" href="/sales">MIROFISH<sup style={{ fontSize: 9 }}>®</sup></Link>
+            <Link className="logo" href="/sales">PROVEANDLAUNCH<sup style={{ fontSize: 9 }}>®</sup></Link>
             <button type="button" className="btn dark-link sm menu-b" aria-expanded={menu} aria-label="Show or hide menu" onClick={() => setMenu(!menu)}>Menu</button>
           </div>
           <nav className="nav" aria-label="Sales">

@@ -1,4 +1,4 @@
-# MiroFish
+# ProveAndLaunch
 
 A multi-tenant sales platform. Start with `CLAUDE.md`, then `docs/build-plan.md`.
 

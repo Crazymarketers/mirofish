@@ -131,4 +131,4 @@ begin
 end $$;
 
 grant select, insert, update on admin.price_book, admin.operation_prices, admin.platform_settings,
-  platform.failed_jobs, platform.webhook_deliveries, platform.queues to mirofish_app;
+  platform.failed_jobs, platform.webhook_deliveries, platform.queues to proveandlaunch_app;

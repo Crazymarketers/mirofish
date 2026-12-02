@@ -12,8 +12,8 @@ export const INVITE_DAYS = 7;
 
 export function mailInvitation(m: { to: string; business: string; inviter: string; token: string }) {
   return sendMail({
-    to: m.to, subject: `${m.inviter} invited you to ${m.business} on MiroFish`,
-    text: `${m.inviter} invited you to join ${m.business} on MiroFish.\n\nJoin here: ${appUrl()}/invite/${m.token}\n\nThe link works for ${INVITE_DAYS} days. If you weren’t expecting this, ignore this email.`,
+    to: m.to, subject: `${m.inviter} invited you to ${m.business} on ProveAndLaunch`,
+    text: `${m.inviter} invited you to join ${m.business} on ProveAndLaunch.\n\nJoin here: ${appUrl()}/invite/${m.token}\n\nThe link works for ${INVITE_DAYS} days. If you weren’t expecting this, ignore this email.`,
   });
 }
 

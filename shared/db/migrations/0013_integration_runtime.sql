@@ -74,11 +74,11 @@ begin
     execute format('create policy platform_only on %s using (app.is_platform()) with check (app.is_platform())', t);
   end loop;
 end $$;
-grant select, insert, delete on integrations.vault_secrets to mirofish_app;
-grant select, insert, update on integrations.jobs, integrations.provider_state to mirofish_app;
-grant select, insert, update, delete on integrations.query_cache to mirofish_app;
-grant usage on sequence integrations.jobs_id_seq to mirofish_app;
-grant update on integrations.providers to mirofish_app;
+grant select, insert, delete on integrations.vault_secrets to proveandlaunch_app;
+grant select, insert, update on integrations.jobs, integrations.provider_state to proveandlaunch_app;
+grant select, insert, update, delete on integrations.query_cache to proveandlaunch_app;
+grant usage on sequence integrations.jobs_id_seq to proveandlaunch_app;
+grant update on integrations.providers to proveandlaunch_app;
 
 -- ---------- Provenance on every stored prospect record (Rulebook 2: source, retrieved, last verified) ----------
 alter table sales.companies add column source text not null default 'demo', add column retrieved_at timestamptz not null default now();

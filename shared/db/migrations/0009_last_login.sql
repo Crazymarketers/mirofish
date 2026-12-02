@@ -4,4 +4,4 @@ language sql stable security definer set search_path = pg_catalog, public as $$
   select last_login_at from identity.users where id = p_user_id
 $$;
 revoke execute on function identity.last_login(uuid) from public;
-grant execute on function identity.last_login(uuid) to mirofish_app;
+grant execute on function identity.last_login(uuid) to proveandlaunch_app;
