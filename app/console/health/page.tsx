@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { requireActor } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
 import { businesses, currentIncident, jobQueues, openFailedJobs, partners } from "@/modules/admin/console";
+import { alertChannels } from "@/modules/admin/notify";
 import { HealthView, type HealthProps } from "./HealthView";
 
 export const metadata: Metadata = { title: "System health" };
@@ -32,6 +33,7 @@ export default async function Health() {
       }),
       queues: queues.map((x) => ({ key: x.key, name: x.name, metric: x.metric, detail: x.detail, health: x.health, paused: x.paused })),
       jobs: jobs.map((j) => ({ id: j.id, tenantId: j.tenant_id, business: j.tenant_id ? names.get(j.tenant_id) ?? "A removed business" : "All businesses", provider: j.provider_key, error: j.error, attempts: j.attempts, status: j.status })),
+      alertChannels: alertChannels(),
     };
   });
   return <HealthView {...props} />;
