@@ -76,7 +76,7 @@ Schemas match modules: `identity`, `admin`, `billing`, `integrations`, plus `pla
 | `platform.audit_log` | id, tenant_id (nullable for platform actions), actor_user_id, actor_role, action, target_type, target_id, reason, ip, user_agent, metadata jsonb, at | platform: all · tenant: own rows · **insert only** (no UPDATE/DELETE grant) |
 | `platform.events_outbox` | id, tenant_id, type, payload jsonb, created_at, published_at | insert by all contexts · read platform |
 | `admin.plans` | id, name, price_cents, seats_included, credits_included, version, published_at | read: everyone signed in · write: platform |
-| `admin.security_alerts` | id, tenant_id (nullable), kind, severity, summary, status, created_at, resolved_at, resolved_by | platform only |
+| `admin.security_alerts` | id, tenant_id (nullable), kind, severity, summary, status, created_at, resolved_at, resolved_by, notified_at | platform only |
 | `admin.incidents` | id, title, severity, status, started_at, resolved_at | platform only |
 | `admin.incident_updates` | id, incident_id, body, author_id, at | platform only |
 | `admin.support_access` | id, tenant_id, requested_by, reason, scope, status (`pending` / `granted` / `ended`), consent_by, expires_at | platform: all · tenant: own (the owner grants consent) |
@@ -208,6 +208,15 @@ Integration Rulebook 2. `modules/privacy` (schema `privacy`, migration 0016).
 - **Deletion within 30 days.** Requests come from the public page, from an owner (Compliance & opt-outs), or are logged in the console (Opt-outs & deletion, `/console/privacy`). The super admin types the person's email to confirm; `sales.erase_people` then deletes their contact record, leads, activity, AI drafts, list entries and do-not-contact entries in every business, the person stays on the opt-out list, and the plain email is forgotten. Each affected business gets an audit entry without personal data.
 - **Deadline alerts:** the scheduled job raises a `privacy_deadline` security alert 7 days before the deadline and a high one once it's late.
 - **Not covered yet:** audit log labels written before a deletion can still name the person (kept as a legal record), contacts that were never revealed carry no email to match, and a platform user (staff or rep) asking for deletion is handled by removing their account.
+
+## Alerts outside the console
+
+Integration Rulebook go-live item "Monitoring and alerts live". `modules/admin/notify.ts` (migration 0017 adds `notified_at` to `admin.security_alerts` and `admin.incidents`).
+
+- The scheduled job (`/api/jobs/run`) calls `deliverAlerts()` after its other work. It sends each new security alert of medium severity or higher, and each new incident, once. Anything that fails stays waiting and is retried on the next run. Nothing older than 24 hours is sent, and migration 0017 marks everything already in the console as seen.
+- Channels come from Worker secrets: `ALERT_SLACK_WEBHOOK_URL` (only `https://hooks.slack.com/…` is accepted) and `ALERT_EMAIL_TO` (comma list, up to 10). Email stays off until a mail transport is registered, so Slack isn't sent the same alert every run.
+- Messages hold the summary, severity, business name and a console link. They never include the alert's detail (names, emails, network addresses).
+- System health shows which channels are on.
 
 ## Hosting on Cloudflare
 

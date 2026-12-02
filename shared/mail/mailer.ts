@@ -14,6 +14,9 @@ let transport: MailTransport | null = null;
 /** Go-live: register the provider adapter here (see docs/integration-rulebook.md). */
 export function setMailTransport(t: MailTransport | null) { transport = t; }
 
+/** Whether sendMail can deliver: a provider is registered, or this isn't production (kept in memory). */
+export function mailConfigured(): boolean { return transport !== null || process.env.NODE_ENV !== "production"; }
+
 export class MailNotConfiguredError extends Error {
   constructor() { super("Email sending isn't set up yet"); }
 }

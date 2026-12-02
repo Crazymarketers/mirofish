@@ -10,9 +10,10 @@ export type HealthProps = {
   uptime: { name: string; days: string[]; pct: string; err: string }[];
   queues: { key: string; name: string; metric: string; detail: string; health: string; paused: boolean }[];
   jobs: { id: string; tenantId: string | null; business: string; provider: string; error: string; attempts: number; status: string }[];
+  alertChannels: { slack: boolean; email: boolean };
 };
 
-export function HealthView({ incident, kpis, uptime, queues, jobs }: HealthProps) {
+export function HealthView({ incident, kpis, uptime, queues, jobs, alertChannels }: HealthProps) {
   const { run, fire } = useRun();
   const { ask, dialog } = useConfirm();
   const failed = jobs.filter((j) => j.status === "failed");
@@ -23,7 +24,8 @@ export function HealthView({ incident, kpis, uptime, queues, jobs }: HealthProps
   };
   return (
     <>
-      <div className="ph"><div className="ph-l"><span className="eyebrow">Live</span><h1 className="display d-m">System health</h1><p className="lede">Jobs, providers and errors across every business.</p></div></div>
+      <div className="ph"><div className="ph-l"><span className="eyebrow">Live</span><h1 className="display d-m">System health</h1><p className="lede">Jobs, providers and errors across every business.</p>
+        <span className="tiny muted">{channelLine(alertChannels)}</span></div></div>
       <section className="hero" style={{ gridTemplateColumns: "minmax(0, 1fr) auto" }}>
         <div className="stack s4"><span className="eyebrow">{incident?.open ? `Open incident · ${incident.status}` : "No open incident"}</span>
           <b className="h1">{incident?.open ? incident.title : "Everything is running"}</b>
@@ -61,4 +63,9 @@ export function HealthView({ incident, kpis, uptime, queues, jobs }: HealthProps
       {dialog}
     </>
   );
+}
+
+function channelLine(c: HealthProps["alertChannels"]): string {
+  const on = [c.slack && "Slack", c.email && "email"].filter(Boolean).join(" and ");
+  return on ? `New alerts and incidents are also sent to ${on}.` : "Alerts only show in the console. Add a Slack webhook or alert email to get them elsewhere.";
 }
