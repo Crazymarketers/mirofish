@@ -1,0 +1,38 @@
+import type { Metadata } from "next";
+import { requireActor } from "@/shared/security/request-context";
+import { withPlatform } from "@/shared/db/tenant";
+import { businesses, currentIncident, partners } from "@/modules/admin/console";
+import { HealthView, type HealthProps } from "./HealthView";
+
+export const metadata: Metadata = { title: "System health" };
+
+/** Design: flow-sa-19-platmonitoring. Provider figures come from the adapters (mock until go-live). */
+export default async function Health() {
+  const actor = await requireActor("platform.console");
+  const props = await withPlatform({ userId: actor.userId }, async (q): Promise<HealthProps> => {
+    const inc = await currentIncident(q);
+    const pts = (await partners(q)).filter((p) => p.keyType === "Platform key");
+    const names = new Map((await businesses(q)).map((b) => [b.id, b.name]));
+    const queues = (await q.query("select key, name, metric, detail, health, paused from platform.queues order by sort")).rows;
+    const jobs = (await q.query("select id, tenant_id, provider_key, error, attempts, status from platform.failed_jobs where status <> 'done' order by created_at desc limit 100")).rows;
+    const err = pts.length ? pts.reduce((a, p) => a + p.health.errorRatePct, 0) / pts.length : 0;
+    const failed = jobs.filter((j) => j.status === "failed").length;
+    const open = inc && inc.status !== "resolved";
+    return {
+      incident: inc ? { id: inc.id, open: !!open, title: inc.title, status: inc.status[0].toUpperCase() + inc.status.slice(1), summary: inc.summary, affected: inc.affected.length } : null,
+      kpis: [
+        ["Jobs done", `${(100 - err).toFixed(1)}%`, "last 24 hours"], ["Error rate", `${err.toFixed(1)}%`, "of all calls"],
+        ["Waiting jobs", queues.some((x) => x.paused) ? "Paused" : (queues[0]?.metric ?? "0"), queues[0]?.detail ?? "no delay"], ["Failed jobs", String(failed), failed ? "ready to retry" : "all retried"],
+      ],
+      uptime: pts.map((p) => {
+        const today = p.status === "Errors" ? "b" : p.status === "Slow" ? "w" : p.status === "Paused" ? "w" : "";
+        const days = Array.from({ length: 30 }, (_, i) => (i === 29 ? today : ""));
+        const pct = (100 - (today === "b" ? 1.4 : today === "w" ? 0.2 : 0)).toFixed(1) + "%";
+        return { name: p.name, days, pct, err: `${p.health.errorRatePct}% err` };
+      }),
+      queues: queues.map((x) => ({ key: x.key, name: x.name, metric: x.metric, detail: x.detail, health: x.health, paused: x.paused })),
+      jobs: jobs.map((j) => ({ id: j.id, tenantId: j.tenant_id, business: j.tenant_id ? names.get(j.tenant_id) ?? "A removed business" : "All businesses", provider: j.provider_key, error: j.error, attempts: j.attempts, status: j.status })),
+    };
+  });
+  return <HealthView {...props} />;
+}

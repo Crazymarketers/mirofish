@@ -149,8 +149,14 @@ export async function openAlertCount(q: Queryable) {
   return (await q.query<{ n: number }>("select count(*)::int n from admin.security_alerts where status in ('open','investigating')")).rows[0].n;
 }
 export async function currentIncident(q: Queryable) {
-  const r = await q.query("select * from admin.incidents order by started_at desc limit 1");
-  const inc = r.rows[0];
+  return incidentRow(q, (await q.query("select * from admin.incidents order by started_at desc limit 1")).rows[0]);
+}
+/** One incident by id; null for an unknown or malformed id. */
+export async function incidentById(q: Queryable, id: string) {
+  if (!UUID.test(id)) return null;
+  return incidentRow(q, (await q.query("select * from admin.incidents where id = $1", [id])).rows[0]);
+}
+async function incidentRow(q: Queryable, inc: Record<string, unknown> | undefined) {
   if (!inc) return null;
   const ups = await q.query("select body, at from admin.incident_updates where incident_id = $1 order by at", [inc.id]);
   return { id: inc.id as string, title: inc.title as string, status: inc.status as string, notify: inc.notify as boolean, summary: inc.summary as string,
