@@ -12,6 +12,7 @@ export function Suppressions({ rows }: { rows: { id: string; value: string; reas
   const { ask, dialog } = useConfirm();
   const [value, setValue] = useState("");
   const [reason, setReason] = useState("");
+  const [optedOut, setOptedOut] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const shown = rows.filter((r) => !q.trim() || r.value.includes(q.trim().toLowerCase()));
@@ -20,7 +21,7 @@ export function Suppressions({ rows }: { rows: { id: string; value: string; reas
     e.preventDefault();
     if (!value.trim()) { setErr("Enter an email like name@company.com or a domain like company.com."); return; }
     setErr(null);
-    await run(A.addSuppression({ value, reason }), { onOk: () => { setValue(""); setReason(""); }, onFail: (r) => setErr(r.error) });
+    await run(A.addSuppression({ value, reason, optedOut }), { onOk: () => { setValue(""); setReason(""); setOptedOut(true); }, onFail: (r) => setErr(r.error) });
   }
   return (
     <>
@@ -30,6 +31,7 @@ export function Suppressions({ rows }: { rows: { id: string; value: string; reas
           <Field id="sup-v" label="Email or domain" error={err ?? undefined}>{(p) => <input {...p} className="input" value={value} onChange={(e) => { setValue(e.target.value); setErr(null); }} placeholder="name@company.com or company.com" autoComplete="off" spellCheck={false} maxLength={320} />}</Field>
           <Field id="sup-r" label="Reason (optional)">{(p) => <input {...p} className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Replied “stop”" maxLength={200} />}</Field>
         </div>
+        <label className="check small"><input type="checkbox" checked={optedOut} onChange={(e) => setOptedOut(e.target.checked)} />They asked not to be contacted. No business on ProveAndLaunch will contact this email, as privacy law requires.</label>
         <button type="submit" className="btn lime" style={{ alignSelf: "flex-start" }} disabled={pending}>{pending ? "Suppressing…" : "Suppress"}</button>
       </form>
       <section className="panel" aria-labelledby="sup-h">
@@ -44,6 +46,35 @@ export function Suppressions({ rows }: { rows: { id: string; value: string; reas
       </section>
       {dialog}
     </>
+  );
+}
+
+/** Compliance: someone asked the business to delete their data. Passed on to ProveAndLaunch, done within 30 days. */
+export function DeletionRequests({ rows }: { rows: { id: string; masked: string; status: string; line: string }[] }) {
+  const { run, pending } = useRun();
+  const [v, setV] = useState({ email: "", phone: "", note: "" });
+  const [err, setErr] = useState<{ field?: string; msg: string } | null>(null);
+  async function send(e: FormEvent) {
+    e.preventDefault();
+    if (!v.email.trim() && !v.phone.trim()) { setErr({ field: "email", msg: "Enter their email or phone number." }); return; }
+    setErr(null);
+    await run(A.requestDeletion(v), { onOk: () => setV({ email: "", phone: "", note: "" }), onFail: (r) => setErr({ field: r.field, msg: r.error }) });
+  }
+  return (
+    <section className="panel" aria-labelledby="del-h">
+      <div className="panel-h"><h2 className="h2" id="del-h">Delete someone’s data</h2><span className="small muted">Done within 30 days, across ProveAndLaunch</span></div>
+      <form className="pad stack" onSubmit={send} noValidate style={{ gap: 16 }}>
+        <div className="split even" style={{ gap: 16 }}>
+          <Field id="del-e" label="Their email" error={err?.field === "email" ? err.msg : undefined}>{(p) => <input {...p} className="input" type="email" value={v.email} onChange={(e) => { setV({ ...v, email: e.target.value }); setErr(null); }} placeholder="name@company.com" autoComplete="off" spellCheck={false} maxLength={320} />}</Field>
+          <Field id="del-p" label="Their phone (optional)" error={err?.field === "phone" ? err.msg : undefined}>{(p) => <input {...p} className="input" type="tel" value={v.phone} onChange={(e) => { setV({ ...v, phone: e.target.value }); setErr(null); }} placeholder="+1 512 555 0100" autoComplete="off" maxLength={40} />}</Field>
+        </div>
+        <Field id="del-n" label="Note (optional)">{(p) => <input {...p} className="input" value={v.note} onChange={(e) => setV({ ...v, note: e.target.value })} placeholder="Asked on a call on 2 Dec" maxLength={500} />}</Field>
+        {err && !err.field && <p className="ferr" role="alert">{err.msg}</p>}
+        <button type="submit" className="btn" style={{ alignSelf: "flex-start" }} disabled={pending}>{pending ? "Sending…" : "Send deletion request"}</button>
+        <span className="tiny muted">Their details, leads and history are removed from every business, and they stay on the opt-out list.</span>
+      </form>
+      {rows.length > 0 && <div className="list">{rows.map((r) => <div className="li" key={r.id}><span className="grow"><b className="small">{r.masked}</b><small>{r.line}</small></span><span className="tag">{r.status}</span></div>)}</div>}
+    </section>
   );
 }
 

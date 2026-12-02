@@ -1,6 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import * as S from "@/modules/sales";
+import * as P from "@/modules/privacy";
 import { can, type Permission } from "@/modules/identity/permissions";
 import { requireActor, requestMeta } from "@/shared/security/request-context";
 import { sectionOf, type FieldDef } from "./sections";
@@ -52,7 +53,10 @@ export async function saveSection(input: { section: string; data: Record<string,
   return owner("business.settings", (a, m) => S.saveSetup(a, m, { section: def.key as S.Section, data }));
 }
 
-export async function addSuppression(i: { value: string; reason: string }) { return owner("business.settings", (a, m) => S.addSuppression(a, m, i)); }
+export async function addSuppression(i: { value: string; reason: string; optedOut: boolean }) { return owner("business.settings", (a, m) => S.addSuppression(a, m, i)); }
 export async function removeSuppression(i: { id: string }) { return owner("business.settings", (a, m) => S.removeSuppression(a, m, i)); }
 export async function transferBook(i: { from: string; to: string; reason: string; lastDay?: string }) { return owner("team.manage", (a, m) => S.transferBook(a, m, i)); }
 export async function undoTransfer(i: { id: string }) { return owner("team.manage", (a, m) => S.undoTransfer(a, m, i)); }
+
+// Deletion requests a business passes on. The privacy module checks business.settings again and audits.
+export async function requestDeletion(i: { email: string; phone: string; note: string }) { return owner("business.settings", (a, m) => P.requestDeletion(a, m, i)); }

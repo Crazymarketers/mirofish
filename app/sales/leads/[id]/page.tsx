@@ -32,8 +32,8 @@ export default async function Lead({ params }: { params: Promise<{ id: string }>
         nextStep: l.nextStep, nextAt: l.nextAt ? due(l.nextAt) : "", overdue: !!l.nextAt && l.nextAt < new Date(), owner: d.ownerName, ownerId: l.ownerId,
         lastOutcome: l.lastOutcome ? S.OUTCOME_LABEL[l.lastOutcome] : "", size: d.company ? `${d.company.staff} staff · ${d.company.sizeBand}` : "—",
         signals: d.company?.signals.map((s) => `${s.text} · ${s.when}`) ?? [], website: d.company?.website ?? null,
-        insight, hot: ai?.hot ? ai.hot.reasons.join(" · ") : "" }}
-      assistant={assistant}
+        insight, hot: ai?.hot ? ai.hot.reasons.join(" · ") : "", optedOut: d.optedOut }}
+      assistant={d.optedOut ? null : assistant}
       history={d.activity.map((a) => ({ id: a.id, when: whenWithTime(a.at), text: [S.KIND_LABEL[a.kind] ?? a.kind, a.outcome ? S.OUTCOME_LABEL[a.outcome] : "", a.notes].filter(Boolean).join(" · "), by: a.by }))}
       outcomes={S.OUTCOMES.map((o) => [o, S.OUTCOME_LABEL[o]])}
       team={team}

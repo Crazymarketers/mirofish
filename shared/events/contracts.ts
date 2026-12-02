@@ -55,6 +55,12 @@ export type EventPayloads = {
   "ai.suggestion_created": { suggestionId: string; leadId: string; kind: string };
   "ai.draft_approved": { suggestionId: string; leadId: string; kind: string };
   "ai.draft_rejected": { suggestionId: string; leadId: string; kind: string };
+  // Privacy (never personal data in a payload)
+  "privacy.opted_out": { source: "person" | "business" | "console" | "deletion"; added: number };
+  "privacy.opt_out_removed": { optOutId: string };
+  "privacy.deletion_requested": { requestId: string; dueAt: string; channel: string };
+  "privacy.deletion_completed": { requestId: string; businesses: number; people: number; leads: number };
+  "privacy.deletion_cancelled": { requestId: string };
 };
 
 export type EventType = keyof EventPayloads;

@@ -10,6 +10,7 @@ const RULES = {
   "integrations.manage": ["super_admin"],
   "plans.manage": ["super_admin"],
   "audit.read_all": ["super_admin"],
+  "privacy.manage": ["super_admin"],
   "business.read_own": ["owner", "cmo", "sales"],
   "business.settings": ["owner"],
   "billing.manage": ["owner"],
@@ -22,7 +23,7 @@ const RULES = {
 export type Permission = keyof typeof RULES;
 export const PERMISSIONS = Object.keys(RULES) as Permission[];
 
-const PLATFORM_PERMS = new Set<Permission>(PERMISSIONS.filter((p) => p.startsWith("platform.") || p.endsWith("_all") || p === "integrations.manage" || p === "plans.manage"));
+const PLATFORM_PERMS = new Set<Permission>(PERMISSIONS.filter((p) => p.startsWith("platform.") || p.endsWith("_all") || p === "integrations.manage" || p === "plans.manage" || p === "privacy.manage"));
 
 /** Server-side permission check. Tenant permissions need a target in the actor's own business. */
 export function can(actor: Actor, perm: Permission, target?: { tenantId?: string | null }): boolean {

@@ -3,16 +3,21 @@ import Link from "next/link";
 import { useRef, useState, type FormEvent } from "react";
 import { useRun } from "@/components/console/useRun";
 import { STAGES, stageLabel, useStageMove } from "@/components/sales/StageMove";
-import { logActivity, reassignLead } from "../../actions";
+import { logActivity, markOptedOut, reassignLead } from "../../actions";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { AssistantPanel, type AssistantData } from "./AssistantPanel";
 
 type Lead = { id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; stage: string; valueCents: number;
-  nextStep: string; nextAt: string; overdue: boolean; owner: string; ownerId: string; lastOutcome: string; size: string; signals: string[]; website: string | null; insight: string; hot: string };
+  nextStep: string; nextAt: string; overdue: boolean; owner: string; ownerId: string; lastOutcome: string; size: string; signals: string[]; website: string | null; insight: string; hot: string; optedOut: boolean };
 const KINDS: [string, string][] = [["call", "Call"], ["email", "Email"], ["meeting", "Meeting"], ["text", "Text"], ["note", "Note"]];
 
 export function LeadView({ lead, history, outcomes, team, assistant }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[]; assistant: AssistantData }) {
   const { run, fire, pending } = useRun();
   const { move, drawer } = useStageMove();
+  const { ask, dialog } = useConfirm();
+  const optOut = () => ask({ title: `Mark ${lead.name} as opted out?`, danger: true, verb: "Mark as opted out",
+    description: "They asked not to be contacted. No one on ProveAndLaunch, in any business, will be able to contact them again, and this lead closes as lost. Only ProveAndLaunch support can undo it." },
+    () => run(markOptedOut({ leadId: lead.id })));
   const form = useRef<HTMLFormElement>(null);
   const [kind, setKind] = useState("call");
   const [outcome, setOutcome] = useState<string | null>(null);
@@ -45,10 +50,11 @@ export function LeadView({ lead, history, outcomes, team, assistant }: { lead: L
         <span className="tag">{stageLabel(lead.stage)}</span>
         <span className="tag">Owner: {lead.owner}</span>
         {lead.lastOutcome && <span className="tag lime">Last outcome: {lead.lastOutcome}</span>}
-        {lead.hot && <span className="tag ink" title={lead.hot}>Hot lead<span className="sr-only">: {lead.hot}</span></span>}
+        {lead.hot && !lead.optedOut && <span className="tag ink" title={lead.hot}>Hot lead<span className="sr-only">: {lead.hot}</span></span>}
+        {lead.optedOut && <span className="tag alert">Opted out · do not contact</span>}
         <span className="sp" style={{ flex: 1 }} />
         <button type="button" className="btn sm lime" onClick={() => focusLog("call")}>Log a call</button>
-        <button type="button" className="btn sm" onClick={() => focusLog("note")}>Schedule follow-up</button>
+        {!lead.optedOut && <button type="button" className="btn sm" onClick={() => focusLog("note")}>Schedule follow-up</button>}
         <label className="sr-only" htmlFor="stage">Stage</label>
         <select id="stage" className="select" style={{ width: "auto", minHeight: 36 }} value={lead.stage} onChange={(e) => move(lead, e.target.value)}>
           {STAGES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -66,8 +72,8 @@ export function LeadView({ lead, history, outcomes, team, assistant }: { lead: L
       <div className="g3">
         <section className="card" aria-labelledby="c-contact">
           <h2 id="c-contact">Contact</h2>
-          <div className="row-i"><span className="small muted">Email</span><b className="small">{lead.email ? <a href={`mailto:${lead.email}`}>{lead.email}</a> : "Not revealed"}</b></div>
-          <div className="row-i"><span className="small muted">Phone</span><b className="small">{lead.phone ? <a href={`tel:${lead.phone.replace(/\s/g, "")}`}>{lead.phone}</a> : "—"}</b></div>
+          <div className="row-i"><span className="small muted">Email</span><b className="small">{lead.optedOut ? "Opted out" : lead.email ? <a href={`mailto:${lead.email}`}>{lead.email}</a> : "Not revealed"}</b></div>
+          <div className="row-i"><span className="small muted">Phone</span><b className="small">{lead.optedOut ? "Opted out" : lead.phone ? <a href={`tel:${lead.phone.replace(/\s/g, "")}`}>{lead.phone}</a> : "—"}</b></div>
           <div className="row-i"><span className="small muted">Email status</span><b className="small">{lead.email ? "Verified" : "Not checked"}</b></div>
           <div className="row-i"><span className="small muted">Company size</span><b className="small">{lead.size}</b></div>
         </section>
@@ -80,12 +86,13 @@ export function LeadView({ lead, history, outcomes, team, assistant }: { lead: L
         </section>
         <section className="card" aria-labelledby="c-next">
           <h2 id="c-next">Next step</h2>
-          <p className="small" style={{ margin: 0 }}>{lead.nextStep || "No next step yet."}</p>
-          {lead.nextAt && <span className={lead.overdue ? "tag alert" : "tag lime"} style={{ alignSelf: "flex-start" }}>{lead.nextAt}</span>}
+          <p className="small" style={{ margin: 0 }}>{lead.optedOut ? "None. They asked not to be contacted." : lead.nextStep || "No next step yet."}</p>
+          {lead.nextAt && !lead.optedOut && <span className={lead.overdue ? "tag alert" : "tag lime"} style={{ alignSelf: "flex-start" }}>{lead.nextAt}</span>}
+          {!lead.optedOut && (lead.email || lead.phone) && <button type="button" className="btn ghost sm" style={{ alignSelf: "flex-start" }} onClick={optOut} disabled={pending}>They asked not to be contacted</button>}
         </section>
       </div>
 
-      <AssistantPanel leadId={lead.id} data={assistant} outcomes={outcomes} />
+      {!lead.optedOut && <AssistantPanel leadId={lead.id} data={assistant} outcomes={outcomes} />}
 
       <form ref={form} className="card" onSubmit={submit} noValidate aria-labelledby="c-log" style={{ scrollMarginTop: 80 }}>
         <h2 id="c-log">Log what happened</h2>
@@ -123,6 +130,7 @@ export function LeadView({ lead, history, outcomes, team, assistant }: { lead: L
         ) : <p className="small muted" style={{ margin: 0 }}>Nothing logged yet. Your first call goes here.</p>}
       </section>
       {drawer}
+      {dialog}
     </div>
   );
 }

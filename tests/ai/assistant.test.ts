@@ -81,7 +81,7 @@ describe("assistant permissions and tenant isolation", () => {
   });
 
   it("stores suggestions so that only their own business can read them", async () => {
-    const mine = await withPlatform(PLATFORM_ACTOR, (q) => q.query("select distinct tenant_id from ai.suggestions"));
+    const mine = await withPlatform(PLATFORM_ACTOR, (q) => q.query("select distinct tenant_id from ai.suggestions where tenant_id in ($1, $2)", [t, o]));
     expect(mine.rows.map((r) => r.tenant_id)).toEqual([t]);
     expect(ok(await AI.waiting(outsider))).toEqual([]);
   });
