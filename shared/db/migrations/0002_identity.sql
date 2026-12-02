@@ -107,7 +107,7 @@ create trigger users_no_self_role_change before update on identity.users
 create or replace function identity.login_lookup(p_email text)
 returns table (id uuid, tenant_id uuid, role text, name text, password_hash text, mfa_enabled boolean, mfa_secret_enc text,
                status text, locked_until timestamptz, tenant_status text)
-language sql stable security definer set search_path = pg_catalog, public as $$
+language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select u.id, u.tenant_id, u.role, u.name, u.password_hash, u.mfa_enabled, u.mfa_secret_enc, u.status, u.locked_until, t.status
   from identity.users u left join identity.tenants t on t.id = u.tenant_id
   where u.email = lower(trim(p_email))::citext
@@ -116,21 +116,21 @@ $$;
 create or replace function identity.session_lookup(p_token_hash text)
 returns table (session_id uuid, user_id uuid, tenant_id uuid, role text, name text, email text, mfa_passed boolean,
                expires_at timestamptz, last_seen_at timestamptz, revoked_at timestamptz, user_status text, tenant_status text, mfa_enabled boolean)
-language sql stable security definer set search_path = pg_catalog, public as $$
+language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select s.id, u.id, u.tenant_id, u.role, u.name, u.email::text, s.mfa_passed, s.expires_at, s.last_seen_at, s.revoked_at, u.status, t.status, u.mfa_enabled
   from identity.sessions s join identity.users u on u.id = s.user_id left join identity.tenants t on t.id = u.tenant_id
   where s.token_hash = p_token_hash
 $$;
 
 create or replace function identity.record_login_attempt(p_email text, p_ip text, p_success boolean)
-returns void language sql volatile security definer set search_path = pg_catalog, public as $$
+returns void language sql volatile security definer set search_path = pg_catalog, public, extensions as $$
   insert into identity.login_attempts(email, ip, success, tenant_id)
   values (lower(trim(p_email))::citext, p_ip, p_success, (select tenant_id from identity.users where email = lower(trim(p_email))::citext));
 $$;
 
 create or replace function identity.recent_failures(p_email text, p_ip text, p_since timestamptz)
 returns table (by_email int, by_ip int, last_failure timestamptz)
-language sql stable security definer set search_path = pg_catalog, public as $$
+language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select
     (select count(*)::int from identity.login_attempts a where a.email = lower(trim(p_email))::citext and not a.success and a.at > p_since
        and a.at > coalesce((select max(at) from identity.login_attempts s where s.email = lower(trim(p_email))::citext and s.success), '-infinity')),
@@ -140,24 +140,24 @@ $$;
 
 -- Session bookkeeping that runs before the request context exists.
 create or replace function identity.touch_session(p_session_id uuid) returns void
-language sql volatile security definer set search_path = pg_catalog, public as $$
+language sql volatile security definer set search_path = pg_catalog, public, extensions as $$
   update identity.sessions set last_seen_at = now() where id = p_session_id and revoked_at is null;
 $$;
 
 create or replace function identity.create_session(p_user_id uuid, p_token_hash text, p_mfa_passed boolean, p_ip text, p_ua text, p_expires timestamptz)
-returns uuid language sql volatile security definer set search_path = pg_catalog, public as $$
+returns uuid language sql volatile security definer set search_path = pg_catalog, public, extensions as $$
   insert into identity.sessions(tenant_id, user_id, token_hash, mfa_passed, ip, user_agent, expires_at)
   select tenant_id, id, p_token_hash, p_mfa_passed, p_ip, p_ua, p_expires from identity.users where id = p_user_id
   returning id;
 $$;
 
 create or replace function identity.revoke_session_by_hash(p_token_hash text) returns void
-language sql volatile security definer set search_path = pg_catalog, public as $$
+language sql volatile security definer set search_path = pg_catalog, public, extensions as $$
   update identity.sessions set revoked_at = now() where token_hash = p_token_hash and revoked_at is null;
 $$;
 
 create or replace function identity.mark_login(p_user_id uuid) returns void
-language sql volatile security definer set search_path = pg_catalog, public as $$
+language sql volatile security definer set search_path = pg_catalog, public, extensions as $$
   update identity.users set last_login_at = now(), failed_attempts = 0, locked_until = null where id = p_user_id;
 $$;
 

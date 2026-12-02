@@ -14,7 +14,7 @@ create table if not exists app.context_key (id int primary key default 1 check (
 revoke all on app.context_key from public;
 
 create or replace function app.ctx() returns jsonb
-language plpgsql stable security definer set search_path = pg_catalog, public
+language plpgsql stable security definer set search_path = pg_catalog, public, extensions
 as $$
 declare
   raw text := current_setting('app.ctx', true);

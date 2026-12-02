@@ -140,7 +140,7 @@ grant usage on sequence sales.list_members_id_seq, sales.activities_id_seq to pr
 
 -- The routing choice for one capability of the current business, e.g. 'Apollo → Lusha'.
 create or replace function integrations.route_for(p_cap text)
-returns text language sql stable security definer set search_path = pg_catalog, public as $$
+returns text language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select coalesce((select choices ->> p_cap from integrations.routing where tenant_id = app.current_tenant()),
                   case p_cap when 'sig' then 'TheirStack' when 'con' then 'Apollo → Lusha' when 'ver' then 'treg' else null end)
   where app.current_tenant() is not null
@@ -148,7 +148,7 @@ $$;
 
 -- Records one provider call for the current business and person. The provider is the first in the route.
 create or replace function integrations.record_call(p_cap text, p_operation text, p_credits int, p_cost_cents int, p_result text)
-returns void language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+returns void language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare v_choice text; v_key text; v_provider uuid;
 begin
   if app.current_tenant() is null then raise exception 'record_call needs a business context'; end if;

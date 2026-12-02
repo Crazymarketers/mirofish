@@ -51,6 +51,9 @@ export async function bootstrap(opts: {
     await c.query("GRANT CREATE ON SCHEMA public TO proveandlaunch_owner");
     await c.query('CREATE EXTENSION IF NOT EXISTS citext');
     await c.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+    // Same as Supabase, where citext and pgcrypto live in the "extensions" schema.
+    await c.query("ALTER ROLE proveandlaunch_owner SET search_path = public, extensions");
+    await c.query("ALTER ROLE proveandlaunch_app SET search_path = public, extensions");
   } finally {
     await c.end();
   }
