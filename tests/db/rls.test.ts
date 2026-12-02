@@ -25,6 +25,7 @@ const TENANT_TABLES = [
   "sales.setup",
   "sales.transfers",
   "ai.suggestions",
+  "privacy.deletion_requests",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",
@@ -38,6 +39,7 @@ const PLATFORM_ONLY = [
   "platform.failed_jobs",
   "platform.webhook_deliveries",
   "platform.queues",
+  "privacy.opt_outs",
 ];
 
 let f: Awaited<ReturnType<typeof twoTenants>>;
@@ -130,7 +132,7 @@ describe("tenant isolation (row-level security)", () => {
 });
 
 describe("sign-up and reset secrets", () => {
-  it.each(["identity.signups", "identity.password_resets"])("the app role can't read or write %s directly, in any context", async (table) => {
+  it.each(["identity.signups", "identity.password_resets", "privacy.public_hits"])("the app role can't read or write %s directly, in any context", async (table) => {
     await expect(withAnonymous((q) => q.query(`select * from ${table}`))).rejects.toThrow(/permission denied/);
     await expect(withTenant(asA(), (q) => q.query(`select * from ${table}`))).rejects.toThrow(/permission denied/);
     await expect(withPlatform(PLATFORM_ACTOR, (q) => q.query(`select * from ${table}`))).rejects.toThrow(/permission denied/);
@@ -160,7 +162,7 @@ describe("database roles and RLS coverage", () => {
       const r = await c.query(`
         select n.nspname || '.' || c.relname as t, c.relrowsecurity as on, c.relforcerowsecurity as forced
         from pg_class c join pg_namespace n on n.oid = c.relnamespace
-        where c.relkind = 'r' and n.nspname in ('identity','platform','admin','billing','integrations','business','sales')`);
+        where c.relkind = 'r' and n.nspname in ('identity','platform','admin','billing','integrations','business','sales','ai','privacy')`);
       expect(r.rowCount).toBeGreaterThan(10);
       const bad = r.rows.filter((x) => !x.on || !x.forced).map((x) => x.t);
       expect(bad).toEqual([]);
@@ -175,12 +177,12 @@ describe("database roles and RLS coverage", () => {
     try {
       const r = await c.query(`
         select table_schema || '.' || table_name as t from information_schema.tables
-        where table_schema in ('identity','platform','admin','billing','integrations','business','sales') and table_type = 'BASE TABLE'
+        where table_schema in ('identity','platform','admin','billing','integrations','business','sales','ai','privacy') and table_type = 'BASE TABLE'
           and table_schema || '.' || table_name not in ('identity.tenants','admin.plans','admin.incidents','admin.incident_updates','integrations.providers','integrations.provider_keys',
             -- Platform-wide by design; writes are platform-only (checked below in 'platform-only tables').
             'admin.price_book','admin.operation_prices','admin.platform_settings','platform.queues',
             -- Before a business exists, or keyed by user: no grants at all for the app role (checked below).
-            'identity.signups','identity.password_resets',
+            'identity.signups','identity.password_resets','privacy.public_hits',
             -- Provider secrets and breaker state: platform-only RLS, invisible to businesses (tests/integrations/apollo.test.ts).
             'integrations.vault_secrets','integrations.provider_state')
           and not exists (select 1 from information_schema.columns c where c.table_schema = tables.table_schema and c.table_name = tables.table_name and c.column_name = 'tenant_id')`);

@@ -15,6 +15,7 @@ const MATRIX: Record<Permission, Array<Actor["role"]>> = {
   "integrations.manage": ["super_admin"],
   "plans.manage": ["super_admin"],
   "audit.read_all": ["super_admin"],
+  "privacy.manage": ["super_admin"],
   "business.read_own": ["owner", "cmo", "sales"],
   "business.settings": ["owner"],
   "billing.manage": ["owner"],

@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import type { Actor } from "@/modules/identity/permissions";
 import { publish } from "@/shared/events/outbox";
+import { recordOptOut } from "@/modules/privacy/optouts";
 import { Id, log, ok, read, refuse, run, type Meta, type Result } from "./common";
 import * as R from "./repo";
 
@@ -40,13 +41,19 @@ const EMAIL_OR_DOMAIN = /^([^\s@]+@)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
 
 export const suppressions = (actor: Actor) => read(actor, (c) => R.suppressions(c.q, c.tenantId));
 
-export function addSuppression(actor: Actor, meta: Meta, input: { value: string; reason: string }): Promise<Result<undefined>> {
+/**
+ * Adds an email or domain to this business's do-not-contact list. When the person asked not to be contacted (`optedOut`),
+ * their email also goes on the shared opt-out list, so no business on ProveAndLaunch contacts them (Rulebook 2).
+ */
+export function addSuppression(actor: Actor, meta: Meta, input: { value: string; reason: string; optedOut?: boolean }): Promise<Result<undefined>> {
   return run(actor, "business.settings", async (c) => {
     const value = String(input.value ?? "").trim().toLowerCase();
     if (!EMAIL_OR_DOMAIN.test(value) || value.length > 320) refuse("Enter an email like name@company.com or a domain like company.com.", "value");
     const reason = String(input.reason ?? "").trim().slice(0, 200) || "Opted out";
     if (!(await R.addSuppression(c.q, c.tenantId, value, reason, c.userId))) refuse("That’s already on the list.", "value");
-    await log(c, meta, { action: "suppression.added", targetType: "suppression", targetId: value, label: `Added ${value} to the do-not-contact list`, after: reason });
+    const shared = input.optedOut && value.includes("@") ? await recordOptOut(c.q, { email: value, note: "Added to a do-not-contact list" }) : 0;
+    if (shared) await publish(c.q, { type: "privacy.opted_out", payload: { source: "business", added: shared } });
+    await log(c, meta, { action: "suppression.added", targetType: "suppression", targetId: value, label: `Added ${value} to the do-not-contact list`, after: input.optedOut && value.includes("@") ? `${reason} · shared opt-out` : reason });
     return ok(undefined, `${value} will never be contacted`);
   });
 }

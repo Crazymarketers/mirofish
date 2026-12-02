@@ -8,6 +8,7 @@ import { getAccount } from "@/modules/billing/accounts";
 import { priceBook } from "@/modules/admin/console";
 import { PAYMENT_GRACE_DAYS } from "@/modules/business/options";
 import { publish } from "@/shared/events/outbox";
+import { isOptedOut } from "@/modules/privacy/optouts";
 import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
 import * as R from "./repo";
 
@@ -77,11 +78,15 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     let email = r?.email ?? null;
     const blocked = await R.suppressedValues(c.q, c.tenantId);
     if (email && (blocked.has(email.toLowerCase()) || blocked.has(email.split("@")[1]?.toLowerCase() ?? ""))) { email = null; verified = false; }
+    // The shared opt-out list (Rulebook 2): someone who opted out with any business stays hidden from every business, and costs nothing.
+    const optedOut = !!r && await isOptedOut(c.q, { email: r.email, phone: r.phone });
+    if (optedOut) { email = null; verified = false; }
     const charged = verified ? price : 0;
     await R.saveReveal(c.q, c.tenantId, p.id, { email, phone: verified ? r?.phone ?? null : null, verified, by: c.userId,
       name: r?.name ?? null, source: r?.source, retrievedAt: r?.retrievedAt, verifiedAt: verified ? r?.verifiedAt ?? new Date().toISOString() : null });
     if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Contact lookup: ${p.name}`, kind: "usage", actorUserId: c.userId });
     await log(c, meta, { action: "prospect.revealed", targetType: "contact", targetId: p.id, label: `Revealed contact details for ${p.name}`, field: "Credits", after: String(charged) });
+    if (optedOut) return ok({ id: p.id, email: null, phone: null, verified: false, charged: 0 }, `${p.name} has asked not to be contacted, so their details stay hidden. Nothing was charged.`);
     return ok({ id: p.id, email, phone: verified ? r?.phone ?? null : null, verified, charged }, verified ? `Contact details revealed for ${p.name}` : `No verified email for ${p.name}. Nothing was charged.`);
   });
 }

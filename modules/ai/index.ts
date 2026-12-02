@@ -72,6 +72,7 @@ async function generate(actor: Actor, meta: Meta, kind: R.Kind, leadId: string, 
   const pre = await tx(actor, async (c) => {
     const f = await S.leadFacts(c, leadId);
     if ("error" in f) return refuse(f.error);
+    if (f.optedOut && kind !== "summary") refuse(`${f.lead.name} opted out of contact, so the assistant won’t prepare outreach.`);
     if ((await R.countSince(c.q, c.tenantId, c.userId, new Date(Date.now() - 3600_000))) >= HOURLY_LIMIT)
       refuse(`You’ve asked the assistant ${HOURLY_LIMIT} times this hour. Try again later.`);
     const price = model.engine === "live" ? (await priceBook(c.q)).ops.find((o) => o.key === "ai")?.credits ?? 1 : 0;
@@ -155,6 +156,7 @@ export function approveFollowUp(actor: Actor, meta: Meta, input: z.input<typeof 
     if (!p.success) { const i = p.error.issues[0]; return refuse(i.message, String(i.path[0])); }
     const f = await S.leadFacts(c, row.leadId);
     if ("error" in f) return refuse(f.error);
+    if (f.optedOut) refuse(`${f.lead.name} opted out of contact, so this email can’t be sent.`);
     const allowed = allowedFor(f);
     const subject = scrubDraft(p.data.subject.replace(/\s+/g, " "), allowed).text;
     const body = scrubDraft(p.data.body, allowed).text;

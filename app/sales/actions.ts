@@ -36,6 +36,7 @@ export async function rejectSuggestion(i: { suggestionId: string }) { return act
 export async function revealContact(i: { contactId: string }) { return act((a, m) => S.revealContact(a, m, i)); }
 export async function addToList(i: Parameters<typeof S.addToList>[2]) { return act((a, m) => S.addToList(a, m, i)); }
 export async function createLead(i: { contactId: string }) { return act((a, m) => S.createLead(a, m, i)); }
+export async function markOptedOut(i: { leadId: string }) { return act((a, m) => S.markOptedOut(a, m, i)); }
 export async function logActivity(i: Parameters<typeof S.logActivity>[2]) { return act((a, m) => S.logActivity(a, m, i)); }
 export async function moveStage(i: Parameters<typeof S.moveStage>[2]) { return act((a, m) => S.moveStage(a, m, i)); }
 export async function reassignLead(i: { leadId: string; to: string }) { return act((a, m) => S.reassignLead(a, m, i)); }

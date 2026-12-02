@@ -3,9 +3,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { OwnerOnly } from "@/components/business/OwnerOnly";
 import * as S from "@/modules/sales";
-import { shortDate, when } from "@/shared/format";
+import * as P from "@/modules/privacy";
+import { fullDate, shortDate, when } from "@/shared/format";
 import { ownerPage } from "../../../owner";
-import { Continuity, DealsCsv, Suppressions } from "../Panels";
+import { Continuity, DealsCsv, DeletionRequests, Suppressions } from "../Panels";
 import { SETUP, sectionOf, withDefaults } from "../sections";
 import { SetupForm } from "../SetupForm";
 import { ActiveTab } from "../ActiveTab";
@@ -102,9 +103,14 @@ export default async function SetupSection({ params }: P) {
     }
     if (section === "compliance") {
       const rows = must(await S.suppressions(actor!));
+      const asked = await P.myDeletionRequests(actor!);
+      if (!asked.ok) throw new Error(asked.error);
+      const STATUS = { open: "Waiting", done: "Deleted", cancelled: "Closed" } as const;
       return (
         <>
           <Suppressions rows={rows.map((r) => ({ id: r.id, value: r.value, reason: r.reason || "Opted out", when: shortDate(r.createdAt) }))} />
+          <DeletionRequests rows={asked.data.map((r) => ({ id: r.id, masked: r.masked, status: STATUS[r.status],
+            line: r.status === "open" ? `Sent ${shortDate(r.receivedAt)} · done by ${fullDate(r.dueAt)}` : `Sent ${shortDate(r.receivedAt)} · closed ${fullDate(r.closedAt ?? r.receivedAt)}` }))} />
           <section className="panel"><div className="panel-h"><h2 className="h2">Unclear opt-outs</h2></div>
             <div className="panel empty" style={{ border: 0 }}><span className="eyebrow">Queue empty</span><b>No unclear opt-outs to review.</b><span className="small">Replies that might mean “stop” will wait here once email replies are read in.</span></div></section>
           <section className="panel"><div className="panel-h"><h2 className="h2">Rules by region</h2></div>

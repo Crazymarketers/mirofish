@@ -85,6 +85,8 @@ Schemas match modules: `identity`, `admin`, `billing`, `integrations`, plus `pla
 | `integrations.provider_keys` | id, provider_id, last4, vault_ref, created_at, rotate_by, revoked_at | platform only. No plaintext column exists. |
 | `integrations.routing` | id, tenant_id, signals, contacts, verification, voice, ai (provider ids) | platform only (businesses never see provider names) |
 | `integrations.provider_calls` | id, tenant_id, user_id, provider_id, operation, cost_cents, result, at | platform only |
+| `privacy.opt_outs` | id, tenant_id (who recorded it, nullable), kind (`email` / `phone`), hash (SHA-256 of `email:<address>` or `phone:<last 10 digits>`), masked, source, note, created_by, created_at | platform only. Businesses call `privacy.opted_out(hashes)` and `privacy.record_opt_out(...)`; the public page calls `privacy.public_request(...)` (10 per network address per hour) |
+| `privacy.deletion_requests` | id, tenant_id (business that passed it on, nullable), hashes, masked, email / phone (kept only while open), channel, note, status (`open` / `done` / `cancelled`), received_at, due_at (+30 days), closed_at, closed_by, close_reason, result | platform: all · tenant: read and add own · close: platform only |
 
 Security-definer functions (owned by the migration role, `search_path` pinned, returning the minimum columns):
 
@@ -98,6 +100,8 @@ Foundation and Phase 1: `business.created`, `business.updated`, `business.suspen
 
 Phase 3: `prospect_list.created`, `lead.created`, `call.logged`, `email.replied`, `meeting.booked`, `outcome.tagged`, `deal.won`, `deal.lost`.
 
+Privacy (Integration Rulebook 2, never personal data in a payload): `privacy.opted_out`, `privacy.opt_out_removed`, `privacy.deletion_requested`, `privacy.deletion_completed`, `privacy.deletion_cancelled`.
+
 Later (research and ads): `idea.tested`, `ad.copy.drafted`, `ad.approved`, `ad.results.synced`.
 
 Every event has `{ type, tenantId | null, actorUserId | null, occurredAt, payload }` and is typed in `shared/events/contracts.ts`.
@@ -108,7 +112,7 @@ Every event has `{ type, tenantId | null, actorUserId | null, occurredAt, payloa
 
 | Permission | super_admin | owner | cmo | sales |
 |---|---|---|---|---|
-| `platform.console` / `business.manage_all` / `integrations.manage` / `plans.manage` / `audit.read_all` | ✓ | | | |
+| `platform.console` / `business.manage_all` / `integrations.manage` / `plans.manage` / `audit.read_all` / `privacy.manage` | ✓ | | | |
 | `business.read_own` | | ✓ | ✓ | ✓ |
 | `business.settings` / `billing.manage` / `team.manage` / `audit.read_own` | | ✓ | | |
 | `role.assign`: owner | ✓ | | | |
@@ -194,6 +198,16 @@ Owner sign-up and three-step setup, sign in with MFA, dashboard, team (invite, r
 ## Step 6: Phase 3, sales (outline, detailed before it starts)
 
 Sign in, overview, Autopilot, prospect lists, Sales Floor and dialer, lead, inbox, message, pipeline, conversations, call, meetings, meeting, sequences, sequence editor and profile. Outcome tags (interested, too expensive, not now, wrong fit) are on calls, messages and meetings, and publish `outcome.tagged`. There is an AI assistant behind `modules/ai` with tenant-scoped context and guards against prompt injection from imported lead data.
+
+## Privacy: shared opt-out list and deletion on request
+
+Integration Rulebook 2. `modules/privacy` (schema `privacy`, migration 0016).
+
+- **One opt-out list for every business.** Someone who opts out with any business, on the public `/opt-out` page or through the console is never contacted by any business again. The list stores a fingerprint and a masked label, never the address. Reveals return nothing (and charge nothing) for an opted-out person, and the assistant won't draft or approve outreach to them.
+- **Who adds to it:** a salesperson or owner on a lead ("They asked not to be contacted", which also closes the lead as lost), an owner's do-not-contact entry with "They asked not to be contacted" ticked (emails only; domains stay the business's own), the person on `/opt-out`, and the super admin. Only the super admin can take someone off, with a reason.
+- **Deletion within 30 days.** Requests come from the public page, from an owner (Compliance & opt-outs), or are logged in the console (Opt-outs & deletion, `/console/privacy`). The super admin types the person's email to confirm; `sales.erase_people` then deletes their contact record, leads, activity, AI drafts, list entries and do-not-contact entries in every business, the person stays on the opt-out list, and the plain email is forgotten. Each affected business gets an audit entry without personal data.
+- **Deadline alerts:** the scheduled job raises a `privacy_deadline` security alert 7 days before the deadline and a high one once it's late.
+- **Not covered yet:** audit log labels written before a deletion can still name the person (kept as a legal record), contacts that were never revealed carry no email to match, and a platform user (staff or rep) asking for deletion is handled by removing their account.
 
 ## Hosting on Cloudflare
 
