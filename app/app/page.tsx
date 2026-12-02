@@ -1,0 +1,94 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { dashboard } from "@/modules/business/overview";
+import { PAYMENT_GRACE_DAYS } from "@/modules/business/options";
+import { dayLong, dayMonth, num, when } from "@/shared/format";
+import { asOwner, ownerPage } from "./owner";
+import { OwnerOnly } from "@/components/business/OwnerOnly";
+
+export const metadata: Metadata = { title: "Dashboard" };
+const STAGES = ["New", "Contacted", "Meeting", "Proposal", "Won"];
+
+/** Design: flow-biz-04-home. Deals, calls and the pipeline come from the sales module (Phase 3); until then they show their empty states. */
+export default async function Dashboard() {
+  const actor = await ownerPage("business.settings");
+  if (!actor) return <OwnerOnly />;
+  const d = await asOwner(actor, (q, t) => dashboard(q, t, actor.userId));
+  const first = d.me.split(" ")[0] || "there";
+  const chk: [string, string, boolean, string, string][] = [
+    ["Create your business", "Done", true, "", ""],
+    ["Invite a salesperson", d.invitedCount ? `${d.invitedCount} invited` : "They find buyers and make the calls", d.invitedCount > 0, "/app/team", "Invite someone"],
+    ["Add your logo and colour", "Emails and proposals look like you", d.hasLogo, "/app/settings", "Open settings"],
+    ["Choose a plan", d.trialEndsAt && d.trialEndsAt > new Date() ? `You’re on a 14-day trial of ${d.planName}` : `You’re on ${d.planName}`, d.planChosen, "/app/billing/plan", "Compare plans"],
+  ];
+  const fresh = chk.some((c) => !c[2]);
+  const todo: { k: string; t: string; s: string; h: string; l: string; c: string }[] = [
+    ...d.invites.map((i) => ({ k: "Team", t: `${i.name} hasn’t joined yet`, s: `Invited as ${i.role === "sales" ? "Sales" : i.role}`, h: "/app/team", l: "Open team", c: "st warn" })),
+    ...(d.credits < 3000 ? [{ k: "Credits", t: `${num(d.credits)} credits left`, s: `About ${Math.max(1, Math.round(d.credits / Math.max(1, d.used / 30)))} days`, h: "/app/billing/credits", l: "Buy credits", c: "st bad" }] : []),
+    ...d.noMfa.map((u) => ({ k: "Security", t: `${u.name} hasn’t turned on two-step sign-in`, s: d.requireMfa ? "Your policy asks for it" : "It keeps their account safe", h: `/app/team/${u.id}`, l: "Open person", c: "st warn" })),
+  ].slice(0, 5);
+  const lede = fresh ? "Four things and you’re selling." : todo.length ? `${todo.length} ${todo.length === 1 ? "thing needs" : "things need"} you.` : "Everything is on track.";
+  const graceEnds = d.paymentFailedAt ? new Date(d.paymentFailedAt.getTime() + PAYMENT_GRACE_DAYS * 86_400_000) : null;
+
+  return (
+    <>
+      <div className="ph">
+        <div className="ph-l"><span className="eyebrow">{dayLong(new Date())}</span><h1 className="display d-m">{fresh ? `Welcome, ${first}.` : `Good ${greeting()}, ${first}.`}</h1><p className="lede">{lede}</p></div>
+        <div className="ph-r"><Link className="btn lime" href="/app/team?invite=1">Invite someone</Link></div>
+      </div>
+      {graceEnds && (
+        <div className="notice alert" role="status"><span className="grow"><b>Your last payment didn’t go through.</b> Selling continues until {dayMonth(graceEnds)}. Update the card to keep it going.</span><Link className="btn sm" href="/app/billing">Update payment</Link></div>
+      )}
+      {fresh ? (
+        <>
+          <section className="panel">
+            <div className="panel-h"><h2 className="h2">Get your first sale moving</h2><span className="tag">{chk.filter((c) => c[2]).length} of 4 done</span></div>
+            {chk.map(([t, s, done, h, l]) => (
+              <div key={t} className={"chk" + (done ? " dn" : "")}><i aria-hidden="true">{done ? "✓" : ""}</i><span className="grow"><b>{t}</b>{done && <span className="sr-only"> (done)</span>}<br /><span className="small muted">{s}</span></span>{!done && <Link className="btn ghost sm" href={h}>{l}</Link>}</div>
+            ))}
+          </section>
+          <NoDeals />
+        </>
+      ) : (
+        <>
+          <div className="kpis k4">
+            {[["Open pipeline", "$0", "0 deals"], ["Won this month", "$0", "0 deals"], ["Calls logged", "0", "by your team"], ["Credits used", num(d.used), `${num(d.credits)} left`]].map(([l, v, s]) => (
+              <div key={l} className="kpi"><span className="eyebrow">{l}</span><b>{v}</b><span className="delta">{s}</span></div>
+            ))}
+          </div>
+          <div className="split">
+            <section className="panel">
+              <div className="panel-h"><h2 className="h2">What to do next</h2></div>
+              <div className="list">
+                {todo.map((t) => (
+                  <div key={t.k + t.t} className="li"><span className={t.c} style={{ width: 96 }}>{t.k}</span><span className="grow"><b>{t.t}</b><small>{t.s}</small></span><Link className="btn ghost sm" href={t.h} aria-label={`${t.l}: ${t.t}`}>{t.l}</Link></div>
+                ))}
+                {!todo.length && <div className="empty"><h3 className="h2">You’re all set</h3><span className="small">New invites, low credits and stuck deals appear here.</span><Link className="btn ghost sm" href="/app/sales">View sales</Link></div>}
+              </div>
+            </section>
+            <section className="panel">
+              <div className="panel-h"><h2 className="h2">Pipeline by stage</h2><Link className="btn ghost sm" href="/app/sales">View sales</Link></div>
+              <div className="pad stack">{STAGES.map((s) => <div key={s} className="hbar"><span>{s}</span><div className="bar"><span style={{ width: "0%" }} /></div><span className="num">$0</span></div>)}</div>
+            </section>
+          </div>
+          <section className="panel">
+            <div className="panel-h"><h2 className="h2">Team activity</h2><Link className="btn ghost sm" href="/app/activity">View activity</Link></div>
+            <div className="list">
+              {d.activity.map((a) => <div key={a.id} className="li"><span className="grow"><b>{a.action}</b><small>{a.who}{a.detail ? ` · ${a.detail}` : ""}</small></span><span className="tiny muted">{when(a.at)}</span></div>)}
+              {!d.activity.length && <div className="empty"><h3 className="h2">Nothing yet</h3><span className="small">Invites, sign-ins and changes your team makes appear here.</span><Link className="btn ghost sm" href="/app/team">Open team</Link></div>}
+            </div>
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+function NoDeals() {
+  return (
+    <section className="panel"><div className="panel-h"><h2 className="h2">Pipeline</h2></div>
+      <div className="empty"><h3 className="h2">No deals yet</h3><span className="small" style={{ maxWidth: 420 }}>When your team finds a buyer, deals and their value appear here.</span><Link className="btn ghost sm" href="/app/team">Invite a salesperson</Link></div>
+    </section>
+  );
+}
+const greeting = () => { const h = new Date().getHours(); return h < 12 ? "morning" : h < 18 ? "afternoon" : "evening"; };

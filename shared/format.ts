@@ -33,3 +33,10 @@ export function ago(input: Date | string, now = Date.now()): string {
   return when(input);
 }
 export const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join("");
+const DAY_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** "Monday 30 November" (dashboard eyebrow). */
+export const dayLong = (d: Date) => `${DAY_LONG[d.getDay()]} ${d.getDate()} ${MONTH_LONG[d.getMonth()]}`;
+/** "14 December". */
+export const dayMonth = (input: Date | string) => { const d = new Date(input); return `${d.getDate()} ${MONTH_LONG[d.getMonth()]}`; };
+/** "28 Nov 2026" (invoice dates). */
+export const fullDate = (input: Date | string) => { const d = new Date(input); return `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`; };

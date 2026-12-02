@@ -3,7 +3,7 @@ import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { useToast } from "@/components/ui/Toast";
 
-type Result = { ok: true; message: string; data?: Record<string, unknown> } | { ok: false; error: string };
+type Result = { ok: true; message: string; data?: Record<string, unknown> } | { ok: false; error: string; field?: string };
 
 /**
  * Runs a console server action, shows the result as a toast (with Undo when given) and refreshes the
@@ -13,10 +13,10 @@ export function useRun() {
   const toast = useToast();
   const router = useRouter();
   const [pending, start] = useTransition();
-  async function run(p: Promise<Result>, opts: { undo?: (r: Extract<Result, { ok: true }>) => Promise<Result>; onOk?: (r: Extract<Result, { ok: true }>) => void } = {}): Promise<string | void> {
+  async function run(p: Promise<Result>, opts: { undo?: (r: Extract<Result, { ok: true }>) => Promise<Result>; onOk?: (r: Extract<Result, { ok: true }>) => void; onFail?: (r: Extract<Result, { ok: false }>) => void } = {}): Promise<string | void> {
     let r: Result;
     try { r = await p; } catch { toast("That didn’t go through. Nothing was changed. Try again."); return "That didn’t go through. Nothing was changed. Try again."; }
-    if (!r.ok) return r.error;
+    if (!r.ok) { opts.onFail?.(r); return r.error; }
     const okR = r;
     opts.onOk?.(okR);
     toast(okR.message, opts.undo ? async () => { const u = await opts.undo!(okR); if (!u.ok) toast(u.error); start(() => router.refresh()); } : undefined);

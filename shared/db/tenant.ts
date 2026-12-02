@@ -12,7 +12,7 @@ function signingKey(): Buffer {
 }
 
 /** Signed context the database verifies in app.ctx(). SQL running as the app cannot forge it. */
-export function signContext(payload: { t: string | null; u: string; r: Role }): string {
+export function signContext(payload: { t: string | null; u: string; r: Role | "system" }): string {
   const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
   const sig = createHmac("sha256", signingKey()).update(body).digest("hex");
   return `${body}.${sig}`;
@@ -49,4 +49,20 @@ export function withPlatform<T>(ctx: PlatformContext, fn: (q: Queryable) => Prom
 /** No context: only the security-definer sign-in functions return anything. */
 export function withAnonymous<T>(fn: (q: Queryable) => Promise<T>): Promise<T> {
   return run(null, fn);
+}
+
+/**
+ * Switches an open transaction to act as a member of one business. Used where a step must create
+ * the business first (sign-up, joining by invitation) and then audit as that person, atomically.
+ */
+export async function actAs(q: Queryable, ctx: TenantContext): Promise<void> {
+  if (!ctx.tenantId) throw new Error("actAs needs a tenantId");
+  await q.query("select set_config('app.ctx', $1, true)", [signContext({ t: ctx.tenantId, u: ctx.userId, r: ctx.role })]);
+}
+
+/** Nobody signed in: work the platform does for one business, such as a verified Stripe webhook. */
+export const SYSTEM_USER_ID = "00000000-0000-0000-0000-000000000000";
+export function withSystem<T>(tenantId: string, fn: (q: Queryable) => Promise<T>): Promise<T> {
+  if (!tenantId) throw new Error("withSystem needs a tenantId");
+  return run(signContext({ t: tenantId, u: SYSTEM_USER_ID, r: "system" }), fn);
 }

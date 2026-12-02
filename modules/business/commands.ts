@@ -1,0 +1,304 @@
+import "server-only";
+import { z } from "zod";
+import { assertCan, type Actor, type Permission } from "@/modules/identity/permissions";
+import { withTenant } from "@/shared/db/tenant";
+import type { Queryable } from "@/shared/db/client";
+import { audit } from "@/shared/security/audit";
+import { publish } from "@/shared/events/outbox";
+import { hashToken, newToken } from "@/shared/security/crypto";
+import { num } from "@/shared/format";
+import { revokeAllSessions } from "@/modules/identity/sessions";
+import { INVITE_DAYS, mailInvitation } from "@/modules/identity/invitations";
+import { requestPasswordReset } from "@/modules/identity/password-reset";
+import { okEmail } from "@/modules/identity/signup";
+import * as Dir from "@/modules/identity/directory";
+import * as Billing from "@/modules/billing/accounts";
+import * as Pay from "@/modules/billing/stripe";
+import { priceBook } from "@/modules/admin/console";
+import { getBranding, saveBranding } from "./settings";
+import { CREDIT_PACKS, INDUSTRIES, KEEP_RECORDINGS, SIGN_OUT_AFTER } from "./options";
+
+/** Commands an owner runs on their own business. Each one checks permission on the server and audits in the same transaction. */
+export type Meta = { ip: string; userAgent: string };
+export type Result = { ok: true; message: string; data?: Record<string, unknown> } | { ok: false; error: string; field?: string };
+const ok = (message: string, data?: Record<string, unknown>): Result => ({ ok: true, message, data });
+
+class UserError extends Error { constructor(msg: string, public field?: string) { super(msg); } }
+const refuse = (msg: string, field?: string): never => { throw new UserError(msg, field); };
+
+async function run(actor: Actor, perm: Permission, fn: (q: Queryable, tenantId: string) => Promise<Result>): Promise<Result> {
+  assertCan(actor, perm, { tenantId: actor.tenantId });
+  const tenantId = actor.tenantId!;
+  try {
+    return await withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" }, (q) => fn(q, tenantId));
+  } catch (e) {
+    if (e instanceof UserError) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
+    if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
+    if (e instanceof Pay.NotConnected) return { ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask MiroFish to connect them." };
+    throw e;
+  }
+}
+
+type Log = { action: string; field?: string; before?: string; after?: string; label: string; targetType?: string; targetId?: string; reason?: string };
+const log = (q: Queryable, meta: Meta, e: Log) => audit(q, { action: e.action, targetType: e.targetType, targetId: e.targetId, reason: e.reason ?? null,
+  ip: meta.ip, userAgent: meta.userAgent, metadata: { field: e.field ?? "—", before: e.before ?? "—", after: e.after ?? "—", label: e.label } });
+
+const Id = z.string().uuid("That person or invite no longer exists.");
+const typedName = async (q: Queryable, tenantId: string, typed: string | undefined) => {
+  const name = (await Dir.getProfile(q, tenantId))!.name;
+  if ((typed ?? "").trim() !== name) refuse(`Type “${name}” exactly to confirm.`);
+  return name;
+};
+async function member(q: Queryable, tenantId: string, id: string) {
+  const u = await Dir.getUser(q, Id.parse(id));
+  if (!u || u.tenantId !== tenantId) refuse("That person isn’t in your business.");
+  return u!;
+}
+
+// ---------- Team ----------
+
+export function inviteMember(actor: Actor, meta: Meta, input: { name: string; email: string; role: "sales" }) {
+  let mailOut: (() => Promise<void>) | null = null;
+  return run(actor, "team.manage", async (q, tenantId) => {
+    const name = String(input.name ?? "").trim().slice(0, 200);
+    const email = String(input.email ?? "").trim().toLowerCase();
+    if (!name) refuse("Enter their full name.", "name");
+    if (!okEmail(email)) refuse("Enter an email like name@business.com.", "email");
+    if (input.role !== "sales") refuse("Only the Sales role can be invited for now.", "role");
+    const p = (await Dir.getProfile(q, tenantId))!;
+    if (p.allowedDomain && email.split("@")[1] !== p.allowedDomain) refuse(`Your settings only allow @${p.allowedDomain} emails. Use one of those, or change it in Settings.`, "email");
+    if (await Dir.onTeam(q, tenantId, email)) refuse("This person is already on your team. Use another email.", "email");
+    if (await Dir.emailTaken(q, email)) refuse("This email already has a MiroFish account. Use another email.", "email");
+    const seats = (await Dir.getTenant(q, tenantId))!.seats;
+    if ((await Dir.seatsTaken(q, tenantId)) >= seats) refuse(`All ${seats} seats are used. Remove someone or change plan in Billing.`, "email");
+    const token = newToken();
+    const id = await Dir.createInvitation(q, { tenantId, email, name, role: "sales", tokenHash: hashToken(token), invitedBy: actor.userId, days: INVITE_DAYS });
+    await log(q, meta, { action: "team.invited", targetType: "invitation", targetId: id, field: "Role", after: "Sales", label: `Invited ${name}` });
+    await publish(q, { type: "user.invited", tenantId, payload: { email, role: "sales" } });
+    const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "Your manager";
+    mailOut = () => mailInvitation({ to: email, business: p.name, inviter, token });
+    return ok(`Invite sent to ${email}`, { id });
+  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
+}
+
+export function resendInvite(actor: Actor, meta: Meta, input: { id: string }) {
+  let mailOut: (() => Promise<void>) | null = null;
+  return run(actor, "team.manage", async (q, tenantId) => {
+    const inv = await Dir.getInvitation(q, Id.parse(input.id));
+    if (!inv || inv.tenantId !== tenantId) refuse("That invite no longer exists.");
+    const token = newToken();
+    await Dir.refreshInvitation(q, inv!.id, hashToken(token), INVITE_DAYS);
+    await log(q, meta, { action: "team.invite_resent", targetType: "invitation", targetId: inv!.id, label: `Invite sent again to ${inv!.name}` });
+    const p = (await Dir.getProfile(q, tenantId))!;
+    const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "Your manager";
+    mailOut = () => mailInvitation({ to: inv!.email, business: p.name, inviter, token });
+    return ok(`Invite sent again to ${inv!.email}`);
+  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
+}
+
+export function withdrawInvite(actor: Actor, meta: Meta, input: { id: string }) {
+  return run(actor, "team.manage", async (q, tenantId) => {
+    const inv = await Dir.getInvitation(q, Id.parse(input.id));
+    if (!inv || inv.tenantId !== tenantId) refuse("That invite no longer exists.");
+    await Dir.setInvitationRevoked(q, inv!.id, true);
+    await log(q, meta, { action: "team.invite_withdrawn", targetType: "invitation", targetId: inv!.id, field: "Status", before: "Invited", after: "Withdrawn", label: `Invite withdrawn for ${inv!.name}` });
+    await publish(q, { type: "user.invite_withdrawn", tenantId, payload: { email: inv!.email } });
+    return ok("Invite withdrawn", { id: inv!.id, name: inv!.name });
+  });
+}
+
+/** Removes a person (or withdraws a waiting invite). Their work stays; their accounts move to `moveTo`. */
+export function removeMember(actor: Actor, meta: Meta, input: { id: string; moveTo?: string | null }) {
+  return run(actor, "team.manage", async (q, tenantId) => {
+    const id = Id.parse(input.id);
+    const inv = await Dir.getInvitation(q, id);
+    if (inv && inv.tenantId === tenantId) {
+      await Dir.setInvitationRevoked(q, id, true);
+      await log(q, meta, { action: "team.invite_withdrawn", targetType: "invitation", targetId: id, field: "Status", before: "Invited", after: "Withdrawn", label: `Invite withdrawn for ${inv.name}` });
+      await publish(q, { type: "user.invite_withdrawn", tenantId, payload: { email: inv.email } });
+      return ok(`${inv.name} removed`, { id, kind: "invite" });
+    }
+    if (id === actor.userId) refuse("You can’t remove yourself. Only MiroFish can change who the owner is.");
+    const u = await member(q, tenantId, id);
+    if (u.role === "owner") refuse("Only MiroFish can remove an owner.");
+    if (u.status === "disabled") refuse(`${u.name} was already removed.`);
+    let to: string | null = null;
+    if (input.moveTo) {
+      const t = await member(q, tenantId, input.moveTo);
+      if (t.id === u.id || t.status !== "active") refuse("Choose someone active to take their accounts.");
+      to = t.id;
+    }
+    await Dir.setUserStatus(q, u.id, "disabled");
+    await revokeAllSessions(u.id, q);
+    const toName = to ? (await Dir.userNames(q, [to])).get(to) : null;
+    await log(q, meta, { action: "team.removed", targetType: "user", targetId: u.id, field: "Status", before: "Active", after: "Removed",
+      label: `${u.name} removed${toName ? ` · accounts moved to ${toName}` : ""}` });
+    // The sales module moves their accounts when it hears this (Phase 3).
+    await publish(q, { type: "user.removed", tenantId, payload: { userId: u.id, accountsTo: to } });
+    return ok(`${u.name} removed`, { id: u.id, kind: "user" });
+  });
+}
+
+export function restoreMember(actor: Actor, meta: Meta, input: { id: string }) {
+  return run(actor, "team.manage", async (q, tenantId) => {
+    const id = Id.parse(input.id);
+    const inv = await Dir.getInvitation(q, id);
+    if (inv && inv.tenantId === tenantId) {
+      await Dir.setInvitationRevoked(q, id, false);
+      await log(q, meta, { action: "team.invite_restored", targetType: "invitation", targetId: id, label: `Invite restored for ${inv.name}` });
+      return ok(`${inv.name} restored`);
+    }
+    const u = await member(q, tenantId, id);
+    if (u.status !== "disabled") return ok(`${u.name} restored`);
+    const seats = (await Dir.getTenant(q, tenantId))!.seats;
+    if ((await Dir.seatsTaken(q, tenantId)) >= seats) refuse(`All ${seats} seats are used. Remove someone or change plan in Billing.`);
+    await Dir.setUserStatus(q, u.id, "active");
+    await log(q, meta, { action: "team.restored", targetType: "user", targetId: u.id, field: "Status", before: "Removed", after: "Active", label: `${u.name} restored` });
+    await publish(q, { type: "user.restored", tenantId, payload: { userId: u.id } });
+    return ok(`${u.name} restored`);
+  });
+}
+
+export function resetAccess(actor: Actor, meta: Meta, input: { id: string }) {
+  let email: string | null = null;
+  return run(actor, "team.manage", async (q, tenantId) => {
+    const u = await member(q, tenantId, input.id);
+    if (u.id === actor.userId) refuse("To change your own password, sign out and choose Reset my password.");
+    if (u.status !== "active") refuse(`${u.name} can’t sign in right now, so there’s nothing to reset.`);
+    await revokeAllSessions(u.id, q);
+    email = await Dir.userEmail(q, u.id);
+    await log(q, meta, { action: "team.access_reset", targetType: "user", targetId: u.id, label: `Access reset for ${u.name}` });
+    await publish(q, { type: "user.access_reset", tenantId, payload: { userId: u.id } });
+    return ok("Access reset · new link sent");
+  }).then(async (r) => { if (r.ok && email) await requestPasswordReset(email, "access_reset"); return r; });
+}
+
+// ---------- Settings ----------
+
+export type SettingsPatch = Partial<{ name: string; website: string; industry: string; logo: string; accent: string; allowedDomain: string; signOutAfter: string; keepRecordings: string }>;
+const LABEL: Record<keyof SettingsPatch, string> = { name: "Name", website: "Website", industry: "Industry", logo: "Logo", accent: "Colour",
+  signOutAfter: "Sign-out time", keepRecordings: "Recordings", allowedDomain: "Email domain" };
+
+export function saveSettings(actor: Actor, meta: Meta, patch: SettingsPatch) {
+  return run(actor, "business.settings", async (q, tenantId) => {
+    const keys = (Object.keys(LABEL) as (keyof SettingsPatch)[]).filter((k) => patch[k] !== undefined);
+    if (!keys.length) refuse("Nothing changed.");
+    const v = Object.fromEntries(keys.map((k) => [k, String(patch[k]).trim()])) as SettingsPatch;
+    if (v.name !== undefined) {
+      if (!v.name) refuse("Enter your business name.", "name");
+      if (v.name.length > 200) refuse("Use 200 characters or fewer.", "name");
+      if (await Dir.nameTakenByOther(q, tenantId, v.name)) refuse("A business with this name already uses MiroFish. Add your city or trading name.", "name");
+    }
+    if (v.website && !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v.website)) refuse("Enter a web address like https://business.com.", "website");
+    if (v.industry !== undefined && !(INDUSTRIES as readonly string[]).includes(v.industry)) refuse("Choose an industry. Pick Other if none fits.", "industry");
+    if (v.logo !== undefined && v.logo.length > 14) refuse("Use 14 characters or fewer.", "logo");
+    if (v.accent !== undefined && !/^#[0-9a-f]{6}$/i.test(v.accent)) refuse("Choose a colour.", "accent");
+    if (v.allowedDomain !== undefined) {
+      v.allowedDomain = v.allowedDomain.toLowerCase();
+      if (v.allowedDomain && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(v.allowedDomain)) refuse("Enter just the domain, like business.com.", "allowedDomain");
+    }
+    if (v.signOutAfter !== undefined && !(v.signOutAfter in SIGN_OUT_AFTER)) refuse("Choose 1 hour or 8 hours.", "signOutAfter");
+    if (v.keepRecordings !== undefined && !(KEEP_RECORDINGS as readonly string[]).includes(v.keepRecordings)) refuse("Choose how long to keep recordings.", "keepRecordings");
+
+    await Dir.updateProfile(q, tenantId, {
+      name: v.name, website: v.website === undefined ? undefined : v.website || null, industry: v.industry,
+      allowedDomain: v.allowedDomain === undefined ? undefined : v.allowedDomain || null,
+      sessionHours: v.signOutAfter === undefined ? undefined : SIGN_OUT_AFTER[v.signOutAfter as keyof typeof SIGN_OUT_AFTER],
+    });
+    if (v.logo !== undefined || v.accent !== undefined || v.keepRecordings !== undefined) {
+      const b = await getBranding(q, tenantId);
+      await saveBranding(q, tenantId, { logoText: v.logo ?? b.logoText, accent: (v.accent ?? b.accent).toUpperCase(), keepRecordings: v.keepRecordings ?? b.keepRecordings });
+    }
+    const fields = keys.map((k) => LABEL[k]).join(", ");
+    await log(q, meta, { action: "settings.changed", targetType: "business", targetId: tenantId, field: fields, label: "Settings changed" });
+    await publish(q, { type: "settings.changed", tenantId, payload: { fields: keys } });
+    if (v.name) await publish(q, { type: "business.updated", tenantId, payload: { businessId: tenantId, fields: ["name"] } });
+    return ok("Settings saved");
+  });
+}
+
+export function setRequireMfa(actor: Actor, meta: Meta, input: { on: boolean; typed?: string }) {
+  return run(actor, "business.settings", async (q, tenantId) => {
+    const on = z.boolean().parse(input.on);
+    if (!on) await typedName(q, tenantId, input.typed);
+    await Dir.updateProfile(q, tenantId, { requireMfa: on });
+    await log(q, meta, { action: "settings.mfa_changed", targetType: "business", targetId: tenantId, field: "Two-step sign-in",
+      before: on ? "Optional" : "Required", after: on ? "Required" : "Optional", label: `Two-step sign-in ${on ? "required" : "made optional"}` });
+    return ok(on ? "Two-step sign-in is required" : "Two-step sign-in is optional now");
+  });
+}
+
+const csvCell = (x: unknown) => { let s = String(x ?? ""); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+
+/** "Export everything": accounts, contacts, deals, calls and notes. Those arrive with the sales module (Phase 3); the file has their columns now. */
+export function exportData(actor: Actor, meta: Meta, input: { typed: string }) {
+  return run(actor, "business.settings", async (q, tenantId) => {
+    await typedName(q, tenantId, input.typed);
+    const rows: unknown[][] = [["Account", "Contact", "Email", "Deal", "Stage", "Value"]];
+    const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
+    await log(q, meta, { action: "business.data_exported", targetType: "business", targetId: tenantId, field: "Rows", after: String(rows.length - 1),
+      label: "Data exported · accounts, contacts, deals, calls" });
+    return ok("Export started", { csv, filename: "business-data.csv" });
+  });
+}
+
+export function requestClosing(actor: Actor, meta: Meta, input: { typed: string }) {
+  return run(actor, "business.settings", async (q, tenantId) => {
+    const name = await typedName(q, tenantId, input.typed);
+    const p = (await Dir.getProfile(q, tenantId))!;
+    if (p.closingRequestedAt) refuse("You’ve already asked to close this business. MiroFish will confirm by email.");
+    await Dir.updateProfile(q, tenantId, { closingRequestedAt: new Date() });
+    await log(q, meta, { action: "business.closing_requested", targetType: "business", targetId: tenantId, label: `Closing requested for ${name}` });
+    await publish(q, { type: "business.closing_requested", tenantId, payload: { businessId: tenantId } });
+    return ok("Request sent. MiroFish will confirm by email.");
+  });
+}
+
+// ---------- Billing ----------
+
+export function changePlan(actor: Actor, meta: Meta, input: { planKey: string }) {
+  return run(actor, "billing.manage", async (q, tenantId) => {
+    const pb = await priceBook(q);
+    const t = (await Dir.getTenant(q, tenantId))!;
+    const next = pb.plans.find((p) => p.key === input.planKey) ?? refuse("That plan isn’t available.");
+    const cur = pb.plans.find((p) => p.key === t.planKey);
+    if (next.key === t.planKey) refuse("Choose a different plan first");
+    const used = await Dir.seatsTaken(q, tenantId);
+    if (used > next.seats) refuse(`Remove people first: ${used} seats used, ${next.name} has ${next.seats}`);
+    await Dir.updateTenant(q, tenantId, { planKey: next.key, planId: next.id, seats: next.seats });
+    await Billing.updateAccount(q, tenantId, { planChosenAt: new Date() });
+    await log(q, meta, { action: "plan.changed", targetType: "business", targetId: tenantId, field: "Plan", before: cur?.name ?? "—", after: next.name,
+      label: `Plan changed · ${cur?.name ?? "—"} → ${next.name}` });
+    await publish(q, { type: "plan.changed", tenantId, payload: { businessId: tenantId, fromPlanId: cur?.id ?? null, toPlanId: next.id } });
+    // Starts with the next invoice; with no card yet, the subscription begins when one is added.
+    if (Pay.stripeConnected()) await Pay.syncSubscription(q, tenantId);
+    return ok(`You’re on ${next.name} now`, { from: cur?.key ?? null });
+  });
+}
+
+export function startCheckout(actor: Actor, meta: Meta, input: { kind: "card" } | { kind: "credits"; credits: number }) {
+  return run(actor, "billing.manage", async (q, tenantId) => {
+    if (!Pay.stripeConnected()) throw new Pay.NotConnected();
+    const p = (await Dir.getProfile(q, tenantId))!;
+    const who = { business: p.name, email: (await Dir.userEmail(q, actor.userId)) ?? "" };
+    if (input.kind === "card") return ok("Opening the secure payment page", { url: await Pay.startCardCheckout(q, tenantId, actor.userId, who) });
+    const credits = Number(input.credits);
+    if (!(CREDIT_PACKS as readonly number[]).includes(credits)) refuse("Choose one of the packs.");
+    const cents = Math.round(credits * (await priceBook(q)).unit * 100);
+    await log(q, meta, { action: "credits.checkout_started", targetType: "business", targetId: tenantId, field: "Credits", after: num(credits), label: `Started buying ${num(credits)} credits` });
+    return ok("Opening the secure payment page", { url: await Pay.startCreditCheckout(q, tenantId, actor.userId, who, credits, cents) });
+  });
+}
+
+/** The return page from Stripe. Stripe's own record decides; the webhook may have done this already. */
+export function confirmCheckout(actor: Actor, meta: Meta, input: { sessionId: string }) {
+  return run(actor, "billing.manage", async (q, tenantId) => {
+    const id = z.string().regex(/^cs_[A-Za-z0-9_]{8,200}$/, "We couldn’t find that payment. Nothing was charged.").parse(input.sessionId);
+    const local = await Billing.getCheckout(q, id);
+    if (!local || local.tenant_id !== tenantId) refuse("We couldn’t find that payment. Nothing was charged.");
+    const r = await Pay.fulfillCheckout(q, tenantId, id);
+    if (!r) refuse(local!.kind === "credits" ? "The payment hasn’t gone through yet. Nothing was charged." : "The card wasn’t saved. Try again.");
+    void meta;
+    return r!.kind === "credits" ? ok(`${num(r!.credits)} credits added`) : ok("Card updated");
+  });
+}
