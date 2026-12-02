@@ -56,6 +56,7 @@ export async function twoTenants() {
       await q.query("insert into sales.list_members(tenant_id, list_id, company_id, contact_id) values ($1, $2, $3, $4)", [t, li, co, ct]);
       const ld = (await q.query<{ id: string }>("insert into sales.leads(tenant_id, contact_id, company_id, owner_id) values ($1, $2, $3, $4) returning id", [t, ct, co, u])).rows[0].id;
       await q.query("insert into sales.activities(tenant_id, lead_id, user_id, kind) values ($1, $2, $3, 'note')", [t, ld, u]);
+      await q.query("insert into ai.suggestions(tenant_id, lead_id, user_id, kind, content, engine) values ($1, $2, $3, 'brief', '{}', 'demo')", [t, ld, u]);
       await q.query("insert into sales.suppressions(tenant_id, value) values ($1, $2)", [t, `no-${tag}@example.test`]);
       await q.query("insert into sales.setup(tenant_id) values ($1)", [t]);
       await q.query("insert into sales.transfers(tenant_id, from_user, to_user, reason, created_by) values ($1, $2, $3, 'resigned', $2)", [t, u, repOf[t]]);

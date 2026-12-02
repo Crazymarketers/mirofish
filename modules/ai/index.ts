@@ -1,0 +1,232 @@
+import "server-only";
+import { z } from "zod";
+import { assertCan, type Actor } from "@/modules/identity/permissions";
+import * as S from "@/modules/sales";
+import { priceBook } from "@/modules/admin/console";
+import * as Ledger from "@/modules/billing/ledger";
+import { getAccount } from "@/modules/billing/accounts";
+import { PAYMENT_GRACE_DAYS } from "@/modules/business/options";
+import { withTenant } from "@/shared/db/tenant";
+import { audit } from "@/shared/security/audit";
+import { publish } from "@/shared/events/outbox";
+import { buildContext, type Flag } from "./context";
+import { checkAnswer, type Brief, type FollowUp, type Summary } from "./check";
+import { scrubDraft, type Allowed } from "./guard";
+import { hotList, scoreLead, HOT_THRESHOLD, type HotLead } from "./hot";
+import { currentModel } from "./model";
+import * as R from "./repo";
+
+/**
+ * The AI sales assistant: call prep, follow-up drafts, meeting summaries, hot-lead flags and next actions.
+ * - Only the current business's data: everything is read through the sales module inside one RLS transaction.
+ * - Sources shown: every point cites the numbered sources it came from.
+ * - Nothing is sent: drafts wait for the rep, and approving logs it and hands the rep a ready-to-send email.
+ * - Imported text is cleaned and fenced (guard.ts), and answers are checked before anyone sees them (check.ts).
+ */
+export type { Brief, FollowUp, Summary, HotLead };
+export type { Point } from "./guard";
+export { setModelForTests } from "./model";
+export type Result<T = undefined> = { ok: true; message: string; data: T } | { ok: false; error: string; field?: string };
+export type Meta = { ip: string; userAgent: string };
+export type Suggestion = { id: string; leadId: string; kind: R.Kind; status: R.Status; content: Brief | FollowUp | Summary; sources: R.SourceRef[]; flags: Flag[];
+  engine: "demo" | "live"; createdAt: Date };
+
+export const HOURLY_LIMIT = 30;
+const TRY_AGAIN = "The assistant couldn’t answer just now. Nothing was charged. Try again in a minute.";
+const KIND_LABEL: Record<R.Kind, string> = { brief: "call prep", follow_up: "follow-up draft", summary: "meeting summary" };
+
+class Refusal extends Error { constructor(msg: string, public field?: string) { super(msg); } }
+const refuse = (msg: string, field?: string): never => { throw new Refusal(msg, field); };
+const ok = <T>(data: T, message = "Done"): Result<T> => ({ ok: true, message, data });
+type Ctx = S.Who;
+
+/** One business transaction for this person. Fixable mistakes come back as { ok: false }. */
+async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>): Promise<Result<T>> {
+  assertCan(actor, "sales.workspace", { tenantId: actor.tenantId });
+  const tenantId = actor.tenantId!;
+  try {
+    return await withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" | "sales" }, (q) =>
+      fn({ q, tenantId, userId: actor.userId, isOwner: actor.role === "owner" }));
+  } catch (e) {
+    if (e instanceof Refusal || e instanceof S.UserError) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
+    if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
+    throw e;
+  }
+}
+
+const toSuggestion = (r: R.Row): Suggestion => ({ id: r.id, leadId: r.leadId, kind: r.kind, status: r.status, content: r.content as Suggestion["content"], sources: r.sources,
+  flags: r.flags, engine: r.engine, createdAt: r.createdAt });
+const allowedFor = (f: S.LeadFacts): Allowed => ({ emails: f.lead.email ? [f.lead.email] : [], urls: f.company?.website ? [f.company.website] : [], phones: f.lead.phone ? [f.lead.phone] : [] });
+
+async function assertCanSpend(c: Ctx, credits: number) {
+  if (!credits) return;
+  const acct = await getAccount(c.q, c.tenantId);
+  if (acct.paymentFailedAt && acct.paymentFailedAt < new Date(Date.now() - PAYMENT_GRACE_DAYS * 86400000))
+    refuse("A payment is overdue, so the assistant is paused. Ask your owner to update the card.");
+  if ((await Ledger.balance(c.q, c.tenantId)) < credits) refuse("Your business is out of credits. Ask your owner to top up.");
+}
+
+/** Shared path for every model task: check, read, ask (outside any transaction), check the answer, then save, charge and audit. */
+async function generate(actor: Actor, meta: Meta, kind: R.Kind, leadId: string, notes?: string): Promise<Result<Suggestion>> {
+  const model = currentModel();
+  const pre = await tx(actor, async (c) => {
+    const f = await S.leadFacts(c, leadId);
+    if ("error" in f) return refuse(f.error);
+    if ((await R.countSince(c.q, c.tenantId, c.userId, new Date(Date.now() - 3600_000))) >= HOURLY_LIMIT)
+      refuse(`You’ve asked the assistant ${HOURLY_LIMIT} times this hour. Try again later.`);
+    const price = model.engine === "live" ? (await priceBook(c.q)).ops.find((o) => o.key === "ai")?.credits ?? 1 : 0;
+    await assertCanSpend(c, price);
+    return ok({ facts: f, price });
+  });
+  if (!pre.ok) return pre;
+  const { facts, price } = pre.data;
+  const built = buildContext(facts, kind, notes);
+  const known = new Set(built.facts.sources.map((s) => s.id));
+  const allowed = allowedFor(facts);
+
+  let raw: unknown;
+  try {
+    raw = await model.generate({ task: kind, prompt: built.prompt, facts: built.facts });
+  } catch (e) {
+    console.error(`[ai] ${kind} failed: ${e instanceof Error ? e.message.slice(0, 200) : "unknown error"}`);
+    return { ok: false, error: TRY_AGAIN };
+  }
+  const answer = kind === "brief" ? checkAnswer("brief", raw, known, allowed) : kind === "follow_up" ? checkAnswer("follow_up", raw, known, allowed) : checkAnswer("summary", raw, known, allowed);
+  if (!answer) return { ok: false, error: TRY_AGAIN };
+  const leadLabel = `${built.facts.lead.name} · ${built.facts.lead.company}`;
+  const content = kind === "follow_up" ? { ...answer, to: facts.lead.email, lead: leadLabel } : { ...answer, lead: leadLabel };
+  const used = new Set<string>(kind === "follow_up" ? (answer as { sources: string[] }).sources : JSON.stringify(answer).match(/"S\d+"/g)?.map((x) => x.slice(1, -1)) ?? []);
+  const sources = built.facts.sources.filter((s) => used.has(s.id) || s.kind === "notes").map((s) => ({ id: s.id, label: s.label, kind: s.kind }));
+
+  return tx(actor, async (c) => {
+    const again = await S.leadFacts(c, leadId);
+    if ("error" in again) return refuse(again.error);
+    await assertCanSpend(c, price);
+    const row = await R.insert(c.q, c.tenantId, { leadId: facts.lead.id, userId: c.userId, kind, status: kind === "brief" ? "ready" : "draft", content, sources, flags: built.flags, engine: model.engine, credits: price });
+    if (price) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -price, reason: `AI assistant: ${KIND_LABEL[kind]} for ${facts.lead.name}`, kind: "usage", actorUserId: c.userId });
+    await publish(c.q, { type: "ai.suggestion_created", payload: { suggestionId: row.id, leadId: row.leadId, kind } });
+    await audit(c.q, { action: "ai.suggestion_created", targetType: "lead", targetId: row.leadId, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { label: `Assistant ${KIND_LABEL[kind]} for ${facts.lead.name}`, suggestion: row.id, engine: model.engine, credits: price, flagged: built.flags.length } });
+    return ok(toSuggestion(row), kind === "brief" ? "Call prep is ready" : kind === "follow_up" ? "Draft ready for your review" : "Summary ready for your review");
+  });
+}
+
+const Lead = z.object({ leadId: z.string() });
+const Notes = z.object({ leadId: z.string(), notes: z.string().max(8000, "Keep notes under 8,000 characters.") });
+
+/** Lead research, talking points, questions and a next action before a call. */
+export function prepareCall(actor: Actor, meta: Meta, input: { leadId: string }) {
+  return generate(actor, meta, "brief", Lead.parse(input).leadId);
+}
+/** A follow-up email to the lead, waiting for the rep's approval. */
+export function draftFollowUp(actor: Actor, meta: Meta, input: { leadId: string }) {
+  return generate(actor, meta, "follow_up", Lead.parse(input).leadId);
+}
+/** A summary of pasted meeting notes, with an outcome tag and next step, waiting for the rep's approval. */
+export async function summarizeMeeting(actor: Actor, meta: Meta, input: { leadId: string; notes: string }): Promise<Result<Suggestion>> {
+  assertCan(actor, "sales.workspace", { tenantId: actor.tenantId });
+  const p = Notes.safeParse(input);
+  if (!p.success) return { ok: false, error: p.error.issues[0].message, field: "notes" };
+  if (!p.data.notes.trim()) return { ok: false, error: "Paste or type your meeting notes first.", field: "notes" };
+  return generate(actor, meta, "summary", p.data.leadId, p.data.notes);
+}
+
+async function draftFor(c: Ctx, id: string, kind: R.Kind): Promise<R.Row> {
+  const parsed = z.string().uuid().safeParse(id);
+  const row = parsed.success ? await R.get(c.q, c.tenantId, parsed.data) : null;
+  if (!row || row.kind !== kind) return refuse("That draft no longer exists.");
+  if (row.userId !== c.userId && !c.isOwner) return refuse("That draft isn’t yours to approve.");
+  if (row.status === "approved") return refuse("That draft was already approved.");
+  if (row.status === "rejected") return refuse("That draft was rejected. Ask for a new one.");
+  return row;
+}
+
+const Approve = z.object({
+  suggestionId: z.string(),
+  subject: z.string().trim().min(1, "Add a subject.").max(150, "Keep the subject under 150 characters."),
+  body: z.string().trim().min(1, "Write the email first.").max(5000, "Keep the email under 5,000 characters."),
+});
+
+/** The rep approves (and may edit) a follow-up. It's logged on the lead and comes back as an email ready to send from their own mail app. */
+export function approveFollowUp(actor: Actor, meta: Meta, input: z.input<typeof Approve>): Promise<Result<{ mailto: string }>> {
+  return tx(actor, async (c) => {
+    const row = await draftFor(c, input.suggestionId, "follow_up");
+    const p = Approve.safeParse(input);
+    if (!p.success) { const i = p.error.issues[0]; return refuse(i.message, String(i.path[0])); }
+    const f = await S.leadFacts(c, row.leadId);
+    if ("error" in f) return refuse(f.error);
+    const allowed = allowedFor(f);
+    const subject = scrubDraft(p.data.subject.replace(/\s+/g, " "), allowed).text;
+    const body = scrubDraft(p.data.body, allowed).text;
+    await S.logActivityIn(c, { leadId: row.leadId, kind: "email", notes: `Follow-up email approved: ${subject}\n\n${body}`.slice(0, 2000) });
+    if (!(await R.decide(c.q, c.tenantId, row.id, "approved", c.userId, { ...row.content, approved: { subject, body } }))) refuse("That draft was already approved.");
+    await publish(c.q, { type: "ai.draft_approved", payload: { suggestionId: row.id, leadId: row.leadId, kind: row.kind } });
+    await audit(c.q, { action: "ai.draft_approved", targetType: "ai_suggestion", targetId: row.id, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { label: `Approved a follow-up email to ${f.lead.name}`, lead: row.leadId, edited: subject !== (row.content as FollowUp).subject || body !== (row.content as FollowUp).body } });
+    const enc = encodeURIComponent;
+    return ok({ mailto: `mailto:${f.lead.email ? enc(f.lead.email) : ""}?subject=${enc(subject)}&body=${enc(body)}` }, "Approved and logged. Your email app opens with it ready to send.");
+  });
+}
+
+const ApproveSummary = z.object({
+  suggestionId: z.string(),
+  summary: z.string().trim().min(1, "Add a summary.").max(2000, "Keep the summary under 2,000 characters."),
+  outcome: z.enum(S.OUTCOMES, { message: "Pick an outcome from the list." }).nullable().optional(),
+  nextStep: z.string().trim().max(200, "Keep the next step under 200 characters.").optional(),
+});
+
+/** The rep approves (and may edit) a meeting summary. It's saved on the lead as a meeting, with the outcome tag and next step. */
+export function approveSummary(actor: Actor, meta: Meta, input: z.input<typeof ApproveSummary>): Promise<Result<undefined>> {
+  return tx(actor, async (c) => {
+    const row = await draftFor(c, input.suggestionId, "summary");
+    const p = ApproveSummary.safeParse(input);
+    if (!p.success) { const i = p.error.issues[0]; return refuse(i.message, String(i.path[0])); }
+    const message = await S.logActivityIn(c, { leadId: row.leadId, kind: "meeting", outcome: p.data.outcome ?? null, notes: p.data.summary, nextStep: p.data.nextStep || undefined });
+    if (!(await R.decide(c.q, c.tenantId, row.id, "approved", c.userId, { ...row.content, approved: p.data }))) refuse("That draft was already approved.");
+    await publish(c.q, { type: "ai.draft_approved", payload: { suggestionId: row.id, leadId: row.leadId, kind: row.kind } });
+    await audit(c.q, { action: "ai.draft_approved", targetType: "ai_suggestion", targetId: row.id, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { label: "Approved a meeting summary", lead: row.leadId } });
+    return ok(undefined, message);
+  });
+}
+
+/** The rep throws a draft away. Nothing is logged on the lead. */
+export function rejectSuggestion(actor: Actor, meta: Meta, input: { suggestionId: string }): Promise<Result<undefined>> {
+  return tx(actor, async (c) => {
+    const parsed = z.string().uuid().safeParse(input.suggestionId);
+    const row = parsed.success ? await R.get(c.q, c.tenantId, parsed.data) : null;
+    if (!row || row.kind === "brief") return refuse("That draft no longer exists.");
+    const draft = await draftFor(c, row.id, row.kind);
+    if (!(await R.decide(c.q, c.tenantId, draft.id, "rejected", c.userId))) refuse("That draft was already decided.");
+    await publish(c.q, { type: "ai.draft_rejected", payload: { suggestionId: draft.id, leadId: draft.leadId, kind: draft.kind } });
+    await audit(c.q, { action: "ai.draft_rejected", targetType: "ai_suggestion", targetId: draft.id, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { label: `Rejected an assistant ${KIND_LABEL[draft.kind]}`, lead: draft.leadId } });
+    return ok(undefined, "Draft rejected");
+  });
+}
+
+// ---------- Reads ----------
+
+/** The lead page's assistant panel: latest of each kind, the hot-lead flag, and which writer is on. Null if the lead isn't this person's. */
+export function assistantFor(actor: Actor, leadId: string) {
+  return tx(actor, async (c) => {
+    const f = await S.leadFacts(c, leadId);
+    if ("error" in f) return ok(null);
+    const latest = await R.latestFor(c.q, c.tenantId, f.lead.id);
+    const pick = (k: R.Kind) => { const r = latest.find((x) => x.kind === k); return r ? toSuggestion(r) : null; };
+    const since = Date.now() - 14 * 86400000;
+    const h = scoreLead({ lead: f.lead, signals: f.company?.signals ?? [], recent: f.activity.filter((a) => +a.at >= since).map((a) => ({ kind: a.kind, outcome: a.outcome, at: a.at })) });
+    return ok({ brief: pick("brief"), followUp: pick("follow_up"), summary: pick("summary"), hot: h.score >= HOT_THRESHOLD ? h : null, engine: currentModel().engine });
+  });
+}
+
+/** Hot leads for My day: the person's own open leads (the owner: everyone's), with the reasons. */
+export function hotLeads(actor: Actor) {
+  return tx(actor, async (c) => ok(hotList(await S.openLeadSignals(c))));
+}
+
+/** Drafts waiting for this person's approval. */
+export function waiting(actor: Actor) {
+  return tx(actor, async (c) => ok((await R.drafts(c.q, c.tenantId, c.userId)).map((r) => ({ id: r.id, leadId: r.leadId, kind: r.kind, lead: String(r.content.lead ?? ""),
+    title: r.kind === "follow_up" ? String(r.content.subject ?? "Follow-up email") : "Meeting summary", createdAt: r.createdAt }))));
+}

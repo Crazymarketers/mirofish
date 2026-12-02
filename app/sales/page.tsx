@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import * as S from "@/modules/sales";
+import * as AI from "@/modules/ai";
 import { ago, dayLong, time } from "@/shared/format";
 import { data, salesPage } from "./page-guard";
 
@@ -13,6 +14,7 @@ const KIND_TAG: Record<string, string> = { call: "tag ink", meeting: "tag lime",
 export default async function MyDay() {
   const actor = (await salesPage())!;
   const d = data(await S.dashboard(actor));
+  const [hot, drafts] = await Promise.all([AI.hotLeads(actor).then(data), AI.waiting(actor).then(data)]);
   const team = actor.role === "owner";
   const now = new Date();
   const overdue = d.dueToday.filter((l) => l.nextAt! < now).length;
@@ -41,6 +43,33 @@ export default async function MyDay() {
         <div className="kpi"><span className="eyebrow">Calls this month</span><b>{d.calls}</b><span className="delta">{d.meetings} meetings booked</span></div>
         <div className="kpi"><span className="eyebrow">Won this month</span><b>{money(d.won.valueCents)}</b><span className="delta">{d.won.count} {d.won.count === 1 ? "deal" : "deals"}</span></div>
       </div>
+
+      {(hot.length > 0 || drafts.length > 0 || !empty) && (
+        <div className="split">
+          <section className="panel" aria-labelledby="p-hot">
+            <div className="panel-h"><h2 className="h2" id="p-hot">Hot leads</h2><span className="small muted">Recent buying signals, with the reason</span></div>
+            {hot.length ? (
+              <div className="list">{hot.map((h) => (
+                <Link key={h.leadId} className="li btnli" href={`/sales/leads/${h.leadId}`} style={{ textDecoration: "none", color: "#111" }}>
+                  <span className="tag ink">Hot</span>
+                  <span className="grow"><b>{h.name} · {h.company}</b><small>{h.reasons.join(" · ")}</small></span>
+                </Link>))}
+              </div>
+            ) : <div className="panel empty" style={{ border: 0 }}><b>No hot leads right now</b><span className="small muted">Leads tagged Interested, with a meeting or a fresh company signal show up here.</span></div>}
+          </section>
+          <section className="panel" aria-labelledby="p-wait">
+            <div className="panel-h"><h2 className="h2" id="p-wait">Waiting for your approval</h2><span className="small muted">Nothing is sent until you approve it</span></div>
+            {drafts.length ? (
+              <div className="list">{drafts.map((w) => (
+                <Link key={w.id} className="li btnli" href={`/sales/leads/${w.leadId}`} style={{ textDecoration: "none", color: "#111" }}>
+                  <span className="tag lime">{w.kind === "follow_up" ? "Email" : "Summary"}</span>
+                  <span className="grow"><b>{w.title}</b><small>{w.lead} · drafted {ago(w.createdAt)}</small></span>
+                </Link>))}
+              </div>
+            ) : <div className="panel empty" style={{ border: 0 }}><b>Inbox zero for approvals.</b><span className="small muted">Ask the assistant for a follow-up or meeting summary on any lead.</span></div>}
+          </section>
+        </div>
+      )}
 
       <div className="split">
         <section className="panel">

@@ -17,6 +17,7 @@
     "cf:deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@types/qrcode": "^1.5.5",
     "argon2id": "^1.0.1",
     "next": "16.4.6",
