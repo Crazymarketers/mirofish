@@ -66,3 +66,12 @@ export function withSystem<T>(tenantId: string, fn: (q: Queryable) => Promise<T>
   if (!tenantId) throw new Error("withSystem needs a tenantId");
   return run(signContext({ t: tenantId, u: SYSTEM_USER_ID, r: "system" }), fn);
 }
+
+/**
+ * Switches an open transaction to act as one platform staff member. Only for the step that has just
+ * created that person (first super admin setup), so the audit entry is attributed to them atomically.
+ */
+export async function actAsPlatform(q: Queryable, userId: string): Promise<void> {
+  if (!userId) throw new Error("actAsPlatform needs a userId");
+  await q.query("select set_config('app.ctx', $1, true)", [signContext({ t: null, u: userId, r: "super_admin" })]);
+}
