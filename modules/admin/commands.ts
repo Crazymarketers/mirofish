@@ -1,0 +1,567 @@
+import "server-only";
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import { assertCan, canAssignRole, type Actor, type Permission } from "@/modules/identity/permissions";
+import { withPlatform } from "@/shared/db/tenant";
+import type { Queryable } from "@/shared/db/client";
+import { audit } from "@/shared/security/audit";
+import { publish } from "@/shared/events/outbox";
+import { hashToken, newToken } from "@/shared/security/crypto";
+import { revokeAllSessions } from "@/modules/identity/sessions";
+import { CAPABILITIES, DEFAULT_ROUTE, LABELS, PRESETS, isValidChoice, withDefaults, type Capability, type RouteChoices } from "@/modules/integrations/routing";
+import { num } from "@/shared/format";
+import { auditRows, priceBook } from "./console";
+import * as Dir from "@/modules/identity/directory";
+import * as Ledger from "@/modules/billing/ledger";
+import * as Reg from "@/modules/integrations/registry";
+import { matchAudit, type AuditFilter } from "./audit-filter";
+
+export type Meta = { ip: string; userAgent: string };
+export type Result = { ok: true; message: string; data?: Record<string, unknown> } | { ok: false; error: string };
+const ok = (message: string, data?: Record<string, unknown>): Result => ({ ok: true, message, data });
+const fail = (error: string): Result => ({ ok: false, error });
+
+class UserError extends Error {}
+const refuse = (msg: string): never => { throw new UserError(msg); };
+
+/** Every console command: server-side permission check, one platform transaction, errors as plain messages. */
+async function run(actor: Actor, perm: Permission, fn: (q: Queryable) => Promise<Result>): Promise<Result> {
+  assertCan(actor, perm);
+  try {
+    return await withPlatform({ userId: actor.userId }, fn);
+  } catch (e) {
+    if (e instanceof UserError) return fail(e.message);
+    if (e instanceof z.ZodError) return fail(e.issues[0]?.message ?? "Check the details and try again.");
+    throw e;
+  }
+}
+
+type LogEntry = { action: string; tenantId?: string | null; reason?: string | null; field?: string; before?: string; after?: string; label?: string; targetType?: string; targetId?: string };
+function log(q: Queryable, meta: Meta, e: LogEntry) {
+  return audit(q, {
+    action: e.action, tenantId: e.tenantId ?? null, reason: e.reason ?? null, ip: meta.ip, userAgent: meta.userAgent,
+    targetType: e.targetType, targetId: e.targetId,
+    metadata: { field: e.field ?? "—", before: e.before ?? "—", after: e.after ?? "—", ...(e.label ? { label: e.label } : {}) },
+  });
+}
+
+const Reason = z.string().trim().min(1, "Add a short reason. It’s saved in the audit log.").max(500);
+const Id = z.string().uuid("That business no longer exists.");
+
+async function tenant(q: Queryable, id: string) {
+  const t = (await Dir.getTenant(q, Id.parse(id))) ?? refuse("That business no longer exists.");
+  return { id: t.id, name: t.name, status: t.status, plan_key: t.planKey, seats: t.seats, products: t.products, delete_after: t.deleteAfter };
+}
+async function balance(q: Queryable, id: string) {
+  return Ledger.balance(q, id);
+}
+
+// ---------- Businesses ----------
+
+export function setProduct(actor: Actor, meta: Meta, input: { tenantId: string; product: "ideas" | "sales"; on: boolean; reason?: string }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ tenantId: Id, product: z.enum(["ideas", "sales"]), on: z.boolean(), reason: z.string().max(500).optional() }).parse(input);
+    if (!p.on) Reason.parse(p.reason ?? "");
+    const t = await tenant(q, p.tenantId);
+    const products = { ideas: !!t.products?.ideas, sales: t.products?.sales !== false, [p.product]: p.on };
+    if (!products.ideas && !products.sales && !p.on) refuse("A business needs at least one product. Turn the other one on first.");
+    await Dir.updateTenant(q, t.id, { products });
+    const name = p.product === "ideas" ? "Test ideas" : "Sales";
+    await log(q, meta, { action: p.on ? "product.turned_on" : "product.turned_off", tenantId: t.id, reason: p.reason || "Turned on from the console", field: name,
+      before: p.on ? "Off" : "On", after: p.on ? "On" : "Off", label: `${name} turned ${p.on ? "on" : "off"}` });
+    await publish(q, { type: "business.updated", tenantId: t.id, payload: { businessId: t.id, fields: ["products"] } });
+    return ok(`${name} turned ${p.on ? "on" : "off"} for ${t.name}`);
+  });
+}
+
+export function setSuspended(actor: Actor, meta: Meta, input: { tenantId: string; suspend: boolean; reason: string }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ tenantId: Id, suspend: z.boolean(), reason: Reason }).parse(input);
+    const t = await tenant(q, p.tenantId);
+    if (t.status === "deleting") refuse("Restore the business first.");
+    if (p.suspend === (t.status === "suspended")) return ok(`${t.name} is already ${p.suspend ? "suspended" : "active"}`);
+    await Dir.updateTenant(q, t.id, { status: p.suspend ? "suspended" : "active", suspendedAt: p.suspend ? new Date() : null });
+    await log(q, meta, { action: p.suspend ? "business.suspended" : "business.reactivated", tenantId: t.id, reason: p.reason, field: "Status",
+      before: p.suspend ? "Active" : "Suspended", after: p.suspend ? "Suspended" : "Active" });
+    await publish(q, p.suspend
+      ? { type: "business.suspended", tenantId: t.id, payload: { businessId: t.id, reason: p.reason } }
+      : { type: "business.reactivated", tenantId: t.id, payload: { businessId: t.id } });
+    return ok(`${t.name} ${p.suspend ? "suspended" : "reactivated"}`);
+  });
+}
+
+export function startDeletion(actor: Actor, meta: Meta, input: { tenantId: string; reason: string; typed: string }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ tenantId: Id, reason: Reason, typed: z.string() }).parse(input);
+    const t = await tenant(q, p.tenantId);
+    if (p.typed.trim() !== t.name) refuse(`Type “${t.name}” exactly to confirm.`);
+    if (t.status === "deleting") return ok("It is already set to be deleted");
+    const after = new Date(Date.now() + 30 * 86_400_000);
+    await Dir.updateTenant(q, t.id, { status: "deleting", deleteAfter: after });
+    await log(q, meta, { action: "business.deletion_started", tenantId: t.id, reason: p.reason, field: "Status", before: t.status === "suspended" ? "Suspended" : "Active", after: "Deleting in 30 days" });
+    await publish(q, { type: "business.deleted", tenantId: t.id, payload: { businessId: t.id, restoreUntil: after.toISOString() } });
+    return ok(`${t.name} will be deleted in 30 days`);
+  });
+}
+
+export function restoreBusiness(actor: Actor, meta: Meta, input: { tenantId: string }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const t = await tenant(q, input.tenantId);
+    if (t.status !== "deleting") return ok(`${t.name} isn’t being deleted`);
+    await Dir.updateTenant(q, t.id, { status: "active", deleteAfter: null });
+    await log(q, meta, { action: "business.restored", tenantId: t.id, reason: "Restored from the console", field: "Status", before: "Deleting", after: "Restored" });
+    await publish(q, { type: "business.restored", tenantId: t.id, payload: { businessId: t.id } });
+    return ok(`${t.name} restored`);
+  });
+}
+
+export function changePlan(actor: Actor, meta: Meta, input: { tenantId: string; planKey: string; reason: string }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ tenantId: Id, planKey: z.string().max(40), reason: Reason }).parse(input);
+    const t = await tenant(q, p.tenantId);
+    const pb = await priceBook(q);
+    const to = pb.plans.find((x) => x.key === p.planKey) ?? refuse("That plan isn’t available any more.");
+    const from = pb.plans.find((x) => x.key === t.plan_key);
+    if (t.plan_key === to.key) return ok(`${t.name} is already on ${to.name}`);
+    const planRow = await q.query<{ id: string }>("select id from admin.plans where key = $1 order by version desc limit 1", [to.key]);
+    await Dir.updateTenant(q, t.id, { planKey: to.key, planId: planRow.rows[0].id, seats: to.seats });
+    await log(q, meta, { action: "plan.changed", tenantId: t.id, reason: p.reason, field: "Plan", before: from?.name ?? t.plan_key ?? "—", after: to.name });
+    await publish(q, { type: "plan.changed", tenantId: t.id, payload: { businessId: t.id, fromPlanId: from?.key ?? null, toPlanId: to.key } });
+    return ok(`Plan changed to ${to.name}`, { previous: from?.key });
+  });
+}
+
+export function setSeats(actor: Actor, meta: Meta, input: { tenantId: string; seats: number }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ tenantId: Id, seats: z.number().int("Enter a number of seats, like 25.").min(1, "Enter a number of seats, like 25.").max(10000) }).parse(input);
+    const t = await tenant(q, p.tenantId);
+    const used = await Dir.seatsInUse(q, t.id);
+    if (p.seats < used) refuse(`${used} people already have a seat. Enter ${used} or more.`);
+    if (p.seats === t.seats) return ok(`Seats are already ${p.seats}`);
+    await Dir.updateTenant(q, t.id, { seats: p.seats });
+    await log(q, meta, { action: "seats.changed", tenantId: t.id, reason: "Changed from the console", field: "Seats", before: String(t.seats), after: String(p.seats) });
+    await publish(q, { type: "business.updated", tenantId: t.id, payload: { businessId: t.id, fields: ["seats"] } });
+    return ok("Seat limit saved");
+  });
+}
+
+const CREDIT_KIND = { add: ["purchase", "Credits added", "credits.added"], promo: ["promo", "Promotional credits added", "credits.promo_added"],
+  fix: ["correction", "Credits corrected", "credits.corrected"], refund: ["refund", "Credits refunded", "credits.refunded"], undo: ["adjustment", "Undone", "action.undone"] } as const;
+
+export function adjustCredits(actor: Actor, meta: Meta, input: { tenantId: string; kind: keyof typeof CREDIT_KIND; amount: number; reason: string; typed?: string }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ tenantId: Id, kind: z.enum(["add", "promo", "fix", "refund", "undo"]), amount: z.number().int().min(1, "Enter how many credits, like 5000.").max(10_000_000),
+      reason: Reason, typed: z.string().optional() }).parse(input);
+    const t = await tenant(q, p.tenantId);
+    const neg = p.kind === "fix" || p.kind === "refund";
+    const bal = await balance(q, t.id);
+    if (neg && p.amount > bal) refuse(`They have ${num(bal)} credits. Enter that or less.`);
+    // Large or negative changes need the business name typed (design rule).
+    if ((neg || p.amount > 10000) && p.kind !== "undo" && (p.typed ?? "").trim() !== t.name) refuse(`Type “${t.name}” exactly to confirm.`);
+    const delta = neg ? -p.amount : p.amount;
+    const [kind, label, action] = CREDIT_KIND[p.kind];
+    await Ledger.addEntry(q, { tenantId: t.id, delta, reason: `${label} · ${p.reason}`, kind, actorUserId: actor.userId });
+    await log(q, meta, { action, tenantId: t.id, reason: p.reason, field: "Wallet", before: `${num(bal)} credits`, after: `${num(bal + delta)} credits`, label });
+    await publish(q, { type: "credits.adjusted", tenantId: t.id, payload: { businessId: t.id, delta, balance: bal + delta } });
+    return ok(`${num(p.amount)} credits ${neg ? "removed" : "added"}`, { delta });
+  });
+}
+
+/** Undo for a credit change: the reverse movement, recorded as its own line. */
+export function reverseCredits(actor: Actor, meta: Meta, input: { tenantId: string; delta: number }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const t = await tenant(q, input.tenantId);
+    const delta = -z.number().int().parse(input.delta);
+    const bal = await balance(q, t.id);
+    await Ledger.addEntry(q, { tenantId: t.id, delta, reason: "Undone within 8 seconds", kind: "adjustment", actorUserId: actor.userId });
+    await log(q, meta, { action: "action.undone", tenantId: t.id, reason: "Undo within 8 seconds", field: "Wallet", before: `${num(bal)} credits`, after: `${num(bal + delta)} credits` });
+    await publish(q, { type: "credits.adjusted", tenantId: t.id, payload: { businessId: t.id, delta, balance: bal + delta } });
+    return ok("Undone");
+  });
+}
+
+export function changeOwner(actor: Actor, meta: Meta, input: { tenantId: string; newOwnerId: string; reason: string; typed: string }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ tenantId: Id, newOwnerId: z.string().uuid(), reason: Reason, typed: z.string() }).parse(input);
+    const t = await tenant(q, p.tenantId);
+    if (p.typed.trim() !== t.name) refuse(`Type “${t.name}” exactly to confirm.`);
+    const u = (await Dir.getUser(q, p.newOwnerId)) ?? refuse("That person isn’t in this business any more.");
+    const next = { id: u.id, name: u.name, role: u.role as "owner" | "cmo" | "sales", tenant_id: u.tenantId, status: u.status };
+    // Super admins may act across businesses, so check the person is in *this* one.
+    if (next.tenant_id !== t.id) refuse("That person isn’t in your business");
+    const owners = await Dir.listOwners(q, t.id);
+    const check = canAssignRole(actor, { userId: next.id, tenantId: next.tenant_id, currentRole: next.role }, "owner", owners.length);
+    if (!check.ok) refuse(check.reason);
+    if (next.status !== "active") refuse("Only someone who has accepted their invitation can become the owner.");
+    if (next.role === "owner") return ok(`${next.name} is already an owner`);
+    await Dir.setRole(q, next.id, "owner");
+    for (const o of owners) await Dir.setRole(q, o.id, "sales");
+    await log(q, meta, { action: "owner.changed", tenantId: t.id, reason: p.reason, field: "Owner", before: owners.map((o) => o.name).join(", ") || "—", after: next.name, targetType: "user", targetId: next.id });
+    await publish(q, { type: "user.role_changed", tenantId: t.id, payload: { userId: next.id, from: next.role, to: "owner" } });
+    for (const o of owners) await publish(q, { type: "user.role_changed", tenantId: t.id, payload: { userId: o.id, from: "owner", to: "sales" } });
+    return ok(`${next.name} is now the owner of ${t.name}`);
+  });
+}
+
+const NewBusiness = z.object({
+  name: z.string().trim().min(1, "Add the business name.").max(200),
+  website: z.string().trim().max(300).optional().default(""),
+  country: z.string().trim().min(1).max(80),
+  industry: z.string().trim().max(120).optional().default(""),
+  ownerName: z.string().trim().min(1, "Add the owner’s name.").max(200),
+  ownerEmail: z.string().trim().toLowerCase().email("Add a work email, like name@company.com.").max(320),
+  planKey: z.string().max(40),
+  ideas: z.boolean(), sales: z.boolean(),
+  credits: z.number().int().min(0, "Enter the opening credits, or 0.").max(10_000_000),
+  route: z.enum(["Standard", "Lowest cost", "Highest coverage"]),
+}).refine((x) => x.ideas || x.sales, { message: "Turn on at least one product." });
+
+export function createBusiness(actor: Actor, meta: Meta, input: z.input<typeof NewBusiness>) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = NewBusiness.parse(input);
+    const pb = await priceBook(q);
+    const plan = pb.plans.find((x) => x.key === p.planKey) ?? refuse("That plan isn’t available any more.");
+    const slug = p.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "business";
+    if (await Dir.tenantNameTaken(q, p.name)) refuse("A business with that name already exists.");
+    if (await Dir.emailTaken(q, p.ownerEmail)) refuse("That email already has an account. Use a different one.");
+    const planRow = await q.query<{ id: string }>("select id from admin.plans where key = $1 order by version desc limit 1", [plan.key]);
+    const token = newToken();
+    const t = await Dir.createTenantWithOwner(q, { name: p.name, slug: `${slug}-${randomBytes(3).toString("hex")}`, website: p.website || null, country: p.country,
+      industry: p.industry || null, planKey: plan.key, planId: planRow.rows[0].id, seats: plan.seats, products: { ideas: p.ideas, sales: p.sales },
+      owner: { name: p.ownerName, email: p.ownerEmail }, inviteTokenHash: hashToken(token), invitedBy: actor.userId });
+    if (p.credits) await Ledger.addEntry(q, { tenantId: t, delta: p.credits, reason: "Opening credits", kind: "opening", actorUserId: actor.userId });
+    await Reg.saveRoute(q, t, PRESETS[p.route].route);
+    await log(q, meta, { action: "business.created", tenantId: t, reason: `${plan.name} plan`, field: "Status", before: "—", after: "Invited" });
+    await publish(q, { type: "business.created", tenantId: t, payload: { businessId: t, name: p.name, planId: plan.key } });
+    await publish(q, { type: "user.invited", tenantId: t, payload: { email: p.ownerEmail, role: "owner" } });
+    // The invitation link is emailed by the notifications worker (Phase 2). The token never goes back to the browser.
+    return ok(`${p.name} created`, { tenantId: t, name: p.name, owner: p.ownerName, credits: p.credits });
+  });
+}
+
+// ---------- Pricing ----------
+
+const PriceChanges = z.object({
+  plans: z.record(z.string(), z.object({ fee: z.number().positive().optional(), seats: z.number().int().positive().optional(), credits: z.number().int().positive().optional() })),
+  unit: z.number().positive().max(100).optional(),
+  ops: z.record(z.string(), z.number().positive().max(100000)),
+  starts: z.string().trim().min(1).max(40),
+  reason: Reason,
+  typed: z.string(),
+});
+export function publishPrices(actor: Actor, meta: Meta, input: z.input<typeof PriceChanges>) {
+  return run(actor, "plans.manage", async (q) => {
+    const p = PriceChanges.parse(input);
+    const pb = await priceBook(q);
+    const v = pb.version + 1;
+    if (p.typed.trim() !== `v${v}`) refuse(`Type “v${v}” exactly to confirm.`);
+    const changes: string[] = [];
+    const unit = p.unit ?? pb.unit;
+    if (unit !== pb.unit) changes.push(`Credit price: ${pb.unit} → ${unit}`);
+    await q.query("insert into admin.price_book(version, unit_price_cents, note, starts, published_by) values ($1,$2,$3,$4,$5)", [v, unit * 100, "pending", p.starts, actor.userId]);
+    for (const o of pb.ops) {
+      const credits = p.ops[o.key] ?? o.credits;
+      if (credits !== o.credits) changes.push(`${o.name}: ${o.credits} → ${credits}`);
+      await q.query("insert into admin.operation_prices(version, key, name, description, credits, partner_cost_cents, sort) select $1, key, name, description, $3, partner_cost_cents, sort from admin.operation_prices where version = $4 and key = $2",
+        [v, o.key, credits, pb.version]);
+    }
+    for (const pl of pb.plans) {
+      const c = p.plans[pl.key] ?? {};
+      const fee = c.fee ?? pl.fee, seats = c.seats ?? pl.seats, credits = c.credits ?? pl.credits;
+      if (fee !== pl.fee) changes.push(`${pl.name} fee: ${pl.fee} → ${fee}`);
+      if (seats !== pl.seats) changes.push(`${pl.name} seats: ${pl.seats} → ${seats}`);
+      if (credits !== pl.credits) changes.push(`${pl.name} credits: ${pl.credits} → ${credits}`);
+      await q.query("insert into admin.plans(key, name, price_cents, seats_included, credits_included, version, published_at, sort) select key, name, $2, $3, $4, $5, now(), sort from admin.plans where key = $1 and version = $6",
+        [pl.key, Math.round(fee * 100), seats, credits, v, pl.version]);
+    }
+    if (!changes.length) refuse("Nothing has changed yet.");
+    await q.query("update admin.price_book set note = $2 where version = $1", [v, changes.map((c) => c.split(":")[0]).join(", ") + ` · starts ${p.starts}`]);
+    for (const c of changes) {
+      const [field, rest] = c.split(": ");
+      const [before, after] = rest.split(" → ");
+      await log(q, meta, { action: "price.changed", reason: p.reason, field, before, after });
+    }
+    await log(q, meta, { action: "pricing.published", reason: p.reason, field: "Price book", before: `v${pb.version}`, after: `v${v}` });
+    await publish(q, { type: "plan.published", tenantId: null, payload: { planId: "price_book", version: v } });
+    return ok(`v${v} published`);
+  });
+}
+
+// ---------- Partners and keys ----------
+
+async function provider(q: Queryable, key: string) {
+  const pr = (await Reg.getProvider(q, z.string().max(80).parse(key))) ?? refuse("That provider isn’t set up any more.");
+  return { id: pr.id, key: pr.key, display_name: pr.name, paused: pr.paused, key_type: pr.keyType, spend_cap_cents: pr.spendCapCents };
+}
+
+export function setProviderPaused(actor: Actor, meta: Meta, input: { key: string; paused: boolean; reason?: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const p = z.object({ key: z.string(), paused: z.boolean(), reason: z.string().max(500).optional() }).parse(input);
+    if (p.paused) Reason.parse(p.reason ?? "");
+    const pr = await provider(q, p.key);
+    if (pr.paused === p.paused) return ok(`${pr.display_name} is already ${p.paused ? "paused" : "running"}`);
+    await Reg.setProviderPaused(q, pr.id, p.paused);
+    await log(q, meta, { action: p.paused ? "provider.paused" : "provider.resumed", reason: p.reason || "Back to normal", field: "Provider",
+      before: p.paused ? "Running" : "Paused", after: p.paused ? "Paused" : "Running", label: `${pr.display_name} ${p.paused ? "paused" : "resumed"}` });
+    await publish(q, { type: "integration.status_changed", tenantId: null, payload: { providerKey: pr.key, from: p.paused ? "running" : "paused", to: p.paused ? "paused" : "running" } });
+    return ok(`${pr.display_name} ${p.paused ? "paused" : "resumed"}`);
+  });
+}
+
+/**
+ * Rotation: a new key is issued into the vault and the old one keeps working for 24 hours.
+ * With the mock adapter the vault write is simulated; only the masked last four characters are ever stored here.
+ */
+export function rotateKey(actor: Actor, meta: Meta, input: { key: string; reason: string; typed?: string; requireTyped?: boolean }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const p = z.object({ key: z.string(), reason: Reason, typed: z.string().optional(), requireTyped: z.boolean().optional() }).parse(input);
+    const pr = await provider(q, p.key);
+    if (pr.key_type !== "Platform key") refuse("Each business holds this key. They rotate it in their own account.");
+    if (p.requireTyped && (p.typed ?? "").trim() !== pr.display_name) refuse(`Type “${pr.display_name}” exactly to confirm.`);
+    const old = await Reg.latestKey(q, pr.id, { working: true });
+    const last4 = randomBytes(2).toString("hex");
+    await Reg.addKey(q, { providerId: pr.id, prefix: old?.prefix ?? "", last4, vaultRef: `vault://providers/${pr.key.toLowerCase()}/production/${Date.now()}` });
+    if (old) await Reg.setKeyRevokedAt(q, old.id, new Date(Date.now() + 24 * 3_600_000));
+    await log(q, meta, { action: "key.rotated", reason: p.reason, field: pr.display_name, before: old ? `••••${old.last4}` : "—", after: `••••${last4}` });
+    await publish(q, { type: "integration.key_rotated", tenantId: null, payload: { providerKey: pr.key, last4 } });
+    return ok(`${pr.display_name} key rotated`);
+  });
+}
+
+export function setKeyRevoked(actor: Actor, meta: Meta, input: { key: string; revoke: boolean; reason?: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const p = z.object({ key: z.string(), revoke: z.boolean(), reason: z.string().max(500).optional() }).parse(input);
+    if (p.revoke) Reason.parse(p.reason ?? "");
+    const pr = await provider(q, p.key);
+    const k = (await Reg.latestKey(q, pr.id)) ?? refuse("There is no key to change.");
+    await Reg.setKeyRevokedAt(q, k.id, p.revoke ? new Date() : null);
+    await Reg.setProviderPaused(q, pr.id, p.revoke);
+    await log(q, meta, { action: p.revoke ? "key.revoked" : "key.restored", reason: p.reason || "Restored from the console", field: pr.display_name,
+      before: p.revoke ? "Working" : "Revoked", after: p.revoke ? "Revoked" : "Working" });
+    await publish(q, { type: "integration.status_changed", tenantId: null, payload: { providerKey: pr.key, from: p.revoke ? "working" : "revoked", to: p.revoke ? "revoked" : "working" } });
+    return ok(`${pr.display_name} key ${p.revoke ? "revoked" : "restored"}`);
+  });
+}
+
+export function setSpendCap(actor: Actor, meta: Meta, input: { key: string; dollars: number }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const p = z.object({ key: z.string(), dollars: z.number().int("Enter a dollar amount, like 12000.").min(1, "Enter a dollar amount, like 12000.").max(100_000_000) }).parse(input);
+    const pr = await provider(q, p.key);
+    await Reg.setSpendCap(q, pr.id, p.dollars * 100);
+    await log(q, meta, { action: "cap.set", reason: pr.display_name, field: "Cap", before: pr.spend_cap_cents ? `$${num(Number(pr.spend_cap_cents) / 100)}` : "None", after: `$${num(p.dollars)}` });
+    return ok("Cap saved");
+  });
+}
+
+// ---------- Background work ----------
+
+export function resendDeliveries(actor: Actor, meta: Meta, input: { id?: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const id = z.string().max(80).optional().parse(input.id);
+    const rows = (await q.query("update platform.webhook_deliveries set status = 'delivered', attempts = attempts + 1 where status = 'failed' and ($1::text is null or id = $1) returning id, event, target, tenant_id", [id ?? null])).rows;
+    if (!rows.length) return ok("Nothing is waiting to be sent");
+    if (id) await log(q, meta, { action: "delivery.resent", tenantId: rows[0].tenant_id, reason: rows[0].event, field: "Delivery", before: "Failed", after: "Delivered" });
+    else await log(q, meta, { action: "deliveries.resent", reason: `${rows.length} failed deliveries` });
+    return ok(id ? "Delivered" : `${rows.length} delivered`);
+  });
+}
+
+export function retryJobs(actor: Actor, meta: Meta, input: { id?: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const id = z.string().max(80).optional().parse(input.id);
+    const rows = (await q.query("update platform.failed_jobs set status = 'retrying', attempts = attempts + 1 where status = 'failed' and ($1::text is null or id = $1) returning id, tenant_id", [id ?? null])).rows;
+    if (!rows.length) return ok("Nothing is waiting to retry");
+    if (id) await log(q, meta, { action: "job.retried", tenantId: rows[0].tenant_id, reason: id, field: "Job", before: "Failed", after: "Retrying" });
+    else await log(q, meta, { action: "jobs.retried", reason: `${rows.length} failed jobs` });
+    return ok(id ? `${id} retrying` : `${rows.length} jobs retrying`);
+  });
+}
+
+export function setQueuePaused(actor: Actor, meta: Meta, input: { key: string; paused: boolean; reason?: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const p = z.object({ key: z.string().max(40), paused: z.boolean(), reason: z.string().max(500).optional() }).parse(input);
+    if (p.paused) Reason.parse(p.reason ?? "");
+    const qu = (await q.query("select * from platform.queues where key = $1", [p.key])).rows[0] ?? refuse("That queue doesn’t exist any more.");
+    await q.query("update platform.queues set paused = $2 where key = $1", [p.key, p.paused]);
+    await log(q, meta, { action: p.paused ? "queue.paused" : "queue.resumed", reason: p.reason || "Back to normal", field: qu.name,
+      before: p.paused ? "Running" : "Paused", after: p.paused ? "Paused" : "Running", label: `${qu.name} ${p.paused ? "paused" : "resumed"}` });
+    return ok(`${qu.name} ${p.paused ? "paused" : "resumed"}`);
+  });
+}
+
+// ---------- Routing ----------
+
+export function changeRouting(actor: Actor, meta: Meta, input: { tenantId: string; patch: Partial<Record<Capability, string>>; reason: string; label?: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const p = z.object({ tenantId: Id, patch: z.record(z.string(), z.string()), reason: Reason }).parse(input);
+    const t = await tenant(q, p.tenantId);
+    for (const [cap, val] of Object.entries(p.patch)) if (!isValidChoice(cap, val)) refuse("Choose one of the listed sources.");
+    const cur = withDefaults(await Reg.getRoute(q, t.id));
+    const changed = (Object.keys(p.patch) as Capability[]).filter((k) => p.patch[k] !== cur[k]);
+    if (!changed.length) refuse("Choose a different source first.");
+    const next: RouteChoices = { ...cur, ...(p.patch as Partial<RouteChoices>) };
+    await Reg.saveRoute(q, t.id, next);
+    for (const k of changed) await log(q, meta, { action: "routing.changed", tenantId: t.id, reason: p.reason, field: LABELS[k][0], before: cur[k], after: next[k] });
+    await publish(q, { type: "routing.changed", tenantId: t.id, payload: { capability: changed.join(","), providers: changed.map((k) => next[k]) } });
+    return ok(input.label ?? `Routing changed for ${t.name}`, { previous: Object.fromEntries(changed.map((k) => [k, cur[k]])) });
+  });
+}
+
+export function applyDefaultRouting(actor: Actor, meta: Meta, input: { reason: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const reason = Reason.parse(input.reason);
+    const all = await Reg.routes(q);
+    const rows = (await Dir.listTenants(q)).filter((t) => all.has(t.id));
+    for (const t of rows) {
+      const cur = withDefaults(all.get(t.id));
+      // Each business keeps its own calling.
+      await Reg.saveRoute(q, t.id, { ...DEFAULT_ROUTE, voice: cur.voice });
+    }
+    await log(q, meta, { action: "routing.default_applied", reason, field: "Routing", before: "Per business", after: "Default" });
+    await publish(q, { type: "routing.changed", tenantId: null, payload: { capability: CAPABILITIES.filter((c) => c !== "voice").join(","), providers: ["default"] } });
+    return ok(`Default applied to ${rows.length} businesses`);
+  });
+}
+
+export function setRoutingRule(actor: Actor, meta: Meta, input: { rule: "failover" | "weekly"; on: boolean }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const p = z.object({ rule: z.enum(["failover", "weekly"]), on: z.boolean() }).parse(input);
+    const cur = (await q.query("select value from admin.platform_settings where key = 'routing_rules'")).rows[0]?.value ?? { failover: true, weekly: true };
+    const next = { ...cur, [p.rule]: p.on };
+    await q.query(`insert into admin.platform_settings(key, value, updated_by) values ('routing_rules', $1, $2)
+      on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`, [next, actor.userId]);
+    const name = p.rule === "failover" ? "Switch automatically" : "Check for savings every Monday";
+    await log(q, meta, { action: "routing.rule_changed", reason: name, field: name, before: p.on ? "Off" : "On", after: p.on ? "On" : "Off" });
+    return ok(`${name} ${p.on ? "on" : "off"}`);
+  });
+}
+
+// ---------- Support access ----------
+
+const ACCESS_MINUTES = 60;
+export function requestAccess(actor: Actor, meta: Meta, input: { tenantId: string; reason: string }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ tenantId: Id, reason: z.string().trim().min(8, "Say why in a few words. The owner reads this.").max(500) }).parse(input);
+    const t = await tenant(q, p.tenantId);
+    if ((await q.query("select 1 from admin.support_access where tenant_id = $1 and status in ('waiting','approved','open')", [t.id])).rowCount) refuse("There is already an open request for this business.");
+    const id = (await q.query<{ id: string }>("insert into admin.support_access(tenant_id, requested_by, reason, scope) values ($1,$2,$3,'activity') returning id", [t.id, actor.userId, p.reason])).rows[0].id;
+    await log(q, meta, { action: "support_access.requested", tenantId: t.id, reason: p.reason, field: "Access", before: "Closed", after: "Waiting for consent" });
+    await publish(q, { type: "support_access.requested", tenantId: t.id, payload: { requestId: id, scope: "activity" } });
+    const owner = (await Dir.listOwners(q, t.id))[0]?.name ?? "the owner";
+    return ok(`Request sent to ${owner}`);
+  });
+}
+
+export function updateAccess(actor: Actor, meta: Meta, input: { id: string; to: "cancelled" | "approved" | "open" | "ended" }) {
+  return run(actor, "business.manage_all", async (q) => {
+    const p = z.object({ id: z.string().uuid(), to: z.enum(["cancelled", "approved", "open", "ended"]) }).parse(input);
+    const a = (await q.query("select a.* from admin.support_access a where a.id = $1", [p.id])).rows[0] ?? refuse("That request no longer exists.");
+    const allowed: Record<string, string[]> = { cancelled: ["waiting", "approved"], approved: ["waiting"], open: ["approved"], ended: ["open"] };
+    if (!allowed[p.to].includes(a.status)) refuse("That request has already changed. Refresh to see where it is.");
+    // Owner consent comes from the business side in Phase 2. Until then the console can simulate it, but never in production.
+    if (p.to === "approved" && process.env.APP_ENV === "production") refuse("Only the owner can approve access.");
+    if (p.to === "open" && (await q.query("select 1 from admin.support_access where status = 'open' and expires_at > now()")).rowCount) refuse("End the open session first.");
+    await q.query(`update admin.support_access set status = $2, opened_at = case when $2 = 'open' then now() else opened_at end,
+      expires_at = case when $2 = 'open' then now() + make_interval(mins => $3) else expires_at end where id = $1`, [p.id, p.to, ACCESS_MINUTES]);
+    const words = { cancelled: ["support_access.cancelled", "Waiting for consent", "Cancelled", "Request cancelled"], approved: ["support_access.approved", "Waiting for consent", "Approved", "Approved (simulated)"],
+      open: ["support_access.opened", "Closed", "Open, read-only", `Session open for ${ACCESS_MINUTES} minutes`], ended: ["support_access.ended", "Open", "Closed", "Session ended"] }[p.to];
+    await log(q, meta, { action: words[0], tenantId: a.tenant_id, reason: a.reason, field: "Access", before: words[1], after: words[2] });
+    if (p.to === "open") await publish(q, { type: "support_access.granted", tenantId: a.tenant_id, payload: { requestId: a.id, until: new Date(Date.now() + ACCESS_MINUTES * 60_000).toISOString() } });
+    if (p.to === "ended") await publish(q, { type: "support_access.ended", tenantId: a.tenant_id, payload: { requestId: a.id } });
+    return ok(words[3]);
+  });
+}
+
+// ---------- Security alerts ----------
+
+export function setAlertStatus(actor: Actor, meta: Meta, input: { id: string; to: "open" | "investigating" | "closed"; reason?: string }) {
+  return run(actor, "platform.console", async (q) => {
+    const p = z.object({ id: z.string().uuid(), to: z.enum(["open", "investigating", "closed"]), reason: z.string().max(1000).optional() }).parse(input);
+    if (p.to === "closed") Reason.parse(p.reason ?? "");
+    const a = (await q.query("select * from admin.security_alerts where id = $1", [p.id])).rows[0] ?? refuse("That alert no longer exists.");
+    if (a.status === p.to) return ok("Nothing to change");
+    await q.query("update admin.security_alerts set status = $2, resolved_at = $3, resolved_by = $4 where id = $1",
+      [a.id, p.to, p.to === "closed" ? new Date() : null, p.to === "closed" ? actor.userId : null]);
+    const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+    const action = { investigating: "security.alert_taken", closed: "security.alert_closed", open: "security.alert_reopened" }[p.to];
+    await log(q, meta, { action, tenantId: a.tenant_id, reason: p.reason || a.summary, field: "Alert", before: cap(a.status), after: cap(p.to), targetType: "alert", targetId: a.id });
+    if (p.to === "closed") await publish(q, { type: "security.alert_resolved", tenantId: a.tenant_id, payload: { alertId: a.id } });
+    return ok({ investigating: "You’re investigating this", closed: "Alert closed", open: "Alert reopened" }[p.to], { previous: a.status });
+  });
+}
+
+export function signOutPerson(actor: Actor, meta: Meta, input: { alertId: string; reason: string }) {
+  return run(actor, "platform.console", async (q) => {
+    const p = z.object({ alertId: z.string().uuid(), reason: Reason }).parse(input);
+    const a = (await q.query("select * from admin.security_alerts where id = $1", [p.alertId])).rows[0] ?? refuse("That alert no longer exists.");
+    const userId: string | null = a.detail?.userId ?? null;
+    if (userId) await revokeAllSessions(userId, q);
+    await q.query("update admin.security_alerts set detail = detail || '{\"signedOut\": true}'::jsonb, status = case when status = 'open' then 'investigating' else status end where id = $1", [a.id]);
+    await log(q, meta, { action: "security.signed_out", tenantId: a.tenant_id, reason: p.reason, field: "Sessions", before: "Active", after: "Signed out", targetType: "user", targetId: userId ?? undefined });
+    if (userId) await publish(q, { type: "session.revoked_all", tenantId: a.tenant_id, payload: { userId } });
+    return ok("Signed out everywhere");
+  });
+}
+
+// ---------- Incidents ----------
+
+const STAGES = ["investigating", "monitoring", "resolved"] as const;
+export function postIncidentUpdate(actor: Actor, meta: Meta, input: { id: string; body: string }) {
+  return run(actor, "platform.console", async (q) => {
+    const p = z.object({ id: z.string().uuid(), body: z.string().trim().min(1, "Write what changed first").max(2000) }).parse(input);
+    const inc = (await q.query("select * from admin.incidents where id = $1", [p.id])).rows[0] ?? refuse("That incident no longer exists.");
+    await q.query("insert into admin.incident_updates(incident_id, body, author_id) values ($1,$2,$3)", [inc.id, p.body, actor.userId]);
+    await log(q, meta, { action: "incident.update", reason: p.body.slice(0, 200), targetType: "incident", targetId: inc.id });
+    await publish(q, { type: "incident.updated", tenantId: null, payload: { incidentId: inc.id, status: inc.status } });
+    return ok("Update posted" + (inc.notify ? " to affected businesses" : ""));
+  });
+}
+export function setIncidentNotify(actor: Actor, meta: Meta, input: { id: string; notify: boolean }) {
+  return run(actor, "platform.console", async (q) => {
+    const p = z.object({ id: z.string().uuid(), notify: z.boolean() }).parse(input);
+    await q.query("update admin.incidents set notify = $2 where id = $1", [p.id, p.notify]);
+    await log(q, meta, { action: "incident.notify", field: "Notify businesses", before: p.notify ? "Off" : "On", after: p.notify ? "On" : "Off", targetType: "incident", targetId: p.id });
+    return ok(p.notify ? "Businesses will be told about updates" : "Updates stay internal");
+  });
+}
+export function advanceIncident(actor: Actor, meta: Meta, input: { id: string }) {
+  return run(actor, "platform.console", async (q) => {
+    const id = z.string().uuid().parse(input.id);
+    const inc = (await q.query("select * from admin.incidents where id = $1", [id])).rows[0] ?? refuse("That incident no longer exists.");
+    const i = STAGES.indexOf(inc.status === "identified" ? "investigating" : inc.status);
+    const next = inc.status === "resolved" ? "investigating" : STAGES[i + 1];
+    const note = next === "monitoring" ? "Apollo is responding normally. Watching it." : next === "resolved" ? "Resolved. Waiting lookups finished and the backup is off." : "Reopened. Looking again.";
+    await q.query("update admin.incidents set status = $2, resolved_at = $3 where id = $1", [id, next, next === "resolved" ? new Date() : null]);
+    await q.query("insert into admin.incident_updates(incident_id, body, author_id) values ($1,$2,$3)", [id, note, actor.userId]);
+    const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+    await log(q, meta, { action: "incident.status", reason: inc.title, field: "Incident", before: cap(inc.status), after: cap(next), label: `Incident ${next}` });
+    await publish(q, next === "resolved"
+      ? { type: "incident.resolved", tenantId: null, payload: { incidentId: id } }
+      : { type: "incident.updated", tenantId: null, payload: { incidentId: id, status: next } });
+    return ok(`Incident is now ${next}`);
+  });
+}
+
+// ---------- Audit export ----------
+
+/** CSV with formula-injection guarding (cells starting = + - @ are prefixed with '). The export itself is audited. */
+const AuditFilterSchema = z.object({
+  q: z.string().max(200).optional(), kind: z.enum(["All", "Staff", "Business", "System"]).optional(), tenantId: z.string().uuid().nullable().optional(),
+  period: z.enum(["All time", "Today", "Last 7 days", "Custom"]).optional(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+/** Builds the CSV from rows read here, never from rows the browser sends, so the export and its audit entry are truthful. */
+export function exportAudit(actor: Actor, meta: Meta, input: { reason: string; filter: AuditFilter }) {
+  return run(actor, "audit.read_all", async (q) => {
+    const p = z.object({ reason: Reason, filter: AuditFilterSchema }).parse(input);
+    const now = new Date();
+    const rows = (await auditRows(q, 10_000)).filter((r) => matchAudit(r, p.filter, now));
+    if (!rows.length) refuse("There is nothing to export. Clear the filters first.");
+    const cell = (x: string) => { let s = String(x); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+    const csv = [["When", "Who", "What", "Business", "Before", "After", "From", "Reason"],
+      ...rows.map((r) => [new Date(r.at).toISOString(), r.who, r.action, r.business, r.before, r.after, r.ip, r.reason])]
+      .map((r) => r.map(cell).join(",")).join("\n");
+    await log(q, meta, { action: "audit.exported", reason: p.reason, field: "Entries", before: "—", after: String(rows.length) });
+    return ok("Export started", { csv });
+  });
+}

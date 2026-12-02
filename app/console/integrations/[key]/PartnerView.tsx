@@ -1,0 +1,89 @@
+"use client";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
+import { useRun } from "@/components/console/useRun";
+import { num } from "@/shared/format";
+import { rotateKey, setProviderPaused, setSpendCap } from "../../actions";
+import { partnerCls } from "../../products/ProductsView";
+import { partnerHref } from "../IntegrationsView";
+
+export type PartnerProps = {
+  p: { key: string; name: string; pillar: string; usedFor: string; seenAs: string; paused: boolean; backup: string; status: string; platformKey: boolean; capDollars: number | null; cost: number };
+  options: { key: string; name: string }[];
+  kpis: (readonly [string, string, string])[];
+  errors: { at: string; error: string; business: string; count: number; action: string }[];
+  businesses: { id: string; name: string; role: string; used: string; share: string }[];
+  keyInfo: (readonly [string, string])[];
+};
+
+export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: PartnerProps) {
+  const router = useRouter();
+  const { run, fire } = useRun();
+  const { ask, dialog } = useConfirm();
+  const [cap, setCap] = useState<string | null>(null);
+  const [ce, setCe] = useState("");
+
+  const pause = () => {
+    if (p.paused) return fire(setProviderPaused({ key: p.key, paused: false }));
+    ask({ title: `Pause ${p.name}?`, description: p.backup === "None" ? "There is no backup, so this work waits until you resume." : `Work moves to ${p.backup}. Nothing waiting is lost.`, verb: "Pause provider", danger: true, needReason: true },
+      (reason) => run(setProviderPaused({ key: p.key, paused: true, reason }), { undo: () => setProviderPaused({ key: p.key, paused: false }) }));
+  };
+  const rotate = () => ask({ title: `Rotate the ${p.name} key?`, description: "The old key keeps working for 24 hours, so nothing stops.", verb: "Rotate key", needReason: true, typeToConfirm: p.name },
+    (reason) => run(rotateKey({ key: p.key, reason, typed: p.name, requireTyped: true })));
+  const saveCap = async () => {
+    const v = parseInt(cap ?? String(p.capDollars ?? ""), 10);
+    if (!v) return setCe("Enter a dollar amount, like 12000.");
+    const err = await run(setSpendCap({ key: p.key, dollars: v }), { onOk: () => setCap(null) });
+    if (err) setCe(err);
+  };
+
+  return (
+    <>
+      <nav className="crumbs" aria-label="Breadcrumb"><Link href="/console/integrations">Integrations</Link></nav>
+      <div className="ph">
+        <div className="ph-l"><span className="eyebrow">{p.pillar}</span><h1 className="display d-m">{p.name}</h1><p className="lede">{p.usedFor}. Businesses see “{p.seenAs}”.</p></div>
+        <div className="ph-r">
+          <select className="select" style={{ width: 220 }} aria-label="Choose a provider" value={p.key} onChange={(e) => router.push(partnerHref(e.target.value))}>
+            {options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}</select>
+          <button type="button" className={"btn" + (p.paused ? " lime" : " danger")} onClick={pause}>{p.paused ? "Resume provider" : "Pause provider"}</button>
+        </div>
+      </div>
+      <div className="kpis k4">{kpis.map(([l, v, d]) => <div className="kpi" key={l}><span className="eyebrow">{l}</span><b>{v}</b><span className="delta">{d}</span></div>)}</div>
+      <div className="split">
+        <div className="stack" style={{ gap: 24 }}>
+          <section className="panel"><div className="panel-h"><h2 className="h2">Error log, last 24 hours</h2><Link className="btn ghost sm" href="/console/health">View system health</Link></div>
+            {errors.length ? (
+              <div className="tbl-wrap" style={{ border: 0 }} role="region" aria-label="Error log" tabIndex={0}><table className="tbl"><thead><tr><th>When</th><th>What happened</th><th>Business</th><th className="r">Times</th><th>What we did</th></tr></thead><tbody>
+                {errors.map((r, i) => <tr key={i}><td className="num">{r.at}</td><td>{r.error}</td><td>{r.business}</td><td className="r num">{r.count}</td><td className="muted">{r.action}</td></tr>)}
+              </tbody></table></div>
+            ) : <div className="empty"><h3 className="h2">No errors today</h3><span className="small">Failed calls to this provider are listed here.</span></div>}
+          </section>
+          <section className="panel"><div className="panel-h"><h2 className="h2">Businesses using it</h2></div>
+            {businesses.length ? (
+              <div className="tbl-wrap" style={{ border: 0 }} role="region" aria-label="Businesses using it" tabIndex={0}><table className="tbl"><thead><tr><th>Business</th><th>Set up as</th><th className="r">Credits used</th><th className="r">Share of cost</th></tr></thead><tbody>
+                {businesses.map((b) => <tr key={b.id}><td><Link href={`/console/businesses/${b.id}`}>{b.name}</Link></td><td>{b.role}</td><td className="r num">{b.used}</td><td className="r num">{b.share}</td></tr>)}
+              </tbody></table></div>
+            ) : <div className="empty"><h3 className="h2">No business uses it</h3><span className="small">Choose it for a business in Provider routing.</span><Link className="btn ghost sm" href="/console/routing">Open provider routing</Link></div>}
+          </section>
+        </div>
+        <div className="stack" style={{ gap: 24 }}>
+          <section className="panel"><div className="panel-h"><h2 className="h2">Key</h2><span className={partnerCls(p.status)}>{p.status}</span></div><div className="pad stack">
+            {keyInfo.map(([l, v]) => <div className="kv" key={l}><span>{l}</span><b className="num" translate="no">{v}</b></div>)}
+            {p.platformKey && <button type="button" className="btn ghost" onClick={rotate}>Rotate key</button>}
+            <span className="small muted">Shown masked. The full key can’t be viewed again.</span></div></section>
+          <section className="panel"><div className="panel-h"><h2 className="h2">Monthly spending cap</h2></div><div className="pad stack">
+            <div className="field"><label htmlFor="cap">Cap in dollars</label>
+              <input id="cap" className="input num" inputMode="numeric" autoComplete="off" placeholder="12,000…" value={cap ?? (p.capDollars ? String(p.capDollars) : "")} aria-invalid={!!ce} aria-describedby={ce ? "ce" : undefined}
+                onChange={(e) => { setCap(e.target.value.replace(/[^0-9]/g, "")); setCe(""); }} />
+              {ce && <p className="ferr" id="ce" role="alert">{ce}</p>}</div>
+            <button type="button" className="btn lime" onClick={saveCap}>Save cap</button>
+            <span className="small muted">{p.capDollars ? `$${num(p.capDollars)} cap · ${Math.round((p.cost / p.capDollars) * 100)}% used` : "No cap yet. At the cap, work moves to the backup."}</span>
+          </div></section>
+        </div>
+      </div>
+      {dialog}
+    </>
+  );
+}

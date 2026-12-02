@@ -19,6 +19,10 @@ const PLATFORM_ONLY = [
   "admin.security_alerts",
   "admin.incidents",
   "identity.login_attempts",
+  "admin.platform_settings",
+  "platform.failed_jobs",
+  "platform.webhook_deliveries",
+  "platform.queues",
 ];
 
 let f: Awaited<ReturnType<typeof twoTenants>>;
@@ -66,6 +70,13 @@ describe("tenant isolation (row-level security)", () => {
   it.each(PLATFORM_ONLY)("a business can never read platform-only table %s", async (table) => {
     const rows = await withTenant(asA(), (q) => q.query(`select * from ${table}`));
     expect(rows.rowCount).toBe(0);
+  });
+
+  it("a business can read the price book but never change it", async () => {
+    await expect(withTenant(asA(), (q) =>
+      q.query("insert into admin.price_book(version, unit_price_cents, note, starts) values (999, 1, 'x', 'now')"))).rejects.toThrow(/row-level security/);
+    const upd = await withTenant(asA(), (q) => q.query("update admin.operation_prices set credits = 0.01"));
+    expect(upd.rowCount).toBe(0);
   });
 
   it("the platform context sees every business", async () => {
@@ -142,7 +153,9 @@ describe("database roles and RLS coverage", () => {
       const r = await c.query(`
         select table_schema || '.' || table_name as t from information_schema.tables
         where table_schema in ('identity','platform','admin','billing','integrations') and table_type = 'BASE TABLE'
-          and table_schema || '.' || table_name not in ('identity.tenants','admin.plans','admin.incidents','admin.incident_updates','integrations.providers','integrations.provider_keys')
+          and table_schema || '.' || table_name not in ('identity.tenants','admin.plans','admin.incidents','admin.incident_updates','integrations.providers','integrations.provider_keys',
+            -- Platform-wide by design; writes are platform-only (checked below in 'platform-only tables').
+            'admin.price_book','admin.operation_prices','admin.platform_settings','platform.queues')
           and not exists (select 1 from information_schema.columns c where c.table_schema = tables.table_schema and c.table_name = tables.table_name and c.column_name = 'tenant_id')`);
       expect(r.rows.map((x) => x.t)).toEqual([]);
     } finally {

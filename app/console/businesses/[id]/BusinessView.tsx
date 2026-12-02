@@ -1,0 +1,290 @@
+"use client";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
+import { useRun } from "@/components/console/useRun";
+import type { BizStatus } from "@/modules/admin/console";
+import { money, num } from "@/shared/format";
+import * as A from "../../actions";
+import { statusCls } from "../BusinessesView";
+
+type KV = readonly [string, string];
+export type DetailProps = {
+  b: {
+    id: string; name: string; city: string; plan: string; planKey: string; owner: string; ownerId: string | null; initials: string; status: BizStatus;
+    suspended: boolean; deleting: boolean; users: number; seats: number; balance: number; products: { ideas: boolean; sales: boolean }; fee: number;
+  };
+  month: string;
+  kpis: (readonly [string, string, string])[];
+  health: (readonly [string, string, string])[];
+  money: KV[];
+  plans: { key: string; name: string; fee: number; seats: number; credits: number }[];
+  usage: { label: string; value: string; w: number }[];
+  route: { label: string; value: string }[];
+  people: { id: string; name: string; role: string; seen: string; mfa: string; status: string }[];
+  activity: { id: string; when: string; who: string; what: string; why: string }[];
+  options: { id: string; name: string }[];
+};
+type Tab = "sum" | "plan" | "use" | "usr" | "act" | "dan";
+const TABS: [Tab, string][] = [["sum", "Summary"], ["plan", "Plan & seats"], ["use", "Usage"], ["usr", "People"], ["act", "Activity"], ["dan", "Access & removal"]];
+const UNDO = "Undo within 8 seconds";
+const personCls = (s: string) => "st " + (s === "Active" ? "ok" : s === "Invited" ? "warn" : "off");
+
+export function BusinessView(p: DetailProps) {
+  const { b } = p;
+  const router = useRouter();
+  const { run, fire } = useRun();
+  const { ask, dialog } = useConfirm();
+  const [tab, setTab] = useState<Tab>("sum");
+  const [seat, setSeat] = useState<string | null>(null);
+  const [seE, setSeE] = useState("");
+  const [uq, setUq] = useState("");
+  const [crOpen, setCrOpen] = useState(false);
+  const [newOwner, setNewOwner] = useState("");
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const people = p.people.filter((x) => x.name.toLowerCase().includes(uq.trim().toLowerCase()));
+  const eligible = p.people.filter((x) => x.role !== "Owner" && x.status === "Active");
+
+  const toggleProduct = (key: "ideas" | "sales", name: string) => {
+    const on = b.products[key];
+    if (!on) return fire(A.setProduct({ tenantId: b.id, product: key, on: true }));
+    ask({ title: `Turn off ${name} for ${b.name}?`, description: "Their people lose those pages straight away. Their data is kept.", verb: `Turn off ${name}`, danger: true, needReason: true },
+      (reason) => run(A.setProduct({ tenantId: b.id, product: key, on: false, reason })));
+  };
+  const suspend = () => {
+    if (b.deleting) return fire(Promise.resolve({ ok: false, error: "Restore the business first" }));
+    const was = b.suspended;
+    ask({ title: `${was ? "Reactivate" : "Suspend"} ${b.name}?`, description: was ? "People can sign in again and paused jobs restart." : "People can’t sign in, and listening and calls stop. The owner is told why.",
+      verb: was ? "Reactivate business" : "Suspend business", danger: !was, needReason: true },
+    (reason) => run(A.setSuspended({ tenantId: b.id, suspend: !was, reason }), { undo: () => A.setSuspended({ tenantId: b.id, suspend: was, reason: UNDO }) }));
+  };
+  const del = () => {
+    if (b.deleting) return fire(Promise.resolve({ ok: false, error: "It is already set to be deleted" }));
+    ask({ title: `Delete ${b.name}?`, description: `${num(b.users)} people lose access now. Leads, calls and ${num(b.balance)} credits are kept for 30 days, then removed for good.`,
+      verb: "Delete business", danger: true, needReason: true, typeToConfirm: b.name },
+    (reason) => run(A.startDeletion({ tenantId: b.id, reason, typed: b.name }), { undo: () => A.restoreBusiness({ tenantId: b.id }) }));
+  };
+  const pickPlan = (pl: DetailProps["plans"][number]) => {
+    if (pl.key === b.planKey) return;
+    const over = b.users > pl.seats ? ` They already use ${b.users} seats, so they can’t invite anyone until that drops.` : "";
+    ask({ title: `Move ${b.name} to ${pl.name}?`, description: `From ${money(b.fee)} to ${money(pl.fee)} a month, starting with the next invoice. Seat limit becomes ${pl.seats}.${over}`, verb: "Change plan", needReason: true },
+      (reason) => run(A.changePlan({ tenantId: b.id, planKey: pl.key, reason }), { undo: () => A.changePlan({ tenantId: b.id, planKey: b.planKey, reason: UNDO }) }));
+  };
+  const saveSeats = async () => {
+    const v = parseInt(seat ?? String(b.seats), 10);
+    if (!v) return setSeE("Enter a number of seats, like 25.");
+    if (v < b.users) return setSeE(`${b.users} people already have a seat. Enter ${b.users} or more.`);
+    const err = await run(A.setSeats({ tenantId: b.id, seats: v }), { onOk: () => setSeat(null) });
+    if (err) setSeE(err);
+  };
+  const changeOwner = () => {
+    const nx = eligible.find((x) => x.id === newOwner);
+    if (!nx) return;
+    ask({ title: `Make ${nx.name} the owner of ${b.name}?`, description: `${b.owner} becomes a member. Only the platform can change this back.`, verb: "Change owner", danger: true, needReason: true, typeToConfirm: b.name },
+      (reason) => run(A.changeOwner({ tenantId: b.id, newOwnerId: nx.id, reason, typed: b.name }), { onOk: () => setNewOwner("") }));
+  };
+  const onTabKey = (e: React.KeyboardEvent, i: number) => {
+    const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!d) return;
+    const n = (i + d + TABS.length) % TABS.length;
+    setTab(TABS[n][0]);
+    tabRefs.current[n]?.focus();
+  };
+
+  return (
+    <>
+      <nav className="crumbs" aria-label="Breadcrumb"><Link href="/console/businesses">Businesses</Link></nav>
+      <div className="ph">
+        <div className="row" style={{ gap: 16 }}>
+          <span className="co-ini" style={{ width: 60, height: 60, fontSize: 18 }} aria-hidden="true">{b.initials}</span>
+          <div className="ph-l"><h1 className="display d-m">{b.name}</h1>
+            <span className="row small muted"><span className={statusCls(b.status)}>{b.status}</span>{b.city && <span>{b.city}</span>}<span>{b.plan} plan</span><span>Owner: {b.owner}</span></span></div>
+        </div>
+        <div className="ph-r">
+          <select className="select" style={{ width: 200 }} aria-label="Choose a business" value={b.id} onChange={(e) => router.push(`/console/businesses/${e.target.value}`)}>
+            {p.options.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+          </select>
+          <button type="button" className="btn lime" onClick={() => setCrOpen(true)}>Adjust credits</button>
+        </div>
+      </div>
+
+      {b.deleting && (
+        <div className="notice alert" role="status"><span className="grow"><b>{b.name} will be deleted in 30 days.</b> Nobody can sign in. You can bring everything back until then.</span>
+          <button type="button" className="btn sm" onClick={() => fire(A.restoreBusiness({ tenantId: b.id }))}>Restore business</button></div>
+      )}
+
+      <div className="kpis k4">{p.kpis.map(([l, v, d]) => <div className="kpi" key={l}><span className="eyebrow">{l}</span><b>{v}</b><span className="delta">{d}</span></div>)}</div>
+
+      <div className="tabs" role="tablist" aria-label="Business sections">
+        {TABS.map(([k, l], i) => (
+          <button key={k} ref={(el) => { tabRefs.current[i] = el; }} type="button" id={`tab-${k}`} className={"tab" + (tab === k ? " on" : "")} role="tab" aria-selected={tab === k} aria-controls={`panel-${k}`}
+            tabIndex={tab === k ? 0 : -1} onClick={() => setTab(k)} onKeyDown={(e) => onTabKey(e, i)}>{l}</button>
+        ))}
+      </div>
+
+      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="stack" style={{ gap: 24 }}>
+        {tab === "sum" && (
+          <div className="split">
+            <section className="panel"><div className="panel-h"><h2 className="h2">Health</h2></div><div className="pad">
+              {p.health.map(([l, v, c]) => <div className="kv" key={l}><span>{l}</span><span className={c}>{v}</span></div>)}</div></section>
+            <section className="panel"><div className="panel-h"><h2 className="h2">Money this month</h2></div><div className="pad">
+              {p.money.map(([l, v]) => <div className="kv" key={l}><span>{l}</span><b className="num">{v}</b></div>)}</div></section>
+          </div>
+        )}
+
+        {tab === "plan" && (<>
+          <div className="split even">
+            <section className="panel"><div className="panel-h"><h2 className="h2">Plan</h2></div><div className="pad stack"><div className="opts">
+              {p.plans.map((pl) => (
+                <button key={pl.key} type="button" className={"opt" + (pl.key === b.planKey ? " on" : "")} aria-pressed={pl.key === b.planKey} onClick={() => pickPlan(pl)}>
+                  <b>{pl.name}</b><span className="small">{money(pl.fee)} a month</span><span className="tiny muted">{pl.seats} seats · {num(pl.credits)} credits</span></button>
+              ))}</div></div></section>
+            <section className="panel"><div className="panel-h"><h2 className="h2">Seats</h2></div><div className="pad stack" style={{ gap: 16 }}>
+              <div><b className="num" style={{ fontSize: 26 }}>{b.users} of {b.seats}</b>
+                <div className={"bar tall" + (b.users > b.seats ? " alert" : "")} style={{ marginTop: 8 }}><span style={{ width: `${Math.min(100, Math.round((b.users / Math.max(1, b.seats)) * 100))}%` }}></span></div></div>
+              <div className="field"><label htmlFor="se">Seat limit</label>
+                <div className="row" style={{ flexWrap: "nowrap" }}>
+                  <input id="se" className="input num" inputMode="numeric" autoComplete="off" value={seat ?? String(b.seats)} aria-invalid={!!seE} aria-describedby={seE ? "seE" : undefined}
+                    onChange={(e) => { setSeat(e.target.value.replace(/[^0-9]/g, "")); setSeE(""); }} />
+                  <button type="button" className="btn ghost" onClick={saveSeats}>Save seats</button></div>
+                {seE && <p className="ferr" id="seE" role="alert">{seE}</p>}</div>
+            </div></section>
+          </div>
+          <section className="panel"><div className="panel-h"><h2 className="h2">Products</h2></div><div className="list">
+            {([["ideas", "Research", "Research and marketing · comes later"], ["sales", "Sales", "Leads, calls, email, texts and pipeline"]] as const).map(([k, n, d]) => (
+              <div className="li" key={k}><span className="grow"><b>{n}</b><small>{d}</small></span>
+                <button type="button" className={"toggle" + (b.products[k] ? " on" : "")} role="switch" aria-checked={b.products[k]} aria-label={n} onClick={() => toggleProduct(k, n)}></button></div>
+            ))}</div></section>
+        </>)}
+
+        {tab === "use" && (
+          <div className="split">
+            <section className="panel"><div className="panel-h"><h2 className="h2">Credits by action, {p.month}</h2></div><div className="pad stack">
+              {p.usage.map((u) => <div className="hbar" key={u.label}><span>{u.label}</span><div className="bar" aria-hidden="true"><span style={{ width: `${u.w}%` }}></span></div><span className="num">{u.value}</span></div>)}
+              {!p.usage.length && <div className="empty"><h3 className="h2">No credits used yet</h3><span className="small">Usage appears after their first search, call or test.</span></div>}
+            </div></section>
+            <section className="panel"><div className="panel-h"><h2 className="h2">Data comes from</h2><Link className="btn ghost sm" href={`/console/routing/${b.id}`}>Change routing</Link></div><div className="pad">
+              {p.route.map((r) => <div className="kv" key={r.label}><span>{r.label}</span><b>{r.value}</b></div>)}</div></section>
+          </div>
+        )}
+
+        {tab === "usr" && (<>
+          <div className="row between">
+            <input className="input" style={{ maxWidth: 280 }} type="search" aria-label="Search people" placeholder="Search people…" autoComplete="off" value={uq} onChange={(e) => setUq(e.target.value)} />
+            <span className="small muted">{people.length} shown of {p.people.length}</span></div>
+          {people.length ? (
+            <div className="tbl-wrap" role="region" aria-label="People" tabIndex={0}><table className="tbl"><thead><tr><th>Person</th><th>Role</th><th>Last seen</th><th>MFA</th><th>Status</th></tr></thead><tbody>
+              {people.map((r) => <tr key={r.id}><td className="nm">{r.name}</td><td>{r.role}</td><td className="muted">{r.seen}</td><td>{r.mfa}</td><td><span className={personCls(r.status)}>{r.status}</span></td></tr>)}
+            </tbody></table></div>
+          ) : p.people.length ? (
+            <div className="panel empty"><h3 className="h2">Nobody matches</h3><span className="small">Try a shorter name.</span><button type="button" className="btn ghost sm" onClick={() => setUq("")}>Clear search</button></div>
+          ) : (
+            <div className="panel empty"><h3 className="h2">Nobody here yet</h3><span className="small">People appear once the owner accepts the invitation and invites their team.</span></div>
+          )}
+          <div className="row small muted">
+            <span>Owners assign roles. Only you can change who the owner is.</span>
+            {eligible.length ? (<>
+              <label className="sr-only" htmlFor="no">New owner</label>
+              <select id="no" className="select" style={{ width: 200 }} value={newOwner} onChange={(e) => setNewOwner(e.target.value)}>
+                <option value="">Choose the new owner…</option>{eligible.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+              <button type="button" className="linkbtn" onClick={changeOwner} disabled={!newOwner}>Change owner</button>
+            </>) : <span>Someone has to accept their invitation before they can become the owner.</span>}
+          </div>
+        </>)}
+
+        {tab === "act" && (p.activity.length ? (
+          <div className="tbl-wrap" role="region" aria-label="Activity" tabIndex={0}><table className="tbl"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Reason</th></tr></thead><tbody>
+            {p.activity.map((r) => <tr key={r.id}><td className="num">{r.when}</td><td>{r.who}</td><td><Link href={`/console/audit/${r.id}`}>{r.what}</Link></td><td>{r.why}</td></tr>)}
+          </tbody></table></div>
+        ) : (
+          <div className="panel empty"><h3 className="h2">No activity yet</h3><span className="small">Changes to this business are recorded here.</span><Link className="btn ghost sm" href="/console/audit">View audit log</Link></div>
+        ))}
+
+        {tab === "dan" && (
+          <section className="panel"><div className="panel-h"><h2 className="h2">Access and removal</h2></div><div className="list">
+            <div className="li"><span className="grow"><b>{b.suspended ? "Reactivate this business" : "Suspend this business"}</b><small>{b.suspended ? "People can sign in again" : "Nobody can sign in until you reactivate it"}</small></span>
+              <button type="button" className={"btn" + (b.suspended ? " ghost" : " danger")} onClick={suspend}>{b.suspended ? "Reactivate business" : "Suspend business"}</button></div>
+            <div className="li"><span className="grow"><b>Look inside with consent</b><small>{b.owner} has to agree first</small></span>
+              <Link className="btn ghost" href={`/console/oversight/access?business=${b.id}`}>Ask for access</Link></div>
+            <div className="li"><span className="grow"><b>Delete this business</b><small>Everything is kept for 30 days, then removed for good</small></span>
+              <button type="button" className="btn danger" onClick={del}>Delete business</button></div>
+          </div></section>
+        )}
+      </div>
+
+      {crOpen && <CreditsDialog b={b} onClose={() => setCrOpen(false)} ask={ask} run={run} />}
+      {dialog}
+    </>
+  );
+}
+
+type Kind = "add" | "promo" | "fix" | "refund";
+function CreditsDialog({ b, onClose, ask, run }: {
+  b: DetailProps["b"]; onClose: () => void;
+  ask: ReturnType<typeof useConfirm>["ask"]; run: ReturnType<typeof useRun>["run"];
+}) {
+  const [kind, setKind] = useState<Kind>("add");
+  const [n, setN] = useState("");
+  const [why, setWhy] = useState("");
+  const [e1, setE1] = useState("");
+  const [e2, setE2] = useState("");
+  const first = useRef<HTMLSelectElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const opener = useRef<Element | null>(null);
+  useEffect(() => {
+    opener.current = document.activeElement;
+    first.current?.focus();
+    return () => { (opener.current as HTMLElement | null)?.focus?.(); };
+  }, []);
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") { e.stopPropagation(); onClose(); return; }
+    if (e.key !== "Tab" || !box.current) return;
+    const f = box.current.querySelectorAll<HTMLElement>("select,input,button");
+    const a = f[0], z = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
+    else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+  };
+  const neg = kind === "fix" || kind === "refund";
+  const amount = parseInt(n, 10) || 0;
+  const label = { add: "Credits added", promo: "Promotional credits added", fix: "Credits corrected", refund: "Credits refunded" }[kind];
+  const submit = async () => {
+    const a = !amount ? "Enter how many credits, like 5000." : neg && amount > b.balance ? `They have ${num(b.balance)} credits. Enter that or less.` : "";
+    const c = why.trim() ? "" : "Add a reason for the audit log.";
+    setE1(a); setE2(c);
+    if (a || c) return;
+    const go = () => run(A.adjustCredits({ tenantId: b.id, kind, amount, reason: why.trim(), typed: b.name }), {
+      undo: (r) => A.reverseCredits({ tenantId: b.id, delta: Number(r.data?.delta ?? 0) }),
+    });
+    if (neg || amount > 10000) {
+      onClose();
+      ask({ title: `${label}: ${num(amount)} for ${b.name}?`, description: `The wallet goes from ${num(b.balance)} to ${num(b.balance + (neg ? -amount : amount))} credits.`,
+        verb: neg ? "Remove credits" : "Add credits", danger: neg, typeToConfirm: b.name }, () => go());
+      return;
+    }
+    const err = await go();
+    if (err) setE1(err); else onClose();
+  };
+  return (
+    <div className="scrim" onKeyDown={onKey}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="cr-h" ref={box}>
+        <div className="modal-h"><div className="stack s4"><span className="eyebrow">{b.name} · {num(b.balance)} credits now</span><h3 className="h1" id="cr-h">Adjust credits</h3></div></div>
+        <div className="modal-b">
+          <div className="field"><label htmlFor="ct">What is it?</label>
+            <select id="ct" ref={first} className="select" value={kind} onChange={(e) => { setKind(e.target.value as Kind); setE1(""); }}>
+              <option value="add">Add paid credits</option><option value="promo">Add promotional credits</option><option value="fix">Remove credits (correction)</option><option value="refund">Refund credits</option></select></div>
+          <div className="field"><label htmlFor="cn">Credits</label>
+            <input id="cn" className="input num" inputMode="numeric" autoComplete="off" placeholder="5,000…" value={n} aria-invalid={!!e1} aria-describedby={e1 ? "e1" : undefined}
+              onChange={(e) => { setN(e.target.value.replace(/[^0-9]/g, "")); setE1(""); }} />
+            {e1 && <p className="ferr" id="e1" role="alert">{e1}</p>}</div>
+          <div className="field"><label htmlFor="cw">Reason for the audit log</label>
+            <input id="cw" className="input" autoComplete="off" value={why} maxLength={500} aria-invalid={!!e2} aria-describedby={e2 ? "e2" : undefined}
+              onChange={(e) => { setWhy(e.target.value); setE2(""); }} />
+            {e2 && <p className="ferr" id="e2" role="alert">{e2}</p>}</div>
+        </div>
+        <div className="modal-f"><button type="button" className="btn ghost" onClick={onClose}>Cancel</button><button type="button" className="btn lime" onClick={submit}>{neg ? "Remove credits" : "Add credits"}</button></div>
+      </div>
+    </div>
+  );
+}

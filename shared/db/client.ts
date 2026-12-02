@@ -13,7 +13,7 @@ export function getPool(): Pool {
 }
 
 export type Queryable = {
-  query<R extends QueryResultRow = any>(text: string, params?: unknown[]): Promise<QueryResult<R>>;
+  query<R extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[]): Promise<QueryResult<R>>;
 };
 
 export type { PoolClient };

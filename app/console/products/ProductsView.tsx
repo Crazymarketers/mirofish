@@ -1,0 +1,76 @@
+"use client";
+import Link from "next/link";
+import { useState } from "react";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
+import { useRun } from "@/components/console/useRun";
+import type { BizStatus } from "@/modules/admin/console";
+import { money } from "@/shared/format";
+import { setProduct } from "../actions";
+import { statusCls } from "../businesses/BusinessesView";
+
+export type ProductsProps = {
+  businesses: { id: string; name: string; owner: string; plan: string; status: BizStatus; ideas: boolean; sales: boolean }[];
+  partners: { key: string; name: string; pillar: string; usedFor: string; seenAs: string; keyType: string; calls: string; cost: number; status: string }[];
+};
+const PILLARS = ["All", "Sales data", "Voice", "AI", "Marketing", "Research engine"];
+export const partnerCls = (s: string) => "st " + (s === "Healthy" ? "ok" : s === "Paused" ? "off" : s === "Errors" ? "bad" : "warn");
+
+export function ProductsView({ businesses, partners }: ProductsProps) {
+  const { run, fire } = useRun();
+  const { ask, dialog } = useConfirm();
+  const [tab, setTab] = useState<"co" | "pt">("co");
+  const [pf, setPf] = useState("All");
+  const [pq, setPq] = useState("");
+  const q = pq.trim().toLowerCase();
+  const pts = partners.filter((p) => (pf === "All" || p.pillar === pf) && (!q || `${p.name} ${p.usedFor}`.toLowerCase().includes(q)));
+
+  const toggle = (b: ProductsProps["businesses"][number], key: "ideas" | "sales", name: string) => {
+    if (!b[key]) return fire(setProduct({ tenantId: b.id, product: key, on: true }));
+    ask({ title: `Turn off ${name} for ${b.name}?`, description: "Their people lose those pages straight away. Their data is kept.", verb: "Turn off", danger: true, needReason: true },
+      (reason) => run(setProduct({ tenantId: b.id, product: key, on: false, reason })));
+  };
+
+  return (
+    <>
+      <div className="ph"><div className="ph-l"><span className="eyebrow">Catalogue</span><h1 className="display d-m">Products &amp; partners</h1>
+        <p className="lede">Turn products on for each business, and manage the partners behind them. Businesses never see partner names.</p></div>
+        <div className="ph-r"><Link className="btn lime" href="/console/businesses/new">Create a business</Link></div></div>
+      <div className="tabs" role="tablist" aria-label="Catalogue">
+        {([["co", "Businesses", businesses.length], ["pt", "Partners", partners.length]] as const).map(([k, l, n]) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} className={"tab" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>{l} <span className="num">{n}</span></button>))}
+      </div>
+
+      {tab === "co" && (businesses.length ? (
+        <div className="tbl-wrap" role="region" aria-label="Products by business" tabIndex={0}><table className="tbl"><thead><tr><th>Business</th><th>Plan</th><th>Test ideas</th><th>Sales</th><th>Departments switched on</th><th>Status</th></tr></thead><tbody>
+          {businesses.map((b) => (
+            <tr key={b.id}><td><Link href={`/console/businesses/${b.id}`}>{b.name}</Link><small>{b.owner}</small></td><td>{b.plan}</td>
+              <td><button type="button" className={"toggle" + (b.ideas ? " on" : "")} role="switch" aria-checked={b.ideas} aria-label={`Test ideas for ${b.name}`} onClick={() => toggle(b, "ideas", "Test ideas")}></button></td>
+              <td><button type="button" className={"toggle" + (b.sales ? " on" : "")} role="switch" aria-checked={b.sales} aria-label={`Sales for ${b.name}`} onClick={() => toggle(b, "sales", "Sales")}></button></td>
+              <td>{[b.ideas && "Research, Marketing", b.sales && "Sales"].filter(Boolean).join(", ") || "None"}</td><td><span className={statusCls(b.status)}>{b.status}</span></td></tr>))}
+        </tbody></table></div>
+      ) : (
+        <section className="panel empty"><h2 className="h2">No businesses yet</h2><span className="small">Create the first one to choose its products.</span><Link className="btn lime" href="/console/businesses/new">Create a business</Link></section>
+      ))}
+
+      {tab === "pt" && (
+        <div className="stack">
+          <div className="row between">
+            <div className="seg" role="group" aria-label="Partner type">{PILLARS.map((p) => <button key={p} type="button" className={pf === p ? "on" : ""} aria-pressed={pf === p} onClick={() => setPf(p)}>{p}</button>)}</div>
+            <input className="input" style={{ maxWidth: 260 }} type="search" placeholder="Search partners" aria-label="Search partners" value={pq} onChange={(e) => setPq(e.target.value)} />
+          </div>
+          {pts.length ? (
+            <div className="tbl-wrap" role="region" aria-label="Partners" tabIndex={0}><table className="tbl"><thead><tr><th>Partner</th><th>Used for</th><th>Businesses see</th><th>Access</th><th className="r">Calls, 30 days</th><th className="r">Cost</th><th>Status</th></tr></thead><tbody>
+              {pts.map((p) => (
+                <tr key={p.key}><td><Link href={`/console/integrations/${p.key}`}>{p.name}</Link><small>{p.pillar}</small></td><td>{p.usedFor}</td><td><span className="tag ink">{p.seenAs}</span></td><td>{p.keyType}</td>
+                  <td className="r num">{p.calls}</td><td className="r num">{p.cost ? money(p.cost) : "—"}</td><td><span className={partnerCls(p.status)}>{p.status}</span></td></tr>))}
+            </tbody></table></div>
+          ) : (
+            <div className="panel empty"><b className="h2">No partner matches</b><span className="small">Clear the search or pick another type.</span>
+              <button type="button" className="btn ghost sm" onClick={() => { setPq(""); setPf("All"); }}>Clear filters</button></div>
+          )}
+        </div>
+      )}
+      {dialog}
+    </>
+  );
+}
