@@ -273,3 +273,36 @@ export async function deliveries(q: Queryable, limit = 20) {
   return r.rows.map((x) => ({ id: x.id as string, event: x.event as string, target: x.target as string, error: x.error as string, attempts: Number(x.attempts),
     delivered: x.status === "delivered", business: (x.name as string | null) ?? "All businesses", at: x.created_at as Date }));
 }
+
+const ACCESS_STATUS: Record<string, string> = { waiting: "Waiting for consent", approved: "Approved", open: "Open", ended: "Ended", cancelled: "Cancelled" };
+export type AccessRequest = { id: string; tenantId: string; business: string; owner: string; reason: string; by: string; status: string; at: Date };
+
+/** Every support access request, newest first. An open session past its 60 minutes counts as ended. */
+export async function accessRequests(q: Queryable): Promise<AccessRequest[]> {
+  const r = await q.query(`select a.id, a.tenant_id, a.reason, a.status, a.expires_at, a.created_at, t.name, u.name by_name,
+      (select o.name from identity.users o where o.tenant_id = a.tenant_id and o.role = 'owner' order by o.created_at limit 1) owner
+    from admin.support_access a join identity.tenants t on t.id = a.tenant_id left join identity.users u on u.id = a.requested_by order by a.created_at desc`);
+  return r.rows.map((x) => {
+    const expired = x.status === "open" && x.expires_at && new Date(x.expires_at).getTime() <= Date.now();
+    return { id: x.id, tenantId: x.tenant_id, business: x.name, owner: x.owner ?? "the owner", reason: x.reason, by: x.by_name ?? "Platform staff", status: expired ? "Ended" : ACCESS_STATUS[x.status] ?? x.status, at: x.created_at };
+  });
+}
+
+/**
+ * The one open, unexpired support session and the read-only view it allows: that business's jobs and usage.
+ * Lead names are hidden; Phase 3 adds leads and data quality here.
+ */
+export async function liveSession(q: Queryable) {
+  const a = (await q.query(`select a.id, a.tenant_id, a.reason, a.expires_at, t.name from admin.support_access a join identity.tenants t on t.id = a.tenant_id
+    where a.status = 'open' and a.expires_at > now() order by a.opened_at desc limit 1`)).rows[0];
+  if (!a) return null;
+  const jobs = await q.query("select id, provider_key, error, attempts, status, created_at from platform.failed_jobs where tenant_id = $1 order by created_at desc limit 50", [a.tenant_id]);
+  const use = await q.query(`select date_trunc('day', c.at) as day, coalesce(o.name, c.operation) op, sum(c.credits)::int credits from integrations.provider_calls c
+    left join admin.operation_prices o on o.key = c.operation and o.version = (select max(version) from admin.operation_prices)
+    where c.tenant_id = $1 and c.at > now() - interval '30 days' and c.credits > 0 group by 1, 2 order by 1 desc, 3 desc limit 50`, [a.tenant_id]);
+  return {
+    id: a.id as string, tenantId: a.tenant_id as string, business: a.name as string, reason: a.reason as string, endsAt: a.expires_at as Date,
+    jobs: jobs.rows.map((j) => ({ id: j.id as string, at: j.created_at as Date, error: j.error as string, attempts: Number(j.attempts), status: j.status as string })),
+    usage: use.rows.map((u) => ({ day: u.day as Date, op: u.op as string, credits: Number(u.credits) })),
+  };
+}

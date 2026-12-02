@@ -59,3 +59,24 @@ describe("credit ledger read models", () => {
     expect(mv.some((m) => m.what === "Used")).toBe(false);
   });
 });
+
+describe("support access read models", () => {
+  it("shows a session only while it is open and not expired, with that business's data only", async () => {
+    const t = await makeTenant("Access Co");
+    const other = await makeTenant("Access Other");
+    const staff = await makeUser(null, "super_admin");
+    await withPlatform(PLATFORM_ACTOR, async (q) => {
+      await q.query("insert into platform.failed_jobs(id, tenant_id, provider_key, error) values ('JOB-AC1',$1,'apollo','timeout'),('JOB-AC2',$2,'apollo','other')", [t, other]);
+      await q.query("update admin.support_access set status = 'ended' where status = 'open'");
+      await q.query("insert into admin.support_access(tenant_id, requested_by, reason, scope, status, opened_at, expires_at) values ($1,$2,'Check failed jobs','activity','open', now(), now() + interval '1 hour')", [t, staff]);
+    });
+    const { liveSession, accessRequests } = await import("@/modules/admin/console");
+    const s = await withPlatform(PLATFORM_ACTOR, (q) => liveSession(q));
+    expect(s?.business).toBe("Access Co");
+    expect(s!.jobs.map((j) => j.id)).toEqual(["JOB-AC1"]);
+    await withPlatform(PLATFORM_ACTOR, (q) => q.query("update admin.support_access set expires_at = now() - interval '1 minute' where tenant_id = $1", [t]));
+    expect(await withPlatform(PLATFORM_ACTOR, (q) => liveSession(q))).toBeNull();
+    const reqs = await withPlatform(PLATFORM_ACTOR, (q) => accessRequests(q));
+    expect(reqs.find((r) => r.business === "Access Co")?.status).toBe("Ended");
+  });
+});
