@@ -1,0 +1,41 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { requireActor } from "@/shared/security/request-context";
+import { withPlatform } from "@/shared/db/tenant";
+import { partners } from "@/modules/admin/console";
+import { money, num } from "@/shared/format";
+import { PartnerView, type PartnerProps } from "./PartnerView";
+
+export const metadata: Metadata = { title: "Integration" };
+
+/** Design: flow-sa-11-partner. Console only: names the provider and shows the masked key. */
+export default async function Partner({ params }: PageProps<"/console/integrations/[key]">) {
+  const { key: raw } = await params;
+  let key = raw;
+  try { key = decodeURIComponent(raw); } catch { notFound(); }
+  const actor = await requireActor("integrations.manage");
+  const props = await withPlatform({ userId: actor.userId }, async (q): Promise<PartnerProps | null> => {
+    const all = await partners(q);
+    const p = all.find((x) => x.key === key);
+    if (!p) return null;
+    const h = p.health, bal = h.balance;
+    const low = bal.amount != null && bal.lowBelow != null && bal.amount < bal.lowBelow;
+    const totalUsed = p.businesses.reduce((a, b) => a + b.used, 0) || 1;
+    return {
+      p: { key: p.key, name: p.name, pillar: p.pillar, usedFor: p.usedFor, seenAs: p.seenAs, paused: p.paused, backup: p.backup, status: p.status,
+        platformKey: p.keyType === "Platform key", capDollars: p.capCents ? Math.round(p.capCents / 100) : null, cost: p.cost },
+      options: all.map((x) => ({ key: x.key, name: x.name })),
+      kpis: [
+        ["Balance", bal.amount != null ? bal.label.replace(/ .*/, "") : "—", bal.amount != null ? (low ? "low, top up soon" : "credit with the provider") : bal.label],
+        ["Last sync", p.paused ? "Paused" : h.lastSync, p.paused ? "nothing is moving" : "on time"],
+        ["Errors, 24 h", String(h.errors24h), `${h.errorRatePct}% of calls`],
+        ["Cost", p.cost ? money(p.cost) : "—", "this month"],
+      ],
+      errors: h.recentErrors,
+      businesses: p.businesses.map((b) => ({ id: b.id, name: b.name, role: b.role, used: num(b.used), share: p.cost ? money((p.cost * b.used) / totalUsed) : "—" })),
+      keyInfo: [["Key", p.revoked ? "Revoked" : p.mask], ["Rotates", p.rotates], ["Backup", p.backup], ["Rate limit in use", h.rateLimitPct ? `${h.rateLimitPct}%` : "Not limited"]],
+    };
+  });
+  if (!props) notFound();
+  return <PartnerView {...props} />;
+}

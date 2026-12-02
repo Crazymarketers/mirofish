@@ -265,3 +265,11 @@ export async function creditCheck(q: Queryable, monthsAgo = 0) {
     from billing.credit_ledger`, [from, to])).rows[0];
   return { opening: Number(r.opening), added: Number(r.added), used: Number(r.used), closing: Number(r.closing) };
 }
+
+/** Webhook deliveries that failed recently (and ones resent today), newest first. */
+export async function deliveries(q: Queryable, limit = 20) {
+  const r = await q.query(`select d.id, d.event, d.target, d.error, d.attempts, d.status, d.created_at, t.name from platform.webhook_deliveries d
+    left join identity.tenants t on t.id = d.tenant_id order by d.created_at desc limit $1`, [limit]);
+  return r.rows.map((x) => ({ id: x.id as string, event: x.event as string, target: x.target as string, error: x.error as string, attempts: Number(x.attempts),
+    delivered: x.status === "delivered", business: (x.name as string | null) ?? "All businesses", at: x.created_at as Date }));
+}
