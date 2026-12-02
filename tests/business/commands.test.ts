@@ -255,8 +255,8 @@ describe("billing", () => {
       pay(id);
       const payload = JSON.stringify({ id: "evt_" + randomUUID().slice(0, 8), object: "event", type: "checkout.session.completed", data: { object: sessions.get(id) } });
       const header = Stripe.webhooks.generateTestHeaderString({ payload, secret: "whsec_test_secret" });
-      expect(() => verifyWebhook(payload, "t=1,v1=bad")).toThrow();
-      const event = verifyWebhook(payload, header);
+      await expect(verifyWebhook(payload, "t=1,v1=bad")).rejects.toThrow();
+      const event = await verifyWebhook(payload, header);
       expect(await handleStripeEvent(event)).toBe("fulfilled credits");
       expect(await handleStripeEvent(event)).toBe("duplicate");
       const n = (await db<{ n: number }>("select count(*)::int n from billing.credit_ledger where ref = $1", [id]))[0].n;

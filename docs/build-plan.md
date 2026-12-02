@@ -6,7 +6,7 @@
 
 **Architecture:** a modular monolith. One Next.js app and one deployment. Business logic lives in `modules/*`, each module owning its own Postgres schema and tables. Modules talk through typed events written to an outbox in the same transaction. Postgres row-level security enforces tenant isolation even if app code has a bug.
 
-**Tech stack:** Next.js 16 (App Router, server actions), TypeScript (strict), Tailwind 4 plus the ported design CSS, Postgres 16 (Supabase in production) through `pg`, Argon2id (`@node-rs/argon2`), TOTP MFA (`otplib`), Zod and Vitest. Inngest (or a Postgres-backed queue) drains the outbox. Stripe comes in Phase 2. Hosting is Vercel.
+**Tech stack:** Next.js 16 (App Router, server actions), TypeScript (strict), Tailwind 4 plus the ported design CSS, Postgres 16 (Supabase in production) through `pg`, Argon2id in WebAssembly (`argon2id`), TOTP MFA (`otplib`), Zod and Vitest. Inngest (or a Postgres-backed queue) drains the outbox. Stripe comes in Phase 2. Hosting is Cloudflare Workers through OpenNext (`@opennextjs/cloudflare`), with Supabase Postgres behind Hyperdrive. See "Hosting on Cloudflare" below.
 
 **Spec:** `docs/master-build-agent.md` (rules), `docs/design-handoff.md` and `docs/screens/` (design).
 
@@ -16,7 +16,7 @@
 
 - Every tenant table has `tenant_id uuid not null` and `ENABLE` + `FORCE ROW LEVEL SECURITY`. Platform-only tables use an `app.is_platform()` policy.
 - The app role is `mirofish_app`: `LOGIN NOSUPERUSER NOBYPASSRLS`, and it is not the table owner. Migrations run as the owner role.
-- Passwords are hashed with Argon2id (memoryCost 19456 KiB, timeCost 2, parallelism 1: the OWASP minimum). They are never logged.
+- Passwords are hashed with Argon2id (memoryCost 19456 KiB, timeCost 2, parallelism 1: the OWASP minimum), in WebAssembly so it runs on Workers. Hashes are standard PHC strings, so ones made by the earlier native library still verify. They are never logged.
 - Sessions use an opaque 32-byte random token. Only its SHA-256 hash is stored. The cookie is `__Host-mf_session`, `HttpOnly; Secure; SameSite=Lax; Path=/`. Sessions last 8 hours at most and end after 30 minutes idle. "Log out everywhere" revokes all of a user's sessions.
 - MFA (TOTP, 30s step, 6 digits) is required for `super_admin` and `owner`, and optional for `cmo` and `sales`. TOTP secrets are encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`.
 - Login lockout: 5 failed attempts for one email within 15 minutes locks that email for 15 minutes. There is also a limit of 20 attempts per IP per 15 minutes. Passwords must be at least 12 characters and pass a breached-password check (HIBP k-anonymity, which can be switched off in tests).
@@ -194,3 +194,12 @@ Owner sign-up and three-step setup, sign in with MFA, dashboard, team (invite, r
 ## Step 6: Phase 3, sales (outline, detailed before it starts)
 
 Sign in, overview, Autopilot, prospect lists, Sales Floor and dialer, lead, inbox, message, pipeline, conversations, call, meetings, meeting, sequences, sequence editor and profile. Outcome tags (interested, too expensive, not now, wrong fit) are on calls, messages and meetings, and publish `outcome.tagged`. There is an AI assistant behind `modules/ai` with tenant-scoped context and guards against prompt injection from imported lead data.
+
+## Hosting on Cloudflare
+
+- **Build:** `npm run cf:build` runs `next build`, then OpenNext writes `.open-next/worker.js`. `wrangler.jsonc` points at `worker.ts`, which wraps it. `npm run cf:preview` runs it locally in workerd; `npm run cf:deploy` deploys.
+- **worker.ts** does three things: hands the precompiled Argon2id WebAssembly to `modules/identity/passwords.ts` (Workers can't compile WebAssembly at run time), sets `DATABASE_URL` from the Hyperdrive binding, and runs each request in its own database scope. A Postgres connection can't be shared between requests on Workers, so `getPool()` returns a small per-request pool there and one shared pool on Node.
+- **Database:** Supabase Postgres. The app connects as `mirofish_app` (not the Supabase `postgres` role, which bypasses RLS) through a Hyperdrive config: `npx wrangler hyperdrive create mirofish-db --connection-string=…`, then put its id in `wrangler.jsonc`. Migrations run from a machine or CI with `MIGRATION_DATABASE_URL`, never from the Worker.
+- **Secrets:** `npx wrangler secret put` for `CONTEXT_SIGNING_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (and `DATABASE_URL` if Hyperdrive isn't used). Plain settings go in `vars`.
+- **Stripe webhook:** verified with `constructEventAsync` (Web Crypto), which works on both runtimes. Point the Stripe endpoint at `https://<domain>/api/stripe/webhook`.
+- **Known limits:** `proxy.ts` runs as Node.js middleware, which OpenNext marks experimental on Cloudflare. It works in local workerd tests; recheck on each OpenNext upgrade. Background jobs will use Cloudflare Queues or Cron Triggers when the job queue lands.
