@@ -5,12 +5,12 @@ import { useState } from "react";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { useRun } from "@/components/console/useRun";
 import { num } from "@/shared/format";
-import { rotateKey, setProviderPaused, setSpendCap } from "../../actions";
+import { rotateKey, setProviderKey, setProviderPaused, setSpendCap, syncProviderNow } from "../../actions";
 import { partnerCls } from "../../products/ProductsView";
 import { partnerHref } from "../IntegrationsView";
 
 export type PartnerProps = {
-  p: { key: string; name: string; pillar: string; usedFor: string; seenAs: string; paused: boolean; backup: string; status: string; platformKey: boolean; capDollars: number | null; cost: number };
+  p: { key: string; name: string; pillar: string; usedFor: string; seenAs: string; paused: boolean; backup: string; status: string; platformKey: boolean; liveAdapter: boolean; live: boolean; hasKey: boolean; capDollars: number | null; cost: number };
   options: { key: string; name: string }[];
   kpis: (readonly [string, string, string])[];
   errors: { at: string; error: string; business: string; count: number; action: string }[];
@@ -24,6 +24,8 @@ export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: P
   const { ask, dialog } = useConfirm();
   const [cap, setCap] = useState<string | null>(null);
   const [ce, setCe] = useState("");
+  const [secret, setSecret] = useState("");
+  const [ke, setKe] = useState("");
 
   const pause = () => {
     if (p.paused) return fire(setProviderPaused({ key: p.key, paused: false }));
@@ -32,6 +34,14 @@ export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: P
   };
   const rotate = () => ask({ title: `Rotate the ${p.name} key?`, description: "The old key keeps working for 24 hours, so nothing stops.", verb: "Rotate key", needReason: true, typeToConfirm: p.name },
     (reason) => run(rotateKey({ key: p.key, reason, typed: p.name, requireTyped: true })));
+  const connect = () => {
+    const v = secret.trim();
+    if (v.length < 16) return setKe("Paste the whole key from the provider’s settings.");
+    ask({ title: p.hasKey ? `Replace the ${p.name} key?` : `Connect the ${p.name} key?`, description: p.hasKey ? "The old key keeps working for 24 hours, so nothing stops." : "It’s encrypted on our servers and can’t be viewed again.",
+      verb: p.hasKey ? "Replace key" : "Connect key", needReason: true },
+      async (reason) => { const err = await run(setProviderKey({ key: p.key, secret: v, reason }), { onOk: () => setSecret("") }); if (err) setKe(err); });
+  };
+  const sync = () => run(syncProviderNow({ key: p.key }));
   const saveCap = async () => {
     const v = parseInt(cap ?? String(p.capDollars ?? ""), 10);
     if (!v) return setCe("Enter a dollar amount, like 12000.");
@@ -71,7 +81,15 @@ export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: P
         <div className="stack" style={{ gap: 24 }}>
           <section className="panel"><div className="panel-h"><h2 className="h2">Key</h2><span className={partnerCls(p.status)}>{p.status}</span></div><div className="pad stack">
             {keyInfo.map(([l, v]) => <div className="kv" key={l}><span>{l}</span><b className="num" translate="no">{v}</b></div>)}
-            {p.platformKey && <button type="button" className="btn ghost" onClick={rotate}>Rotate key</button>}
+            {p.liveAdapter ? (<>
+              <div className="field"><label htmlFor="secret">{p.hasKey ? "Paste a new key" : "Paste the key"}</label>
+                <input id="secret" className="input num" type="password" autoComplete="off" spellCheck={false} value={secret} aria-invalid={!!ke} aria-describedby={ke ? "ke" : undefined}
+                  onChange={(e) => { setSecret(e.target.value); setKe(""); }} />
+                {ke && <p className="ferr" id="ke" role="alert">{ke}</p>}</div>
+              <button type="button" className="btn ghost" onClick={connect}>{p.hasKey ? "Replace key" : "Connect key"}</button>
+              {p.live && p.hasKey && <button type="button" className="btn ghost" onClick={sync}>Sync now</button>}
+              {!p.live && <span className="small muted">Built-in data is used until the live connection is switched on.</span>}
+            </>) : p.platformKey && <button type="button" className="btn ghost" onClick={rotate}>Rotate key</button>}
             <span className="small muted">Shown masked. The full key can’t be viewed again.</span></div></section>
           <section className="panel"><div className="panel-h"><h2 className="h2">Monthly spending cap</h2></div><div className="pad stack">
             <div className="field"><label htmlFor="cap">Cap in dollars</label>

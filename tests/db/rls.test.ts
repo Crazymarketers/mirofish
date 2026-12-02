@@ -179,7 +179,9 @@ describe("database roles and RLS coverage", () => {
             -- Platform-wide by design; writes are platform-only (checked below in 'platform-only tables').
             'admin.price_book','admin.operation_prices','admin.platform_settings','platform.queues',
             -- Before a business exists, or keyed by user: no grants at all for the app role (checked below).
-            'identity.signups','identity.password_resets')
+            'identity.signups','identity.password_resets',
+            -- Provider secrets and breaker state: platform-only RLS, invisible to businesses (tests/integrations/apollo.test.ts).
+            'integrations.vault_secrets','integrations.provider_state')
           and not exists (select 1 from information_schema.columns c where c.table_schema = tables.table_schema and c.table_name = tables.table_name and c.column_name = 'tenant_id')`);
       expect(r.rows.map((x) => x.t)).toEqual([]);
     } finally {

@@ -8,11 +8,14 @@
   "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
   "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "mirofish" }],
   "observability": { "enabled": true },
+  // Provider sync, job retries and cache retention (worker.ts scheduled → /api/jobs/run, needs the JOBS_SECRET secret).
+  "triggers": { "crons": ["*/5 * * * *"] },
   // Supabase Postgres through Hyperdrive. Create it with:
   //   npx wrangler hyperdrive create mirofish-db --connection-string="postgres://mirofish_app:…@db.<project>.supabase.co:5432/postgres"
   // then put its id here. Without the binding, DATABASE_URL (a secret) is used directly.
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "REPLACE_WITH_HYPERDRIVE_ID", "localConnectionString": "postgres://mirofish_app:app-test-pw@localhost:54329/mirofish_dev" }],
-  // Plain settings only. Secrets (CONTEXT_SIGNING_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, DATABASE_URL)
+  // Plain settings only. Secrets (CONTEXT_SIGNING_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, DATABASE_URL,
+  // VAULT_ENCRYPTION_KEY, JOBS_SECRET)
   // go in with `npx wrangler secret put NAME`, never in this file.
   "vars": { "APP_ENV": "production", "APP_URL": "https://mirofish.example.com", "BREACHED_PASSWORD_CHECK": "true" }
 }

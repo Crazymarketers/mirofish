@@ -5,6 +5,7 @@
  *     compile WebAssembly at run time; wrangler bundles these imports as compiled modules).
  *  2. Points DATABASE_URL at Hyperdrive when that binding exists (Supabase Postgres behind it).
  *  3. Runs each request in its own database scope, so connections are never shared across requests.
+ *  4. On the Cron Trigger, calls /api/jobs/run (provider sync, job retries, cache retention) with JOBS_SECRET.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Pool } from "pg";
@@ -31,6 +32,14 @@ const worker = {
     // A streamed page may still be querying, so close the request's connections a little later.
     ctx.waitUntil(new Promise((r) => setTimeout(r, 25_000)).then(() => store.pool?.end()).catch(() => {}));
     return res;
+  },
+  async scheduled(_event: unknown, env: Env, ctx: Ctx): Promise<void> {
+    const secret = typeof env.JOBS_SECRET === "string" ? env.JOBS_SECRET : "";
+    if (!secret) return;
+    const base = typeof env.APP_URL === "string" ? env.APP_URL : "https://localhost";
+    const req = new Request(new URL("/api/jobs/run", base), { method: "POST", headers: { authorization: `Bearer ${secret}` } });
+    const res = await worker.fetch(req, env, ctx);
+    if (!res.ok) console.error(JSON.stringify({ level: "error", msg: "cron run failed", status: res.status }));
   },
 };
 

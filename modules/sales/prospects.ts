@@ -39,14 +39,15 @@ export function companyDetail(actor: Actor, companyId: string, opts: { refresh?:
     const company = await R.getCompany(c.q, c.tenantId, id.data);
     if (!company) return ok(null);
     let people = await R.contactsFor(c.q, c.tenantId, company.id);
-    const stale = opts.refresh || !company.peopleCheckedAt || company.peopleCheckedAt < new Date(Date.now() - REFRESH_DAYS * 86400000);
+    const days = Math.min(REFRESH_DAYS, Data.contactReuseDays(company.source));
+    const stale = opts.refresh || !company.peopleCheckedAt || company.peopleCheckedAt < new Date(Date.now() - days * 86400000);
     if (stale) {
       const hits = await Data.findContacts(c.q, company.ref);
       for (const h of hits) await R.upsertContact(c.q, c.tenantId, company.id, h);
       await R.markPeopleChecked(c.q, c.tenantId, company.id);
       people = await R.contactsFor(c.q, c.tenantId, company.id);
     }
-    return ok({ company, people });
+    return ok({ company: R.publicCompany(company), people });
   });
 }
 
@@ -66,7 +67,9 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     const id = Id("That person isn’t in your prospects.").parse(input.contactId);
     const p = await R.getContact(c.q, c.tenantId, id);
     if (!p) return refuse("That person isn’t in your prospects.");
-    if (p.verified !== null) return ok({ id: p.id, email: p.email, phone: p.phone, verified: p.verified, charged: 0 }, "Already revealed");
+    // Cache-first: details this business already has are reused until the source's terms say to check them again.
+    const fresh = p.verified !== null && (!p.verifiedAt || p.verifiedAt > new Date(Date.now() - Data.contactReuseDays(p.source) * 86400000));
+    if (fresh) return ok({ id: p.id, email: p.email, phone: p.phone, verified: p.verified!, charged: 0 }, "Already revealed");
     const price = (await priceBook(c.q)).ops.find((o) => o.key === "lookup")?.credits ?? 1;
     await assertCanSpend(c, price);
     const r = await Data.enrichContact(c.q, p.ref, { credits: price });
@@ -75,7 +78,8 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     const blocked = await R.suppressedValues(c.q, c.tenantId);
     if (email && (blocked.has(email.toLowerCase()) || blocked.has(email.split("@")[1]?.toLowerCase() ?? ""))) { email = null; verified = false; }
     const charged = verified ? price : 0;
-    await R.saveReveal(c.q, c.tenantId, p.id, { email, phone: verified ? r?.phone ?? null : null, verified, by: c.userId });
+    await R.saveReveal(c.q, c.tenantId, p.id, { email, phone: verified ? r?.phone ?? null : null, verified, by: c.userId,
+      name: r?.name ?? null, source: r?.source, retrievedAt: r?.retrievedAt, verifiedAt: verified ? r?.verifiedAt ?? new Date().toISOString() : null });
     if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Contact lookup: ${p.name}`, kind: "usage", actorUserId: c.userId });
     await log(c, meta, { action: "prospect.revealed", targetType: "contact", targetId: p.id, label: `Revealed contact details for ${p.name}`, field: "Credits", after: String(charged) });
     return ok({ id: p.id, email, phone: verified ? r?.phone ?? null : null, verified, charged }, verified ? `Contact details revealed for ${p.name}` : `No verified email for ${p.name}. Nothing was charged.`);

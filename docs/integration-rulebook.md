@@ -74,13 +74,13 @@ Apollo
 
 Contacts, companies
 
-Contacts, companies
+Contacts, companies (per business only; source, retrieved and verified dates on every record)
 
-To confirm
+Not confirmed. Terms read 2026-12-02 (apollo.io/terms, apollo.io/terms/api): internal business use only, no sharing, sublicensing or building the API into a product without Apollo's authorisation, no caching clause. Needs a partner or reseller agreement. Until then: searches reused 1 day for the same business, contact details re-checked after 90 days, never shared across businesses (modules/integrations/terms.ts)
 
 Privacy, suppression
 
-Planned
+Adapter built, switched off (APOLLO_ADAPTER=off). Blocked on the agreement and super admin sign-off
 
 Lusha
 

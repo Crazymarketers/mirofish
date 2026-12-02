@@ -1,6 +1,6 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
-import type { CompanyHit, ContactHit } from "@/modules/integrations/prospects";
+import type { CompanyHit, ContactHit, Provenance } from "@/modules/integrations/prospects";
 
 /** All SQL for the sales schema. Every query names tenant_id too, on top of row-level security. */
 
@@ -12,19 +12,26 @@ type CompanyDb = { id: string; ref: string; name: string; industry: string; city
 const toCompany = (r: CompanyDb): CompanyRow => ({ id: r.id, ref: r.ref, name: r.name, industry: r.industry, city: r.city, staff: r.staff, sizeBand: r.size_band, website: r.website,
   founded: r.founded, revenueBand: r.revenue_band, locations: r.locations, signals: r.signals ?? [], peopleFound: r.people_found, refreshedAt: r.refreshed_at, peopleCheckedAt: r.people_checked_at });
 
-export async function upsertCompany(q: Queryable, tenantId: string, h: CompanyHit): Promise<CompanyRow> {
-  const r = await q.query<CompanyDb>(`insert into sales.companies(tenant_id, ref, name, industry, city, staff, size_band, website, founded, revenue_band, locations, signals, people_found, refreshed_at)
-    values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13, now())
+/** Stores a company with where it came from and when (Rulebook 2). */
+export async function upsertCompany(q: Queryable, tenantId: string, h: CompanyHit & Partial<Provenance>): Promise<CompanyRow> {
+  const r = await q.query<CompanyDb>(`insert into sales.companies(tenant_id, ref, name, industry, city, staff, size_band, website, founded, revenue_band, locations, signals, people_found, refreshed_at, source, retrieved_at)
+    values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13, now(), $14, $15)
     on conflict (tenant_id, ref) do update set name = excluded.name, industry = excluded.industry, city = excluded.city, staff = excluded.staff, size_band = excluded.size_band,
       website = excluded.website, founded = excluded.founded, revenue_band = excluded.revenue_band, locations = excluded.locations, signals = excluded.signals,
-      people_found = excluded.people_found, refreshed_at = now()
+      people_found = excluded.people_found, refreshed_at = now(), source = excluded.source, retrieved_at = excluded.retrieved_at
     returning *`, [tenantId, h.ref, h.name.slice(0, 300), h.industry, h.city.slice(0, 120), h.staff, h.sizeBand, h.website, h.founded, h.revenueBand, h.locations,
-    JSON.stringify(h.signals.slice(0, 10)), h.peopleFound]);
+    JSON.stringify(h.signals.slice(0, 10)), h.peopleFound, h.source ?? "demo", h.retrievedAt ?? new Date().toISOString()]);
   return toCompany(r.rows[0]);
 }
-export async function getCompany(q: Queryable, tenantId: string, id: string): Promise<CompanyRow | null> {
-  const r = await q.query<CompanyDb>("select * from sales.companies where tenant_id = $1 and id = $2", [tenantId, id]);
-  return r.rows[0] ? toCompany(r.rows[0]) : null;
+/** Drops server-only provenance before a record goes anywhere near a page. */
+export function publicCompany<T extends CompanyRow & { source?: string }>(c: T): CompanyRow {
+  const rest: CompanyRow & { source?: string } = { ...c };
+  delete rest.source;
+  return rest;
+}
+export async function getCompany(q: Queryable, tenantId: string, id: string): Promise<(CompanyRow & { source: string }) | null> {
+  const r = await q.query<CompanyDb & { source: string }>("select * from sales.companies where tenant_id = $1 and id = $2", [tenantId, id]);
+  return r.rows[0] ? { ...toCompany(r.rows[0]), source: r.rows[0].source } : null;
 }
 export async function markPeopleChecked(q: Queryable, tenantId: string, id: string) {
   await q.query("update sales.companies set people_checked_at = now() where tenant_id = $1 and id = $2", [tenantId, id]);
@@ -43,22 +50,27 @@ type ContactDb = { id: string; ref: string; company_id: string; name: string; ti
 const toContact = (r: ContactDb): ContactRow => ({ id: r.id, ref: r.ref, companyId: r.company_id, name: r.name, title: r.title, emailMasked: r.email_masked, phoneMasked: r.phone_masked,
   email: r.email, phone: r.phone, verified: r.verified, revealedAt: r.revealed_at, isLead: !!r.is_lead });
 
-export async function upsertContact(q: Queryable, tenantId: string, companyId: string, h: ContactHit) {
-  await q.query(`insert into sales.contacts(tenant_id, company_id, ref, name, title, email_masked, phone_masked) values ($1,$2,$3,$4,$5,$6,$7)
-    on conflict (tenant_id, ref) do update set name = excluded.name, title = excluded.title, email_masked = excluded.email_masked, phone_masked = excluded.phone_masked, refreshed_at = now()`,
-    [tenantId, companyId, h.ref, h.name.slice(0, 300), h.title.slice(0, 200), h.emailMasked, h.phoneMasked]);
+/** A revealed person keeps the full name the lookup returned; searches may only give a shortened one. */
+export async function upsertContact(q: Queryable, tenantId: string, companyId: string, h: ContactHit & Partial<Provenance>) {
+  await q.query(`insert into sales.contacts(tenant_id, company_id, ref, name, title, email_masked, phone_masked, source, retrieved_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    on conflict (tenant_id, ref) do update set name = case when sales.contacts.revealed_at is null then excluded.name else sales.contacts.name end, title = excluded.title,
+      email_masked = excluded.email_masked, phone_masked = excluded.phone_masked, refreshed_at = now(), source = excluded.source, retrieved_at = excluded.retrieved_at`,
+    [tenantId, companyId, h.ref, h.name.slice(0, 300), h.title.slice(0, 200), h.emailMasked, h.phoneMasked, h.source ?? "demo", h.retrievedAt ?? new Date().toISOString()]);
 }
 export async function contactsFor(q: Queryable, tenantId: string, companyId: string): Promise<ContactRow[]> {
   return (await q.query<ContactDb>(`select c.*, exists (select 1 from sales.leads l where l.tenant_id = c.tenant_id and l.contact_id = c.id) is_lead
     from sales.contacts c where c.tenant_id = $1 and c.company_id = $2 order by length(c.ref), c.ref`, [tenantId, companyId])).rows.map(toContact);
 }
-export async function getContact(q: Queryable, tenantId: string, id: string): Promise<ContactRow | null> {
-  const r = await q.query<ContactDb>("select * from sales.contacts where tenant_id = $1 and id = $2", [tenantId, id]);
-  return r.rows[0] ? toContact(r.rows[0]) : null;
+/** One person, with where their details came from and when they were last verified (server use only, never sent to a page). */
+export async function getContact(q: Queryable, tenantId: string, id: string): Promise<(ContactRow & { source: string; verifiedAt: Date | null }) | null> {
+  const r = await q.query<ContactDb & { source: string; verified_at: Date | null }>("select * from sales.contacts where tenant_id = $1 and id = $2", [tenantId, id]);
+  return r.rows[0] ? { ...toContact(r.rows[0]), source: r.rows[0].source, verifiedAt: r.rows[0].verified_at } : null;
 }
-export async function saveReveal(q: Queryable, tenantId: string, id: string, v: { email: string | null; phone: string | null; verified: boolean; by: string }) {
-  await q.query("update sales.contacts set email = $3, phone = $4, verified = $5, revealed_at = now(), revealed_by = $6 where tenant_id = $1 and id = $2",
-    [tenantId, id, v.email, v.phone, v.verified, v.by]);
+export async function saveReveal(q: Queryable, tenantId: string, id: string, v: { email: string | null; phone: string | null; verified: boolean; by: string; name?: string | null;
+  source?: string; retrievedAt?: string; verifiedAt?: string | null }) {
+  await q.query(`update sales.contacts set email = $3, phone = $4, verified = $5, revealed_at = now(), revealed_by = $6, name = coalesce($7, name),
+    source = coalesce($8, source), retrieved_at = coalesce($9::timestamptz, retrieved_at), verified_at = $10 where tenant_id = $1 and id = $2`,
+    [tenantId, id, v.email, v.phone, v.verified, v.by, v.name ? v.name.slice(0, 300) : null, v.source ?? null, v.retrievedAt ?? null, v.verifiedAt ?? null]);
 }
 
 // ---------- Suppression ----------

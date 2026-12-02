@@ -39,7 +39,7 @@ describe("prospect contract", () => {
     expect(people.length).toBe(4);
     for (const p of people) { expect(p.emailMasked).toContain("•••"); expect(JSON.stringify(p)).not.toContain("maria.lopez@"); }
     expect(await asRep((q) => P.enrichContact(q, "mk-p1", { credits: 2 }))).toMatchObject({ email: "maria.lopez@brightsmile.example", verified: true });
-    expect(await asRep((q) => P.enrichContact(q, "mk-p4", { credits: 2 }))).toEqual({ ref: "mk-p4", email: null, phone: null, verified: false });
+    expect(await asRep((q) => P.enrichContact(q, "mk-p4", { credits: 2 }))).toEqual({ ref: "mk-p4", email: null, phone: null, verified: false, source: "demo", retrievedAt: expect.any(String), verifiedAt: null });
   });
 
   it("logs each call for the business, charging credits only when something verified came back", async () => {

@@ -1,0 +1,32 @@
+/**
+ * What each provider's terms let us do with its data. The prospect functions read this before reusing anything,
+ * so a provider is only cached as far as its terms clearly allow. Change an entry only when the terms (or a
+ * signed agreement) are confirmed in writing, and record it in the integration register (docs/integration-rulebook.md).
+ */
+export type DataTerms = {
+  /** Confirmed in writing (terms reviewed or an agreement signed). Until then the strict defaults below apply. */
+  confirmed: boolean;
+  /** Keep results in our store and reuse them instead of calling again. */
+  cacheAllowed: boolean;
+  /** Reuse a result for another business. Never true without a reseller agreement. */
+  shareAcrossBusinesses: boolean;
+  /** Search results are reused for this long, for the business that asked. */
+  searchReuseDays: number;
+  /** Contact details are re-checked after this long (Rule 3: 90 days for contact details). */
+  contactReuseDays: number;
+  note: string;
+};
+
+export const TERMS: Record<string, DataTerms> = {
+  demo: { confirmed: true, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 7, contactReuseDays: 90, note: "Built-in fictional demo data." },
+  // Apollo terms read 2026-12-02 (apollo.io/terms, apollo.io/terms/api): internal business use only; no sharing, sublicensing or
+  // integrating the API into a product without Apollo's authorisation; no caching or retention clause. Not confirmed for resale.
+  apollo: { confirmed: false, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90,
+    // Decision 2026-12-02: the platform owner uses Apollo for their own business only, which the standard terms allow.
+    // A partner or reseller agreement is needed before any other business is routed to Apollo.
+    note: "Owner's own internal use only. Needs an Apollo partner or reseller agreement before other businesses use it. Data stays with the business that requested it." },
+};
+
+/** Unknown providers get the strictest reading: nothing is reused. */
+export const termsFor = (source: string): DataTerms =>
+  TERMS[source] ?? { confirmed: false, cacheAllowed: false, shareAcrossBusinesses: false, searchReuseDays: 0, contactReuseDays: 0, note: "No terms recorded." };

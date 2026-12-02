@@ -89,3 +89,15 @@ export async function saveRoute(q: Queryable, tenantId: string, choices: Record<
   await q.query(`insert into integrations.routing(tenant_id, choices, updated_at) values ($1,$2, now())
     on conflict (tenant_id) do update set choices = excluded.choices, updated_at = now()`, [tenantId, choices]);
 }
+
+// ---------- Vault ----------
+
+/** Stores a provider secret, encrypted with VAULT_ENCRYPTION_KEY. Only the ciphertext is ever written. */
+export async function putSecret(q: Queryable, ref: string, ciphertext: string): Promise<void> {
+  await q.query("insert into integrations.vault_secrets(ref, ciphertext) values ($1, $2)", [ref, ciphertext]);
+}
+/** The ciphertext of the provider's newest working key, or null when none is in the vault. */
+export async function workingCiphertext(q: Queryable, providerKey: string): Promise<string | null> {
+  return (await q.query<{ ciphertext: string }>(`select v.ciphertext from integrations.provider_keys k join integrations.providers p on p.id = k.provider_id
+    join integrations.vault_secrets v on v.ref = k.vault_ref where p.key = $1 and (k.revoked_at is null or k.revoked_at > now()) order by k.created_at desc limit 1`, [providerKey])).rows[0]?.ciphertext ?? null;
+}
