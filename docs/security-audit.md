@@ -11,7 +11,7 @@
 |---|---|---|---|
 | Critical | 0 | – | – |
 | High | 2 | 1 | 1 (backups, deferred to go-live) |
-| Medium | 7 | 1 | 6 |
+| Medium | 6 (M5 withdrawn) | 1 | 5 |
 | Low | 7 | 0 | 7 |
 
 The foundations are strong. Every table in every app schema has row-level security turned on **and forced**, policies pin rows to `app.current_tenant()`, the context is HMAC-signed so SQL running as the app can't forge it, `proveandlaunch_app` is neither superuser nor BYPASSRLS nor table owner, and all 40+ security-definer functions pin `search_path`. Every signed-in server action calls `requireActor()` and the module checks the permission again. Passwords use Argon2id (OWASP parameters) with a breached-password check, MFA is required for super admin and owners, TOTP steps can't be replayed, sessions are `__Host-` cookies that are HTTP-only, Secure, SameSite=Lax, 30 minutes idle and 8 hours absolute, with a fresh token after the second factor. The AI assistant only reads the current business's data inside one RLS transaction, fences imported text under a random tag, strips instruction-like text, and checks answers for cited sources and unknown links, emails and phone numbers before anyone sees them.
@@ -66,11 +66,8 @@ The per-email lock blocks the right password too, so anyone who knows an email c
 Anyone can type someone else's email on `/opt-out` and ask for deletion. The super admin confirms by typing the email, but has no evidence the requester owns it. (Adding to the opt-out list without proof is normal and harmless; deleting is not.)
 **Fix:** send a one-time confirmation link to the address and only open the 30-day request once it's clicked.
 
-#### M5. `APP_URL` isn't set in production
-*ASVS 14.1.x (configuration)*
-
-`appUrl()` falls back to `http://localhost:3000`, so invitation, reset and alert links and Stripe return URLs would point at localhost on the live site.
-**Fix (setting):** add `APP_URL=https://proveandlaunch.ajibola-2bb.workers.dev` (or the custom domain) as a Worker variable. Recommended code follow-up: refuse to start in production when it's missing.
+#### M5. Withdrawn: `APP_URL` is set
+On first read `appUrl()` looked like it would fall back to `http://localhost:3000` in production. `wrangler.jsonc` already sets `APP_URL=https://proveandlaunch.ajibola-2bb.workers.dev` as a deploy variable, so live links are correct. Nothing to do. (A missing value would still fall back silently. Optional hardening: refuse to start in production without it.)
 
 #### M6. One salesperson's leads are kept from another only in app code
 *ASVS 4.1.3, 4.2.1 (defence in depth)*
@@ -120,5 +117,4 @@ In production no mail provider is registered yet, so `sendMail` throws. For a re
 ## Next steps
 
 1. Backups (H2) at go-live, before real customer data.
-2. Set `APP_URL` on the Worker (M5).
-3. Medium code fixes, in this order: M6 (RLS for reps, migration), M4 (confirm deletion requests), M2 (lockout), M3 (sign-up enumeration), M1 (sessions list, needs a design addition).
+2. Medium code fixes, in this order: M6 (RLS for reps, migration), M4 (confirm deletion requests), M2 (lockout), M3 (sign-up enumeration), M1 (sessions list, needs a design addition).
