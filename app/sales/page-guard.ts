@@ -1,0 +1,15 @@
+import "server-only";
+import { can, type Actor } from "@/modules/identity/permissions";
+import { requireActor } from "@/shared/security/request-context";
+
+/** Every sales page starts here: a signed-in member of a business, then the sales workspace permission (owner or salesperson). */
+export async function salesPage(): Promise<Actor | null> {
+  const actor = await requireActor("business.read_own", { signIn: "/sign-in" });
+  return can(actor, "sales.workspace", { tenantId: actor.tenantId }) ? actor : null;
+}
+
+/** Unwraps a sales read; a refused read is a server error the error boundary shows. */
+export function data<T>(r: { ok: true; data: T } | { ok: false; error: string }): T {
+  if (!r.ok) throw new Error(r.error);
+  return r.data;
+}

@@ -1,0 +1,74 @@
+import "server-only";
+import { z } from "zod";
+import type { Actor } from "@/modules/identity/permissions";
+import { publish } from "@/shared/events/outbox";
+import { Id, log, ok, read, refuse, run, type Meta, type Result } from "./common";
+import * as R from "./repo";
+
+/** The owner's sales setup screens, as drawn: one saved section each. */
+export const SECTIONS = ["outcomes", "campaigns", "listening", "signal", "enrichment", "email", "compliance", "review", "reports", "continuity"] as const;
+export type Section = (typeof SECTIONS)[number];
+export const SECTION_LABEL: Record<Section, string> = {
+  outcomes: "Outcomes", campaigns: "Campaigns & knowledge", listening: "Listening", signal: "Signal rules", enrichment: "Enrichment", email: "Email & deliverability",
+  compliance: "Compliance & opt-outs", review: "Human review", reports: "Reports", continuity: "Rep continuity",
+};
+
+const Scalar = z.union([z.string().max(2000), z.number().finite(), z.boolean(), z.null()]);
+const Value = z.union([Scalar, z.array(Scalar).max(100), z.array(z.record(z.string().max(40), Scalar)).max(50)]);
+const Data = z.record(z.string().regex(/^[a-z][a-zA-Z0-9]{0,39}$/, "Unknown setting."), Value)
+  .refine((d) => Object.keys(d).length <= 60, "Too many settings at once.");
+const Save = z.object({ section: z.enum(SECTIONS, { message: "Unknown section." }), data: Data });
+
+export type Setup = Partial<Record<Section, Record<string, unknown>>>;
+
+export const getSetup = (actor: Actor) => read(actor, async (c) => (await R.getSetup(c.q, c.tenantId)) as Setup);
+
+/** Owner only. Saves one section, audited with the names of the settings that changed. */
+export function saveSetup(actor: Actor, meta: Meta, input: { section: Section; data: Record<string, unknown> }): Promise<Result<undefined>> {
+  return run(actor, "business.settings", async (c) => {
+    const s = Save.parse(input);
+    const before = ((await R.getSetup(c.q, c.tenantId))[s.section] ?? {}) as Record<string, unknown>;
+    const changed = Object.keys(s.data).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(s.data[k]));
+    await R.saveSetupSection(c.q, c.tenantId, s.section, { ...before, ...s.data }, c.userId);
+    await log(c, meta, { action: "sales_setup.saved", targetType: "sales_setup", targetId: s.section, label: `Changed ${SECTION_LABEL[s.section]}`, field: changed.join(", ") || "—" });
+    await publish(c.q, { type: "settings.changed", payload: { fields: changed.map((k) => `${s.section}.${k}`) } });
+    return ok(undefined, `${SECTION_LABEL[s.section]} saved`);
+  });
+}
+
+const EMAIL_OR_DOMAIN = /^([^\s@]+@)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+
+export const suppressions = (actor: Actor) => read(actor, (c) => R.suppressions(c.q, c.tenantId));
+
+export function addSuppression(actor: Actor, meta: Meta, input: { value: string; reason: string }): Promise<Result<undefined>> {
+  return run(actor, "business.settings", async (c) => {
+    const value = String(input.value ?? "").trim().toLowerCase();
+    if (!EMAIL_OR_DOMAIN.test(value) || value.length > 320) refuse("Enter an email like name@company.com or a domain like company.com.", "value");
+    const reason = String(input.reason ?? "").trim().slice(0, 200) || "Opted out";
+    if (!(await R.addSuppression(c.q, c.tenantId, value, reason, c.userId))) refuse("That’s already on the list.", "value");
+    await log(c, meta, { action: "suppression.added", targetType: "suppression", targetId: value, label: `Added ${value} to the do-not-contact list`, after: reason });
+    return ok(undefined, `${value} will never be contacted`);
+  });
+}
+
+export function removeSuppression(actor: Actor, meta: Meta, input: { id: string }): Promise<Result<undefined>> {
+  return run(actor, "business.settings", async (c) => {
+    const value = await R.removeSuppression(c.q, c.tenantId, Id("That entry no longer exists.").parse(input.id));
+    if (!value) refuse("That entry no longer exists.");
+    await log(c, meta, { action: "suppression.removed", targetType: "suppression", targetId: value!, label: `Removed ${value} from the do-not-contact list` });
+    return ok(undefined, `${value} removed`);
+  });
+}
+
+/** Owner only. The real numbers behind the setup screens: data quality, the review queue, signals and per-person activity. */
+export function setupInsights(actor: Actor) {
+  return run(actor, "business.settings", async (c) => {
+    const since = new Date(Date.now() - 30 * 86400000);
+    return ok({
+      verification: await R.verificationCounts(c.q, c.tenantId),
+      review: await R.unverifiedContacts(c.q, c.tenantId),
+      signals: await R.companiesWithSignals(c.q, c.tenantId),
+      activity: await R.activityByUser(c.q, c.tenantId, since),
+    });
+  });
+}

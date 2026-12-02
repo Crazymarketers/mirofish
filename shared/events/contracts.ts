@@ -49,6 +49,8 @@ export type EventPayloads = {
   "outcome.tagged": { leadId: string; tag: string };
   "deal.won": { dealId: string; value: number };
   "deal.lost": { dealId: string; reason: string };
+  "leads.transferred": { transferId: string; from: string; to: string; count: number };
+  "leads.transfer_undone": { transferId: string; count: number };
 };
 
 export type EventType = keyof EventPayloads;

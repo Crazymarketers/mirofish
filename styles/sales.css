@@ -1,0 +1,22 @@
+/* Sales app pieces drawn inline on the sales artboards (Lead-z369, Floor-whhg). Kept here, scoped to .sl,
+   because styles/mirofish.css is generated from the shared design CSS. */
+.sl .g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.sl .card{background:#fff;border:1px solid #E4E2DB;border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.sl .card h2,.sl .card h3{margin:0;font-size:16px}
+.sl .row-i{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #EFEDE7}
+.sl .row-i:first-of-type{border-top:0}
+.sl .row-i b{text-align:right;overflow-wrap:anywhere}
+.sl .tl{display:grid;gap:0;margin:0;padding:0;list-style:none}
+.sl .tl li{display:grid;grid-template-columns:130px 1fr;gap:12px;padding:8px 0;border-top:1px solid #EFEDE7;font-size:14px}
+.sl .tl li:first-child{border-top:0}
+.sl .tl .w{color:#5C5D55;font-size:12px}
+.sl .chips{display:flex;gap:6px;flex-wrap:wrap;border:0;margin:0;padding:0}
+.sl .chipx{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;min-height:36px;border-radius:999px;background:#EFEEE9;font-size:13px;font-weight:600;border:0;cursor:pointer;font-family:inherit;color:#111}
+.sl .chipx[aria-pressed="true"]{background:#111;color:#D5F500}
+.sl .chipx:focus-visible,.sl .kcard:focus-visible{outline:2px solid #111;outline-offset:2px}
+.sl .pg-h h1{font:400 40px/1.02 var(--display);text-transform:uppercase;margin:6px 0 0}
+.sl .pg-h p{color:#5C5D55;margin:8px 0 0;max-width:720px}
+.sl .kcard{cursor:pointer;text-decoration:none;color:#111}
+.sl .band .band-img.ph-hero{min-height:220px}
+@media (max-width:1000px){.sl .g3{grid-template-columns:1fr}}
+@media (max-width:760px){.sl .split{grid-template-columns:minmax(0,1fr)}.sl .tl li{grid-template-columns:1fr;gap:2px}.sl .band{grid-template-columns:minmax(0,1fr)}.sl .band .band-img{display:none}.sl .pg-h h1{font-size:32px}}

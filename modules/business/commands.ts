@@ -15,6 +15,7 @@ import * as Dir from "@/modules/identity/directory";
 import * as Billing from "@/modules/billing/accounts";
 import * as Pay from "@/modules/billing/stripe";
 import { priceBook } from "@/modules/admin/console";
+import { reassignOpenLeads } from "@/modules/sales";
 import { getBranding, saveBranding } from "./settings";
 import { CREDIT_PACKS, INDUSTRIES, KEEP_RECORDINGS, SIGN_OUT_AFTER } from "./options";
 
@@ -133,7 +134,8 @@ export function removeMember(actor: Actor, meta: Meta, input: { id: string; move
     const toName = to ? (await Dir.userNames(q, [to])).get(to) : null;
     await log(q, meta, { action: "team.removed", targetType: "user", targetId: u.id, field: "Status", before: "Active", after: "Removed",
       label: `${u.name} removed${toName ? ` · accounts moved to ${toName}` : ""}` });
-    // The sales module moves their accounts when it hears this (Phase 3).
+    // Their open leads move to the chosen person, or to the owner, so no customer is left without a salesperson.
+    await reassignOpenLeads(q, tenantId, u.id, to ?? actor.userId);
     await publish(q, { type: "user.removed", tenantId, payload: { userId: u.id, accountsTo: to } });
     return ok(`${u.name} removed`, { id: u.id, kind: "user" });
   });

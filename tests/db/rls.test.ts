@@ -15,6 +15,15 @@ const TENANT_TABLES = [
   "billing.invoices",
   "billing.checkout_sessions",
   "billing.stripe_events",
+  "sales.companies",
+  "sales.contacts",
+  "sales.suppressions",
+  "sales.lists",
+  "sales.list_members",
+  "sales.leads",
+  "sales.activities",
+  "sales.setup",
+  "sales.transfers",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",
@@ -150,7 +159,7 @@ describe("database roles and RLS coverage", () => {
       const r = await c.query(`
         select n.nspname || '.' || c.relname as t, c.relrowsecurity as on, c.relforcerowsecurity as forced
         from pg_class c join pg_namespace n on n.oid = c.relnamespace
-        where c.relkind = 'r' and n.nspname in ('identity','platform','admin','billing','integrations','business')`);
+        where c.relkind = 'r' and n.nspname in ('identity','platform','admin','billing','integrations','business','sales')`);
       expect(r.rowCount).toBeGreaterThan(10);
       const bad = r.rows.filter((x) => !x.on || !x.forced).map((x) => x.t);
       expect(bad).toEqual([]);
@@ -165,7 +174,7 @@ describe("database roles and RLS coverage", () => {
     try {
       const r = await c.query(`
         select table_schema || '.' || table_name as t from information_schema.tables
-        where table_schema in ('identity','platform','admin','billing','integrations','business') and table_type = 'BASE TABLE'
+        where table_schema in ('identity','platform','admin','billing','integrations','business','sales') and table_type = 'BASE TABLE'
           and table_schema || '.' || table_name not in ('identity.tenants','admin.plans','admin.incidents','admin.incident_updates','integrations.providers','integrations.provider_keys',
             -- Platform-wide by design; writes are platform-only (checked below in 'platform-only tables').
             'admin.price_book','admin.operation_prices','admin.platform_settings','platform.queues',
