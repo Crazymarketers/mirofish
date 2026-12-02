@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useRef, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { submitCode, submitPassword, submitRecovery, type Step } from "./actions";
 
 /** Design: flow-sa-01-staffsignin. Setup and recovery-code steps are added in the same style. */
@@ -12,13 +12,13 @@ export function StaffSignIn({ domain }: { domain: string }) {
   const [rec, setRec] = useState("");
   const [blurErr, setBlurErr] = useState("");
   const [busy, start] = useTransition();
-  const enrolling = useRef(false);
+  const [enrolling, setEnrolling] = useState(false);
   const re = new RegExp(`^[^\\s@]+@${domain.replace(/\./g, "\\.")}$`, "i");
 
   const go = (p: Promise<Step>, focus?: string) => start(async () => {
     const n = await p;
-    if (n.step === "setup") enrolling.current = true;
-    if (n.step === "done" || n.step === "pw") enrolling.current = false;
+    if (n.step === "setup") setEnrolling(true);
+    if (n.step === "done" || n.step === "pw") setEnrolling(false);
     setS(n); setCode(""); setPw("");
     setTimeout(() => document.getElementById(focus ?? (n.step === "pw" ? ((n.e1 ? "em" : "pw")) : n.step === "rec" ? "rc" : "cd"))?.focus(), 30);
   });
@@ -53,11 +53,11 @@ export function StaffSignIn({ domain }: { domain: string }) {
           </form>
         )}
         {s.step === "code" && (
-          <form className="stack" style={{ gap: 20 }} onSubmit={(e) => { e.preventDefault(); go(submitCode(code, enrolling.current)); }}>
+          <form className="stack" style={{ gap: 20 }} onSubmit={(e) => { e.preventDefault(); go(submitCode(code, enrolling)); }}>
             <h2 className="h1">Enter your 6-digit code</h2><p className="muted">Open your authenticator app for {em}.</p>
             <div className="field"><label htmlFor="cd">Code</label><input id="cd" className="input num" style={{ fontSize: "22px", letterSpacing: ".2em" }} inputMode="numeric" autoComplete="one-time-code" maxLength={6} spellCheck={false} aria-invalid={!!e3} aria-describedby={e3 ? "x3" : undefined} value={code} onChange={(e) => { setCode(e.target.value.replace(/[^0-9]/g, "")); if (s.e3) setS({ ...s, e3: undefined }); }} />{e3 && <p className="ferr" id="x3" role="alert">{e3}</p>}</div>
             <button className="btn lime wide" type="submit" disabled={busy}>Verify code</button>
-            <div className="row between">{!enrolling.current && <button className="btn quiet" type="button" onClick={() => { setS({ step: "rec" }); setRec(""); setTimeout(() => document.getElementById("rc")?.focus(), 30); }}>Use a recovery code</button>}<button className="btn quiet" type="button" onClick={() => setS({ step: "pw" })}>Change email</button></div>
+            <div className="row between">{!enrolling && <button className="btn quiet" type="button" onClick={() => { setS({ step: "rec" }); setRec(""); setTimeout(() => document.getElementById("rc")?.focus(), 30); }}>Use a recovery code</button>}<button className="btn quiet" type="button" onClick={() => setS({ step: "pw" })}>Change email</button></div>
           </form>
         )}
         {s.step === "rec" && (

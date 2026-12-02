@@ -2,7 +2,7 @@
 import { cookies } from "next/headers";
 import QRCode from "qrcode";
 import { z } from "zod";
-import { signIn, completeMfa, confirmMfa, beginMfaEnrollment, useRecoveryCode, type MfaResult } from "@/modules/identity/login";
+import { signIn, completeMfa, confirmMfa, beginMfaEnrollment, useRecoveryCode as redeemRecoveryCode, type MfaResult } from "@/modules/identity/login";
 import { lookupToken, SESSION } from "@/modules/identity/sessions";
 import { requestMeta, setSessionCookie } from "@/shared/security/request-context";
 import { whenWithTime, time } from "@/shared/format";
@@ -87,5 +87,5 @@ export async function submitRecovery(code: string): Promise<Step> {
   const token = await pending();
   if (!token) return { step: "pw", e2: "That took too long, so we stopped for safety. Sign in again." };
   const meta = await requestMeta();
-  return afterCode(await useRecoveryCode(token, code, { ip: meta.ip, ua: meta.userAgent }), "rec");
+  return afterCode(await redeemRecoveryCode(token, code, { ip: meta.ip, ua: meta.userAgent }), "rec");
 }

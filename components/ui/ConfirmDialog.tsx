@@ -26,11 +26,16 @@ export function ConfirmDialog({ open, options, onCancel, onConfirm }: {
   const [busy, setBusy] = useState(false);
   const modal = useRef<HTMLDivElement>(null);
   const opener = useRef<Element | null>(null);
+  // Start each opening with a clean form (adjusting state during render, not in an effect).
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) { setReason(""); setTyped(""); setError(""); setBusy(false); }
+  }
 
   useEffect(() => {
     if (!open) return;
     opener.current = document.activeElement;
-    setReason(""); setTyped(""); setError(""); setBusy(false);
     const t = setTimeout(() => modal.current?.querySelector<HTMLElement>(".cancel")?.focus(), 30);
     return () => {
       clearTimeout(t);

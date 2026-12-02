@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { Anton, Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -12,7 +13,9 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+/** Every page renders per request so the CSP nonce reaches Next.js scripts (an internal app; nothing to cache). */
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  await connection();
   return (
     <html lang="en" className={`${anton.variable} ${inter.variable} ${jbm.variable}`}>
       <body>{children}</body>
