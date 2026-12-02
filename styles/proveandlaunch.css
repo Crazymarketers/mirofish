@@ -2,7 +2,7 @@
    Do not edit by hand: change the design source and re-run the script. */
 
 /* ===== mf.css ===== */
-/* MiroFish Enterprise — shared prototype styles. Ivory, ink, electric lime. */
+/* ProveAndLaunch Enterprise — shared prototype styles. Ivory, ink, electric lime. */
 :root{
   --bg:#F8F7F4; --ink:#111111; --lime:#D5F500; --lime-ink:#4A5400; --surface:#FFFFFF;
   --muted:#5C5D55; --faint:#8A8B82; --line:#E4E2DB; --line2:#CFCCC2; --tint:#EFEEE9;
@@ -427,7 +427,7 @@ dl{margin:0}
 }
 
 /* ===== sf.css ===== */
-/* MiroFish Sales — additions on top of mf.css */
+/* ProveAndLaunch Sales — additions on top of mf.css */
 .app.v3 .side{flex-basis:228px}
 .nav-group{font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#7D7D74;padding:14px 10px 4px}
 .side.collapsed .nav-group{display:none}

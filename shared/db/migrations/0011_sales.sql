@@ -2,7 +2,7 @@
 -- then worked as lists, leads and logged activity with outcome tags.
 
 create schema if not exists sales;
-grant usage on schema sales to mirofish_app;
+grant usage on schema sales to proveandlaunch_app;
 
 -- ---------- Cache of prospect data, per business (cache-first: searches and reveals reuse these rows) ----------
 create table sales.companies (
@@ -129,10 +129,10 @@ begin
   end loop;
 end $$;
 
-grant select, insert, update on sales.companies, sales.contacts, sales.lists, sales.leads, sales.setup to mirofish_app;
-grant select, insert, delete on sales.list_members, sales.suppressions to mirofish_app;
-grant select, insert on sales.activities to mirofish_app;    -- activity is a record: never edited or deleted
-grant usage on sequence sales.list_members_id_seq, sales.activities_id_seq to mirofish_app;
+grant select, insert, update on sales.companies, sales.contacts, sales.lists, sales.leads, sales.setup to proveandlaunch_app;
+grant select, insert, delete on sales.list_members, sales.suppressions to proveandlaunch_app;
+grant select, insert on sales.activities to proveandlaunch_app;    -- activity is a record: never edited or deleted
+grant usage on sequence sales.list_members_id_seq, sales.activities_id_seq to proveandlaunch_app;
 
 -- ---------- integrations: provider routing and the call log, for a business's own requests ----------
 -- Businesses can't read routing or the call log. These two functions give the server what it needs
@@ -140,7 +140,7 @@ grant usage on sequence sales.list_members_id_seq, sales.activities_id_seq to mi
 
 -- The routing choice for one capability of the current business, e.g. 'Apollo → Lusha'.
 create or replace function integrations.route_for(p_cap text)
-returns text language sql stable security definer set search_path = pg_catalog, public as $$
+returns text language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select coalesce((select choices ->> p_cap from integrations.routing where tenant_id = app.current_tenant()),
                   case p_cap when 'sig' then 'TheirStack' when 'con' then 'Apollo → Lusha' when 'ver' then 'treg' else null end)
   where app.current_tenant() is not null
@@ -148,7 +148,7 @@ $$;
 
 -- Records one provider call for the current business and person. The provider is the first in the route.
 create or replace function integrations.record_call(p_cap text, p_operation text, p_credits int, p_cost_cents int, p_result text)
-returns void language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+returns void language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare v_choice text; v_key text; v_provider uuid;
 begin
   if app.current_tenant() is null then raise exception 'record_call needs a business context'; end if;
@@ -162,4 +162,4 @@ begin
 end $$;
 
 revoke all on function integrations.route_for(text), integrations.record_call(text, text, int, int, text) from public;
-grant execute on function integrations.route_for(text), integrations.record_call(text, text, int, int, text) to mirofish_app;
+grant execute on function integrations.route_for(text), integrations.record_call(text, text, int, int, text) to proveandlaunch_app;

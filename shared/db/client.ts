@@ -18,7 +18,7 @@ function newPool(max: number): Pool {
   return new Pool({ connectionString: url, max });
 }
 
-/** The app's pool. It connects as mirofish_app, so RLS applies to every query. */
+/** The app's pool. It connects as proveandlaunch_app, so RLS applies to every query. */
 export function getPool(): Pool {
   const store = globalThis.__dbScope?.getStore();
   if (store) return (store.pool ??= newPool(Number(process.env.DB_POOL_MAX_PER_REQUEST ?? 3)));

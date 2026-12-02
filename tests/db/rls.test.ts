@@ -141,10 +141,10 @@ describe("database roles and RLS coverage", () => {
     const c = new Client({ connectionString: process.env.MIGRATION_DATABASE_URL });
     await c.connect();
     try {
-      const r = await c.query("select rolsuper, rolbypassrls from pg_roles where rolname = 'mirofish_app'");
+      const r = await c.query("select rolsuper, rolbypassrls from pg_roles where rolname = 'proveandlaunch_app'");
       expect(r.rows[0]).toEqual({ rolsuper: false, rolbypassrls: false });
       const owned = await c.query(
-        "select count(*)::int as n from pg_class c join pg_roles r on r.oid = c.relowner where r.rolname = 'mirofish_app' and c.relkind = 'r'",
+        "select count(*)::int as n from pg_class c join pg_roles r on r.oid = c.relowner where r.rolname = 'proveandlaunch_app' and c.relkind = 'r'",
       );
       expect(owned.rows[0].n).toBe(0);
     } finally {

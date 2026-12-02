@@ -35,7 +35,7 @@ async function run(actor: Actor, perm: Permission, fn: (q: Queryable, tenantId: 
   } catch (e) {
     if (e instanceof UserError) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
-    if (e instanceof Pay.NotConnected) return { ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask MiroFish to connect them." };
+    if (e instanceof Pay.NotConnected) return { ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask ProveAndLaunch to connect them." };
     throw e;
   }
 }
@@ -69,7 +69,7 @@ export function inviteMember(actor: Actor, meta: Meta, input: { name: string; em
     const p = (await Dir.getProfile(q, tenantId))!;
     if (p.allowedDomain && email.split("@")[1] !== p.allowedDomain) refuse(`Your settings only allow @${p.allowedDomain} emails. Use one of those, or change it in Settings.`, "email");
     if (await Dir.onTeam(q, tenantId, email)) refuse("This person is already on your team. Use another email.", "email");
-    if (await Dir.emailTaken(q, email)) refuse("This email already has a MiroFish account. Use another email.", "email");
+    if (await Dir.emailTaken(q, email)) refuse("This email already has a ProveAndLaunch account. Use another email.", "email");
     const seats = (await Dir.getTenant(q, tenantId))!.seats;
     if ((await Dir.seatsTaken(q, tenantId)) >= seats) refuse(`All ${seats} seats are used. Remove someone or change plan in Billing.`, "email");
     const token = newToken();
@@ -119,9 +119,9 @@ export function removeMember(actor: Actor, meta: Meta, input: { id: string; move
       await publish(q, { type: "user.invite_withdrawn", tenantId, payload: { email: inv.email } });
       return ok(`${inv.name} removed`, { id, kind: "invite" });
     }
-    if (id === actor.userId) refuse("You can’t remove yourself. Only MiroFish can change who the owner is.");
+    if (id === actor.userId) refuse("You can’t remove yourself. Only ProveAndLaunch can change who the owner is.");
     const u = await member(q, tenantId, id);
-    if (u.role === "owner") refuse("Only MiroFish can remove an owner.");
+    if (u.role === "owner") refuse("Only ProveAndLaunch can remove an owner.");
     if (u.status === "disabled") refuse(`${u.name} was already removed.`);
     let to: string | null = null;
     if (input.moveTo) {
@@ -189,7 +189,7 @@ export function saveSettings(actor: Actor, meta: Meta, patch: SettingsPatch) {
     if (v.name !== undefined) {
       if (!v.name) refuse("Enter your business name.", "name");
       if (v.name.length > 200) refuse("Use 200 characters or fewer.", "name");
-      if (await Dir.nameTakenByOther(q, tenantId, v.name)) refuse("A business with this name already uses MiroFish. Add your city or trading name.", "name");
+      if (await Dir.nameTakenByOther(q, tenantId, v.name)) refuse("A business with this name already uses ProveAndLaunch. Add your city or trading name.", "name");
     }
     if (v.website && !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v.website)) refuse("Enter a web address like https://business.com.", "website");
     if (v.industry !== undefined && !(INDUSTRIES as readonly string[]).includes(v.industry)) refuse("Choose an industry. Pick Other if none fits.", "industry");
@@ -248,11 +248,11 @@ export function requestClosing(actor: Actor, meta: Meta, input: { typed: string 
   return run(actor, "business.settings", async (q, tenantId) => {
     const name = await typedName(q, tenantId, input.typed);
     const p = (await Dir.getProfile(q, tenantId))!;
-    if (p.closingRequestedAt) refuse("You’ve already asked to close this business. MiroFish will confirm by email.");
+    if (p.closingRequestedAt) refuse("You’ve already asked to close this business. ProveAndLaunch will confirm by email.");
     await Dir.updateProfile(q, tenantId, { closingRequestedAt: new Date() });
     await log(q, meta, { action: "business.closing_requested", targetType: "business", targetId: tenantId, label: `Closing requested for ${name}` });
     await publish(q, { type: "business.closing_requested", tenantId, payload: { businessId: tenantId } });
-    return ok("Request sent. MiroFish will confirm by email.");
+    return ok("Request sent. ProveAndLaunch will confirm by email.");
   });
 }
 

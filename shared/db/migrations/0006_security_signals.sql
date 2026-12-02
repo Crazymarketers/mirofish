@@ -2,7 +2,7 @@
 -- but only the platform may read or manage alerts. This function is the one write path for those users.
 -- Repeats from the same user within an hour fold into one open alert.
 create or replace function admin.record_security_signal(p_kind text, p_severity text, p_summary text, p_detail jsonb)
-returns uuid language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+returns uuid language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare v_id uuid; v_user uuid := app.current_user_id(); v_tenant uuid := app.current_tenant();
 begin
   if not app.has_context() then
@@ -25,4 +25,4 @@ begin
   return v_id;
 end $$;
 revoke execute on function admin.record_security_signal(text,text,text,jsonb) from public;
-grant execute on function admin.record_security_signal(text,text,text,jsonb) to mirofish_app;
+grant execute on function admin.record_security_signal(text,text,text,jsonb) to proveandlaunch_app;

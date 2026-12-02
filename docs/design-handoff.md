@@ -1,8 +1,8 @@
 # Design handoff
 
-The approved design is the canvas **MiroFish Enterprise** (https://claude.ai/artifact/Xt4fZfZUpzxZ5mMYAZ4p9D), page **"Role flows · super admin → business → sales"**. Build exactly what is on that page. Improve detail, never restyle.
+The approved design is the canvas **ProveAndLaunch Enterprise** (https://claude.ai/artifact/Xt4fZfZUpzxZ5mMYAZ4p9D), page **"Role flows · super admin → business → sales"**. Build exactly what is on that page. Improve detail, never restyle.
 
-The exact design CSS is in `docs/screens/design-css/` (`mf.css`, `sf.css`). The app's `styles/mirofish.css` is a direct port of those files. Tailwind is only used for layout around them.
+The exact design CSS is in `docs/screens/design-css/` (`mf.css`, `sf.css`). The app's `styles/proveandlaunch.css` is a direct port of those files. Tailwind is only used for layout around them.
 
 ## Tokens
 

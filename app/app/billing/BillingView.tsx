@@ -14,7 +14,7 @@ export function BillingView(p: {
 }) {
   const { run } = useRun();
   const { ask, dialog } = useConfirm();
-  const fix = () => ask({ title: "Go to the secure payment page?", description: "You’ll update the card there and come straight back. MiroFish never sees the card number.", verb: "Open payment page" },
+  const fix = () => ask({ title: "Go to the secure payment page?", description: "You’ll update the card there and come straight back. ProveAndLaunch never sees the card number.", verb: "Open payment page" },
     () => run(A.startCheckout({ kind: "card" }), { onOk: (r) => { if (typeof r.data?.url === "string") window.location.assign(r.data.url); } }));
   const full = p.seats.used >= p.seats.limit;
   return (
@@ -55,7 +55,7 @@ export function BillingView(p: {
           <section className="panel"><div className="panel-h"><h2 className="h2">Payment</h2></div>
             <div className="pad stack"><div className="kv"><span>Card</span><b>{p.card}</b></div>
               <button type="button" className="btn ghost" onClick={fix}>Update card</button>
-              <span className="small muted">{p.connected ? "Cards are entered on our payment partner’s secure page. MiroFish never sees the number." : NOT_CONNECTED}</span></div>
+              <span className="small muted">{p.connected ? "Cards are entered on our payment partner’s secure page. ProveAndLaunch never sees the number." : NOT_CONNECTED}</span></div>
           </section>
         </div>
       </div>

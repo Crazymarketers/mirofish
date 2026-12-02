@@ -15,7 +15,7 @@ import * as Ledger from "./ledger";
  * and never reaches a browser. With no key, billing says "not connected" and nothing is charged or faked.
  */
 
-/** The parts of the Stripe client MiroFish uses, so tests can pass a stand-in. */
+/** The parts of the Stripe client ProveAndLaunch uses, so tests can pass a stand-in. */
 export type StripeLike = {
   customers: { create(p: Stripe.CustomerCreateParams): Promise<{ id: string }>; update(id: string, p: Stripe.CustomerUpdateParams): Promise<unknown> };
   checkout: { sessions: {
@@ -42,7 +42,7 @@ export function stripe(): StripeLike | null {
   if (!key) return null;
   // Live keys are refused until go-live (docs/integration-rulebook.md); this build is test mode only.
   if (!key.startsWith("sk_test_") && !key.startsWith("rk_test_")) throw new Error("STRIPE_SECRET_KEY must be a test-mode key (sk_test_…)");
-  return (real ??= new Stripe(key, { maxNetworkRetries: 2, timeout: 15_000, appInfo: { name: "MiroFish" } })) as unknown as StripeLike;
+  return (real ??= new Stripe(key, { maxNetworkRetries: 2, timeout: 15_000, appInfo: { name: "ProveAndLaunch" } })) as unknown as StripeLike;
 }
 export const stripeConnected = () => !!stripe();
 
@@ -54,7 +54,7 @@ async function customerFor(q: Queryable, s: StripeLike, tenantId: string, who: {
   return c.id;
 }
 
-/** Card form on Stripe's page (setup mode): MiroFish never sees the number. */
+/** Card form on Stripe's page (setup mode): ProveAndLaunch never sees the number. */
 export async function startCardCheckout(q: Queryable, tenantId: string, userId: string, who: { business: string; email: string }): Promise<string> {
   const s = stripe();
   if (!s) throw new NotConnected();
@@ -74,7 +74,7 @@ export async function startCreditCheckout(q: Queryable, tenantId: string, userId
   const customer = await customerFor(q, s, tenantId, who);
   const session = await s.checkout.sessions.create({
     mode: "payment", customer,
-    line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: amountCents, product_data: { name: `${credits.toLocaleString("en-US")} MiroFish credits` } } }],
+    line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: amountCents, product_data: { name: `${credits.toLocaleString("en-US")} ProveAndLaunch credits` } } }],
     success_url: `${appUrl()}/app/billing/credits?checkout={CHECKOUT_SESSION_ID}`, cancel_url: `${appUrl()}/app/billing/credits`,
     metadata: { tenant_id: tenantId, kind: "credits", credits: String(credits) },
     payment_intent_data: { metadata: { tenant_id: tenantId, kind: "credits" } },
@@ -144,9 +144,9 @@ export async function syncSubscription(q: Queryable, tenantId: string): Promise<
   const acct = await A.getAccount(q, tenantId);
   const plan = await currentPlan(q, tenantId);
   if (!acct.stripeCustomerId || !acct.cardLast4 || !plan) return;
-  const lookup = `mirofish_${plan.key}_v${plan.version}_${plan.cents}`;
+  const lookup = `proveandlaunch_${plan.key}_v${plan.version}_${plan.cents}`;
   const price = (await s.prices.list({ lookup_keys: [lookup], limit: 1 })).data[0]?.id
-    ?? (await s.prices.create({ currency: "usd", unit_amount: plan.cents, recurring: { interval: "month" }, lookup_key: lookup, product_data: { name: `MiroFish ${plan.name}` } })).id;
+    ?? (await s.prices.create({ currency: "usd", unit_amount: plan.cents, recurring: { interval: "month" }, lookup_key: lookup, product_data: { name: `ProveAndLaunch ${plan.name}` } })).id;
   if (acct.subscriptionId) {
     const sub = await s.subscriptions.retrieve(acct.subscriptionId);
     const item = sub.items.data[0];

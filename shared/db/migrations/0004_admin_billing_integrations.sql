@@ -133,6 +133,6 @@ begin
 end $$;
 
 grant select, insert, update, delete on admin.plans, admin.security_alerts, admin.incidents, admin.incident_updates, admin.support_access,
-  integrations.providers, integrations.provider_keys, integrations.routing to mirofish_app;
-grant select, insert on billing.credit_ledger, integrations.provider_calls to mirofish_app;
-grant usage on sequence billing.credit_ledger_id_seq, integrations.provider_calls_id_seq to mirofish_app;
+  integrations.providers, integrations.provider_keys, integrations.routing to proveandlaunch_app;
+grant select, insert on billing.credit_ledger, integrations.provider_calls to proveandlaunch_app;
+grant usage on sequence billing.credit_ledger_id_seq, integrations.provider_calls_id_seq to proveandlaunch_app;

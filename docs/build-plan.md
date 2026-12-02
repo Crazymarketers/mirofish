@@ -1,4 +1,4 @@
-# MiroFish Build Plan
+# ProveAndLaunch Build Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (or superpowers:subagent-driven-development) to implement this plan task by task. Steps use checkboxes (`- [ ]`) for tracking.
 
@@ -15,7 +15,7 @@
 ## Global constraints
 
 - Every tenant table has `tenant_id uuid not null` and `ENABLE` + `FORCE ROW LEVEL SECURITY`. Platform-only tables use an `app.is_platform()` policy.
-- The app role is `mirofish_app`: `LOGIN NOSUPERUSER NOBYPASSRLS`, and it is not the table owner. Migrations run as the owner role.
+- The app role is `proveandlaunch_app`: `LOGIN NOSUPERUSER NOBYPASSRLS`, and it is not the table owner. Migrations run as the owner role.
 - Passwords are hashed with Argon2id (memoryCost 19456 KiB, timeCost 2, parallelism 1: the OWASP minimum), in WebAssembly so it runs on Workers. Hashes are standard PHC strings, so ones made by the earlier native library still verify. They are never logged.
 - Sessions use an opaque 32-byte random token. Only its SHA-256 hash is stored. The cookie is `__Host-mf_session`, `HttpOnly; Secure; SameSite=Lax; Path=/`. Sessions last 8 hours at most and end after 30 minutes idle. "Log out everywhere" revokes all of a user's sessions.
 - MFA (TOTP, 30s step, 6 digits) is required for `super_admin` and `owner`, and optional for `cmo` and `sales`. TOTP secrets are encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`.
@@ -44,7 +44,7 @@ app/                         Next.js routes, kept thin. They call module functio
   console/                   super admin console (Phase 1)
   app/                       business and sales workspace (Phases 2–3)
 components/ui/               design system (ported from the canvas)
-styles/mirofish.css          tokens and classes from docs/screens/design-css
+styles/proveandlaunch.css          tokens and classes from docs/screens/design-css
 modules/
   identity/                  users, sessions, passwords, MFA, invitations, permissions
   admin/                     businesses, platform overview, alerts, incidents, support access
@@ -125,7 +125,7 @@ Hard rules: nobody assigns their own role, a business always keeps at least one 
 ### Task 2.1: Database, roles and RLS helpers
 **Files:** `shared/db/migrations/0001_roles_and_helpers.sql`, `0002_identity.sql`, `0003_platform.sql`, `0004_admin_billing_integrations.sql`, `shared/db/migrate.ts`, `shared/db/client.ts`, `shared/db/tenant.ts`, `tests/db/rls.test.ts`
 **Produces:** `withTenant<T>(ctx: {tenantId: string; userId: string; role: Role}, fn: (q: Queryable) => Promise<T>): Promise<T>`, `withPlatform<T>(ctx: {userId: string}, fn): Promise<T>`, `withAnonymous<T>(fn)` (only security-definer functions work there).
-- [ ] Write `tests/db/rls.test.ts`. As tenant A, selecting from users, sessions, invitations, audit_log and credit_ledger returns only A's rows. Inserting a row with tenant B's id is rejected (`new row violates row-level security policy`). Updating B's row affects 0 rows. A tenant context can't read `integrations.*` or `admin.security_alerts` (0 rows). A platform context sees both tenants. An anonymous context sees 0 rows in every table. `mirofish_app` has `rolbypassrls = false` and owns no table. Every table in the four schemas has RLS forced, checked through `pg_class.relforcerowsecurity`, so a new table without RLS fails the test.
+- [ ] Write `tests/db/rls.test.ts`. As tenant A, selecting from users, sessions, invitations, audit_log and credit_ledger returns only A's rows. Inserting a row with tenant B's id is rejected (`new row violates row-level security policy`). Updating B's row affects 0 rows. A tenant context can't read `integrations.*` or `admin.security_alerts` (0 rows). A platform context sees both tenants. An anonymous context sees 0 rows in every table. `proveandlaunch_app` has `rolbypassrls = false` and owns no table. Every table in the four schemas has RLS forced, checked through `pg_class.relforcerowsecurity`, so a new table without RLS fails the test.
 - [ ] Run `npm test -- tests/db/rls.test.ts`. Expected: it fails (no schema yet).
 - [ ] Write the migrations and `withTenant` / `withPlatform`, which do BEGIN, `set_config(…, true)`, run fn, then COMMIT, or ROLLBACK if fn throws.
 - [ ] Run it again. Expected: it passes. Then commit.
@@ -150,8 +150,8 @@ Hard rules: nobody assigns their own role, a business always keeps at least one 
 
 ### Task 2.5: Audit log and events
 **Files:** `shared/security/audit.ts`, `shared/events/contracts.ts`, `shared/events/outbox.ts`, `tests/security/audit.test.ts`
-**Produces:** `audit(q, entry: AuditEntry)`, `publish(q, event: MiroFishEvent)`. Both take the transaction's `q`, so they commit or roll back with the change.
-- [ ] Tests: an audit row is written with actor, tenant, action, reason and ip. `mirofish_app` can't UPDATE or DELETE audit rows (permission denied). If the change rolls back, the audit row and the event roll back too. Tenant A can't read B's audit rows.
+**Produces:** `audit(q, entry: AuditEntry)`, `publish(q, event: ProveAndLaunchEvent)`. Both take the transaction's `q`, so they commit or roll back with the change.
+- [ ] Tests: an audit row is written with actor, tenant, action, reason and ip. `proveandlaunch_app` can't UPDATE or DELETE audit rows (permission denied). If the change rolls back, the audit row and the event roll back too. Tenant A can't read B's audit rows.
 - [ ] Run, implement, run, commit.
 
 ### Task 2.6: Request context and route guard
@@ -163,7 +163,7 @@ Hard rules: nobody assigns their own role, a business always keeps at least one 
 ## Step 3: Design system
 
 ### Task 3.1: Port the design CSS and build shared components
-**Files:** `styles/mirofish.css`, `app/layout.tsx` (fonts through `next/font`: Anton, Inter, JetBrains Mono), `components/ui/*.tsx`, `app/dev/components/page.tsx` (a gallery, dev only)
+**Files:** `styles/proveandlaunch.css`, `app/layout.tsx` (fonts through `next/font`: Anton, Inter, JetBrains Mono), `components/ui/*.tsx`, `app/dev/components/page.tsx` (a gallery, dev only)
 - [ ] Port `mf.css` + `sf.css` + the console (`.pc`) rules exactly. Build ConsoleShell, Button, Tag, Kpi/KpiRow, Panel, DataTable, EmptyState, ErrorState, LoadingState, PermissionDenied, ConfirmDialog (type-to-confirm + reason), Toast (with undo) and Field.
 - [ ] Render the gallery at 1440px and 375px. There should be no horizontal page scroll, focus rings should be visible, and contrast should be AA. Then commit.
 
@@ -199,7 +199,7 @@ Sign in, overview, Autopilot, prospect lists, Sales Floor and dialer, lead, inbo
 
 - **Build:** `npm run cf:build` runs `next build`, then OpenNext writes `.open-next/worker.js`. `wrangler.jsonc` points at `worker.ts`, which wraps it. `npm run cf:preview` runs it locally in workerd; `npm run cf:deploy` deploys.
 - **worker.ts** does three things: hands the precompiled Argon2id WebAssembly to `modules/identity/passwords.ts` (Workers can't compile WebAssembly at run time), sets `DATABASE_URL` from the Hyperdrive binding, and runs each request in its own database scope. A Postgres connection can't be shared between requests on Workers, so `getPool()` returns a small per-request pool there and one shared pool on Node.
-- **Database:** Supabase Postgres. The app connects as `mirofish_app` (not the Supabase `postgres` role, which bypasses RLS) through a Hyperdrive config: `npx wrangler hyperdrive create mirofish-db --connection-string=…`, then put its id in `wrangler.jsonc`. Migrations run from a machine or CI with `MIGRATION_DATABASE_URL`, never from the Worker.
+- **Database:** Supabase Postgres. The app connects as `proveandlaunch_app` (not the Supabase `postgres` role, which bypasses RLS) through a Hyperdrive config: `npx wrangler hyperdrive create proveandlaunch-db --connection-string=…`, then put its id in `wrangler.jsonc`. Migrations run from a machine or CI with `MIGRATION_DATABASE_URL`, never from the Worker.
 - **Secrets:** `npx wrangler secret put` for `CONTEXT_SIGNING_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (and `DATABASE_URL` if Hyperdrive isn't used). Plain settings go in `vars`.
 - **Stripe webhook:** verified with `constructEventAsync` (Web Crypto), which works on both runtimes. Point the Stripe endpoint at `https://<domain>/api/stripe/webhook`.
 - **Known limits:** `proxy.ts` runs as Node.js middleware, which OpenNext marks experimental on Cloudflare. It works in local workerd tests; recheck on each OpenNext upgrade. Background jobs will use Cloudflare Queues or Cron Triggers when the job queue lands.

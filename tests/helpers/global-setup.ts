@@ -3,13 +3,13 @@ import { migrate } from "../../shared/db/migrate";
 import { installContextKey } from "../../shared/db/context-key";
 
 const SU = process.env.TEST_SUPERUSER_URL ?? "postgres://postgres@localhost:54329/postgres";
-const DB = "mirofish_test";
+const DB = "proveandlaunch_test";
 
 export default async function setup() {
   await bootstrap({ superuserUrl: SU, database: DB, ownerPassword: "owner-test-pw", appPassword: "app-test-pw", dropExisting: true });
   const host = new URL(SU);
-  const ownerUrl = `postgres://mirofish_owner:owner-test-pw@${host.host}/${DB}`;
-  const appUrl = `postgres://mirofish_app:app-test-pw@${host.host}/${DB}`;
+  const ownerUrl = `postgres://proveandlaunch_owner:owner-test-pw@${host.host}/${DB}`;
+  const appUrl = `postgres://proveandlaunch_app:app-test-pw@${host.host}/${DB}`;
   await migrate(ownerUrl);
   await installContextKey(ownerUrl, Buffer.alloc(32, 9).toString("base64"));
   process.env.MIGRATION_DATABASE_URL = ownerUrl;

@@ -20,8 +20,8 @@ export async function bootstrap(opts: {
     for (const [role, pw, extra] of [
       // The owner runs migrations and owns security-definer functions, so it bypasses RLS.
       // It is never used by the running app.
-      ["mirofish_owner", opts.ownerPassword, " BYPASSRLS"],
-      ["mirofish_app", opts.appPassword, " NOCREATEDB NOCREATEROLE"],
+      ["proveandlaunch_owner", opts.ownerPassword, " BYPASSRLS"],
+      ["proveandlaunch_app", opts.appPassword, " NOCREATEDB NOCREATEROLE"],
     ] as const) {
       const exists = await su.query("select 1 from pg_roles where rolname = $1", [role]);
       if (exists.rowCount === 0) {
@@ -35,7 +35,7 @@ export async function bootstrap(opts: {
     }
     const db = await su.query("select 1 from pg_database where datname = $1", [opts.database]);
     if (db.rowCount === 0) {
-      await q(`CREATE DATABASE ${ident(opts.database)} OWNER mirofish_owner`);
+      await q(`CREATE DATABASE ${ident(opts.database)} OWNER proveandlaunch_owner`);
     }
   } finally {
     await su.end();
@@ -47,10 +47,13 @@ export async function bootstrap(opts: {
   await c.connect();
   try {
     await c.query("REVOKE ALL ON SCHEMA public FROM PUBLIC");
-    await c.query("GRANT USAGE ON SCHEMA public TO mirofish_owner, mirofish_app");
-    await c.query("GRANT CREATE ON SCHEMA public TO mirofish_owner");
+    await c.query("GRANT USAGE ON SCHEMA public TO proveandlaunch_owner, proveandlaunch_app");
+    await c.query("GRANT CREATE ON SCHEMA public TO proveandlaunch_owner");
     await c.query('CREATE EXTENSION IF NOT EXISTS citext');
     await c.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
+    // Same as Supabase, where citext and pgcrypto live in the "extensions" schema.
+    await c.query("ALTER ROLE proveandlaunch_owner SET search_path = public, extensions");
+    await c.query("ALTER ROLE proveandlaunch_app SET search_path = public, extensions");
   } finally {
     await c.end();
   }

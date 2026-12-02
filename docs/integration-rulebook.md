@@ -1,5 +1,5 @@
 
-## MiroFish Integration Rulebook
+## ProveAndLaunch Integration Rulebook
 
 No integration goes live until it passes every rule below and the checklist at the end is signed off. Not legal advice; have a lawyer confirm the legal sections before launch.
 
@@ -40,8 +40,8 @@ No integration goes live until it passes every rule below and the checklist at t
 
 ### 4. Technical rules
 - One adapter per provider, behind a shared contract; the rest of the app never calls a provider directly.
-- Normalize every response into MiroFish's own data model.
-- Cache-first: check MiroFish's data store before calling a provider, where the license allows caching.
+- Normalize every response into ProveAndLaunch's own data model.
+- Cache-first: check ProveAndLaunch's data store before calling a provider, where the license allows caching.
 - All calls run as background jobs with timeouts, retries with backoff, and rate limits below the provider's cap.
 - Circuit breaker: when a provider fails, fall back to another provider or cached data and alert the super admin.
 - Log every call: tenant, user, provider, cost, result, time. Never log secrets or full personal data.

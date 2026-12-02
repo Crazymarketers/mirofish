@@ -8,8 +8,8 @@ const inter = Inter({ weight: ["400", "500", "600", "700", "800"], subsets: ["la
 const jbm = JetBrains_Mono({ weight: ["400", "500", "600", "700"], subsets: ["latin"], variable: "--f-jbm", display: "swap" });
 
 export const metadata: Metadata = {
-  title: { default: "MiroFish", template: "%s · MiroFish" },
-  description: "MiroFish sales platform",
+  title: { default: "ProveAndLaunch", template: "%s · ProveAndLaunch" },
+  description: "ProveAndLaunch sales platform",
   robots: { index: false, follow: false },
 };
 

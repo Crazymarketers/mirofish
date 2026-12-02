@@ -1,4 +1,4 @@
-/* MiroFish Sales — additions on top of mf.css */
+/* ProveAndLaunch Sales — additions on top of mf.css */
 .app.v3 .side{flex-basis:228px}
 .nav-group{font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#7D7D74;padding:14px 10px 4px}
 .side.collapsed .nav-group{display:none}

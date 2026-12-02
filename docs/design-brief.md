@@ -1,9 +1,9 @@
 
-## MiroFish Design Brief for Claude
+## ProveAndLaunch Design Brief for Claude
 
 ### Before you start
 - Turn on these skills in Settings: Design (Anthropic), audit-suite (includes emil-design-engineering, make-interfaces-feel-better, web-animation-design), VectorLab UI/UX Skills, Superpowers.
-- Open the existing MiroFish artifact in the same chat, so Claude can see the current sales design.
+- Open the existing ProveAndLaunch artifact in the same chat, so Claude can see the current sales design.
 - Paste everything below the line as one message.
 - Ask Claude to plan first, then design one interface at a time: Admin → Research/CMO → Sales → Owner.
 
@@ -13,11 +13,11 @@ You are a principal product designer working at the level of Linear, Stripe and 
 
 ### Keep what exists
 
-The current MiroFish sales interface in this chat is approved. Keep its layout, visual language, colors, type and component style. Every new interface must look like the same product. Extend the sales design; do not redesign it unless something breaks the rules below.
+The current ProveAndLaunch sales interface in this chat is approved. Keep its layout, visual language, colors, type and component style. Every new interface must look like the same product. Extend the sales design; do not redesign it unless something breaks the rules below.
 
 ### The product
 
-MiroFish is one platform that closes the loop between research and revenue for businesses that already have revenue:
+ProveAndLaunch is one platform that closes the loop between research and revenue for businesses that already have revenue:
 
 Test the idea → find the real buyers → run the ads → sell → learn → test again.
 - Idea model: a business tests a new product or offer on an AI-simulated audience. It gets a verdict, a score, reasons, objections, and suggestions on how to make it work, plus the best target segments.

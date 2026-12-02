@@ -74,7 +74,7 @@ describe("team", () => {
       .toEqual({ ok: false, error: "This person is already on your team. Use another email.", field: "email" });
     const outsider = (await db<{ email: string }>("select email from identity.users where id = $1", [other.userId]))[0].email;
     expect(await B.inviteMember(owner, meta, { name: "X", email: outsider, role: "sales" }))
-      .toEqual({ ok: false, error: "This email already has a MiroFish account. Use another email.", field: "email" });
+      .toEqual({ ok: false, error: "This email already has a ProveAndLaunch account. Use another email.", field: "email" });
     // Only Sales is offered, as drawn: an owner can't create another owner.
     expect(await B.inviteMember(owner, meta, { name: "X", email: mail(), role: "owner" as "sales" })).toMatchObject({ ok: false });
   });
@@ -116,7 +116,7 @@ describe("team", () => {
   });
 
   it("never removes the owner or the person themselves", async () => {
-    expect(await B.removeMember(owner, meta, { id: owner.userId })).toEqual({ ok: false, error: "You can’t remove yourself. Only MiroFish can change who the owner is." });
+    expect(await B.removeMember(owner, meta, { id: owner.userId })).toEqual({ ok: false, error: "You can’t remove yourself. Only ProveAndLaunch can change who the owner is." });
   });
 
   it("resets access: signs them out everywhere and emails a new link", async () => {
@@ -148,7 +148,7 @@ describe("settings", () => {
     expect(await B.saveSettings(owner, meta, { signOutAfter: "24 hours" })).toMatchObject({ ok: false });
     expect(await B.saveSettings(owner, meta, { website: "javascript:alert(1)" })).toEqual({ ok: false, error: "Enter a web address like https://business.com.", field: "website" });
     const taken = (await db<{ name: string }>("select name from identity.tenants where id = $1", [other.tenantId]))[0].name;
-    expect(await B.saveSettings(owner, meta, { name: taken })).toEqual({ ok: false, error: "A business with this name already uses MiroFish. Add your city or trading name.", field: "name" });
+    expect(await B.saveSettings(owner, meta, { name: taken })).toEqual({ ok: false, error: "A business with this name already uses ProveAndLaunch. Add your city or trading name.", field: "name" });
   });
 
   it("turning two-step sign-in off needs the business name typed", async () => {
@@ -187,7 +187,7 @@ describe("billing", () => {
 
   it("says payments aren't connected when there's no Stripe key, and charges nothing", async () => {
     setStripeClient(null);
-    expect(await B.startCheckout(owner, meta, { kind: "credits", credits: 1000 })).toEqual({ ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask MiroFish to connect them." });
+    expect(await B.startCheckout(owner, meta, { kind: "credits", credits: 1000 })).toEqual({ ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask ProveAndLaunch to connect them." });
   });
 
   describe("with Stripe (stand-in client)", () => {

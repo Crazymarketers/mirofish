@@ -49,8 +49,8 @@ export async function startSignup(input: { name: string; email: string; password
 
 function mailCode(email: string, code: string) {
   return sendMail({
-    to: email, subject: `${code} is your MiroFish code`,
-    text: `Your code is ${code}. It works for ${SIGNUP.codeMinutes} minutes.\n\nIf you didn’t try to create a MiroFish account, ignore this email.`,
+    to: email, subject: `${code} is your ProveAndLaunch code`,
+    text: `Your code is ${code}. It works for ${SIGNUP.codeMinutes} minutes.\n\nIf you didn’t try to create a ProveAndLaunch account, ignore this email.`,
   });
 }
 

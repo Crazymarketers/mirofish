@@ -1,5 +1,5 @@
 /**
- * The one contract every provider adapter implements. The rest of MiroFish calls these functions and never
+ * The one contract every provider adapter implements. The rest of ProveAndLaunch calls these functions and never
  * a provider SDK directly, so providers can be swapped by routing without touching features.
  * Phase 1 uses health(); Phase 3 adds the prospect functions (findCompanies, findContacts, enrichContact).
  */

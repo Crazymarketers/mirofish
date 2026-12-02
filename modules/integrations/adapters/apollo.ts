@@ -10,7 +10,7 @@ import type { LiveAdapter, LiveEnriched, Sync } from "../live-contract";
  *  - findContacts   → POST /mixed_people/api_search     (no credits; last names come back shortened, no emails)
  *  - enrichContact  → POST /people/match                (1 credit when an email or details come back; phones need a webhook, so not asked for)
  *  - sync           → POST /usage_stats/credit_usage_stats and /usage_stats/api_usage_stats (no credits)
- * Everything Apollo returns is untrusted: it is validated, trimmed and mapped into MiroFish's own model here.
+ * Everything Apollo returns is untrusted: it is validated, trimmed and mapped into ProveAndLaunch's own model here.
  */
 
 export const APOLLO_BASE = "https://api.apollo.io/api/v1";

@@ -50,7 +50,7 @@ alter table identity.password_resets force row level security;
 
 create or replace function identity.signup_start(p_email text, p_name text, p_hash text, p_code_hash text, p_token_hash text, p_ip text,
   p_code_minutes int, p_flow_hours int, p_max_per_ip int)
-returns text language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+returns text language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 begin
   if exists (select 1 from identity.users where email = lower(trim(p_email))::citext) then return 'exists'; end if;
   if (select count(*) from identity.signups where ip = p_ip and created_at > now() - interval '1 hour') >= p_max_per_ip then return 'limited'; end if;
@@ -62,13 +62,13 @@ end $$;
 
 create or replace function identity.signup_check(p_token_hash text)
 returns table (id uuid, email text, name text, verified boolean, completed boolean, live boolean)
-language sql stable security definer set search_path = pg_catalog, public as $$
+language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select id, email::text, name, verified_at is not null, completed_at is not null, expires_at > now()
   from identity.signups where token_hash = p_token_hash
 $$;
 
 create or replace function identity.signup_verify(p_token_hash text, p_code_hash text, p_max int)
-returns text language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+returns text language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare s identity.signups;
 begin
   select * into s from identity.signups where token_hash = p_token_hash for update;
@@ -85,7 +85,7 @@ begin
 end $$;
 
 create or replace function identity.signup_newcode(p_token_hash text, p_code_hash text, p_code_minutes int, p_max_sends int, p_cooldown_seconds int)
-returns text language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+returns text language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare s identity.signups;
 begin
   select * into s from identity.signups where token_hash = p_token_hash for update;
@@ -102,7 +102,7 @@ end $$;
 create or replace function identity.signup_complete(p_token_hash text, p_business text, p_slug text, p_industry text, p_team_size text,
   p_plan_key text, p_plan_id uuid, p_seats int, p_invite_email text, p_invite_token_hash text)
 returns table (status text, tenant_id uuid, user_id uuid, invitation_id uuid)
-language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare s identity.signups; t uuid; u uuid; i uuid;
 begin
   select * into s from identity.signups where token_hash = p_token_hash for update;
@@ -130,7 +130,7 @@ end $$;
 -- Invitations: what the join page shows, and accepting one.
 create or replace function identity.invitation_lookup(p_token_hash text)
 returns table (id uuid, tenant_id uuid, business text, email text, name text, role text, state text)
-language sql stable security definer set search_path = pg_catalog, public as $$
+language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select i.id, i.tenant_id, t.name, i.email::text, coalesce(i.name, u.name, ''), i.role,
     case when i.accepted_at is not null then 'accepted' when i.revoked_at is not null then 'revoked'
          when i.expires_at <= now() then 'expired' when t.status <> 'active' then 'closed' else 'open' end
@@ -141,7 +141,7 @@ $$;
 
 create or replace function identity.invitation_accept(p_token_hash text, p_name text, p_hash text)
 returns table (status text, user_id uuid, tenant_id uuid, role text)
-language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare i identity.invitations; u uuid; tstatus text;
 begin
   select * into i from identity.invitations where token_hash = p_token_hash for update;
@@ -167,7 +167,7 @@ end $$;
 -- Password resets. A request for an unknown email does nothing and looks the same to the caller.
 create or replace function identity.reset_request(p_email text, p_token_hash text, p_minutes int, p_max_per_hour int)
 returns table (user_id uuid, name text, email text)
-language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare usr identity.users;
 begin
   select * into usr from identity.users where identity.users.email = lower(trim(p_email))::citext
@@ -180,14 +180,14 @@ end $$;
 
 create or replace function identity.reset_lookup(p_token_hash text)
 returns table (email text, live boolean)
-language sql stable security definer set search_path = pg_catalog, public as $$
+language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select u.email::text, (r.used_at is null and r.expires_at > now() and u.status = 'active')
   from identity.password_resets r join identity.users u on u.id = r.user_id where r.token_hash = p_token_hash
 $$;
 
 create or replace function identity.reset_complete(p_token_hash text, p_hash text)
 returns table (user_id uuid, tenant_id uuid, role text)
-language plpgsql volatile security definer set search_path = pg_catalog, public as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
 declare r identity.password_resets; usr identity.users;
 begin
   select * into r from identity.password_resets where token_hash = p_token_hash for update;
@@ -200,15 +200,15 @@ begin
   return query select usr.id, usr.tenant_id, usr.role;
 end $$;
 
--- Business names are unique across MiroFish, but a member can only see their own business.
+-- Business names are unique across ProveAndLaunch, but a member can only see their own business.
 create or replace function identity.tenant_name_taken(p_name text, p_except uuid)
-returns boolean language sql stable security definer set search_path = pg_catalog, public as $$
+returns boolean language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select exists (select 1 from identity.tenants where lower(name) = lower(trim(p_name)) and status <> 'deleted' and id is distinct from p_except)
 $$;
 
--- Emails are unique across MiroFish; an owner inviting someone can't see other businesses' people.
+-- Emails are unique across ProveAndLaunch; an owner inviting someone can't see other businesses' people.
 create or replace function identity.email_in_use(p_email text)
-returns boolean language sql stable security definer set search_path = pg_catalog, public as $$
+returns boolean language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select exists (select 1 from identity.users where email = lower(trim(p_email))::citext)
 $$;
 
@@ -217,7 +217,7 @@ drop function identity.login_lookup(text);
 create function identity.login_lookup(p_email text)
 returns table (id uuid, tenant_id uuid, role text, name text, password_hash text, mfa_enabled boolean, mfa_secret_enc text,
                status text, locked_until timestamptz, tenant_status text, tenant_require_mfa boolean)
-language sql stable security definer set search_path = pg_catalog, public as $$
+language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select u.id, u.tenant_id, u.role, u.name, u.password_hash, u.mfa_enabled, u.mfa_secret_enc, u.status, u.locked_until, t.status, coalesce(t.require_mfa, false)
   from identity.users u left join identity.tenants t on t.id = u.tenant_id
   where u.email = lower(trim(p_email))::citext
@@ -225,7 +225,7 @@ $$;
 
 -- Sessions never outlive the business's "Sign people out after" setting.
 create or replace function identity.create_session(p_user_id uuid, p_token_hash text, p_mfa_passed boolean, p_ip text, p_ua text, p_expires timestamptz)
-returns uuid language sql volatile security definer set search_path = pg_catalog, public as $$
+returns uuid language sql volatile security definer set search_path = pg_catalog, public, extensions as $$
   insert into identity.sessions(tenant_id, user_id, token_hash, mfa_passed, ip, user_agent, expires_at)
   select u.tenant_id, u.id, p_token_hash, p_mfa_passed, p_ip, p_ua,
          least(p_expires, now() + make_interval(hours => coalesce(t.session_hours, 8)))
@@ -244,11 +244,11 @@ grant execute on function identity.signup_start(text,text,text,text,text,text,in
   identity.touch_session(uuid), identity.revoke_session_by_hash(text), identity.mark_login(uuid), identity.last_login(uuid),
   identity.revoke_all_sessions(uuid), identity.mfa_state(uuid), identity.set_mfa_secret(uuid,text), identity.use_mfa_step(uuid,bigint),
   identity.replace_recovery_codes(uuid,text[]), identity.use_recovery_code(uuid,text), identity.code_failed(uuid,int,int)
-  to mirofish_app;
+  to proveandlaunch_app;
 
 -- ---------- business: how the business looks to its customers ----------
 create schema if not exists business;
-grant usage on schema business to mirofish_app;
+grant usage on schema business to proveandlaunch_app;
 
 create table business.settings (
   tenant_id uuid primary key references identity.tenants(id),
@@ -261,7 +261,7 @@ alter table business.settings enable row level security;
 alter table business.settings force row level security;
 create policy tenant_isolation on business.settings using (app.is_platform() or tenant_id = app.current_tenant())
   with check (app.is_platform() or tenant_id = app.current_tenant());
-grant select, insert, update on business.settings to mirofish_app;
+grant select, insert, update on business.settings to proveandlaunch_app;
 
 -- ---------- billing: Stripe customer, invoices, checkouts ----------
 create table billing.accounts (
@@ -311,11 +311,11 @@ create table billing.stripe_events (
 
 -- Stripe tells us the customer; the webhook needs the business before it has a context.
 create or replace function billing.tenant_for_customer(p_customer text)
-returns uuid language sql stable security definer set search_path = pg_catalog, public as $$
+returns uuid language sql stable security definer set search_path = pg_catalog, public, extensions as $$
   select tenant_id from billing.accounts where stripe_customer_id = p_customer
 $$;
 revoke execute on function billing.tenant_for_customer(text) from public;
-grant execute on function billing.tenant_for_customer(text) to mirofish_app;
+grant execute on function billing.tenant_for_customer(text) to proveandlaunch_app;
 
 -- A purchase is credited once, however many times Stripe or the return page reports it.
 alter table billing.credit_ledger add column ref text;
@@ -330,5 +330,5 @@ begin
     execute format('create policy tenant_isolation on %s using (app.is_platform() or tenant_id = app.current_tenant()) with check (app.is_platform() or tenant_id = app.current_tenant())', t);
   end loop;
 end $$;
-grant select, insert, update on billing.accounts, billing.invoices, billing.checkout_sessions to mirofish_app;
-grant select, insert on billing.stripe_events to mirofish_app;
+grant select, insert, update on billing.accounts, billing.invoices, billing.checkout_sessions to proveandlaunch_app;
+grant select, insert on billing.stripe_events to proveandlaunch_app;

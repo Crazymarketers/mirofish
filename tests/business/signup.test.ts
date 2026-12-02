@@ -143,6 +143,6 @@ describe("set up the business", () => {
     await makeTenant(taken);
     const { token } = await verified();
     expect(await completeSignup(token, { business: taken.toUpperCase(), industry: "Retail", teamSize: "Just me", inviteEmail: null }, meta))
-      .toEqual({ status: "invalid", errors: { business: "A business with this name already uses MiroFish. Add your city or trading name." } });
+      .toEqual({ status: "invalid", errors: { business: "A business with this name already uses ProveAndLaunch. Add your city or trading name." } });
   });
 });

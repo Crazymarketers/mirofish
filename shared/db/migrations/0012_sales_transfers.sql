@@ -18,4 +18,4 @@ create index on sales.transfers(tenant_id, created_at desc);
 alter table sales.transfers enable row level security;
 alter table sales.transfers force row level security;
 create policy tenant_isolation on sales.transfers using (app.is_platform() or tenant_id = app.current_tenant()) with check (app.is_platform() or tenant_id = app.current_tenant());
-grant select, insert, update on sales.transfers to mirofish_app;
+grant select, insert, update on sales.transfers to proveandlaunch_app;

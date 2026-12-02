@@ -42,6 +42,6 @@ create policy outbox_update on platform.events_outbox for update using (app.is_p
 create policy outbox_insert on platform.events_outbox for insert
   with check (app.has_context() and (app.is_platform() or (tenant_id is not null and tenant_id = app.current_tenant())));
 
-grant select, insert on platform.audit_log to mirofish_app;
-grant select, insert, update on platform.events_outbox to mirofish_app;
-grant usage on sequence platform.audit_log_id_seq, platform.events_outbox_id_seq to mirofish_app;
+grant select, insert on platform.audit_log to proveandlaunch_app;
+grant select, insert, update on platform.events_outbox to proveandlaunch_app;
+grant usage on sequence platform.audit_log_id_seq, platform.events_outbox_id_seq to proveandlaunch_app;
