@@ -51,6 +51,10 @@ export type EventPayloads = {
   "deal.lost": { dealId: string; reason: string };
   "leads.transferred": { transferId: string; from: string; to: string; count: number };
   "leads.transfer_undone": { transferId: string; count: number };
+  // AI sales assistant
+  "ai.suggestion_created": { suggestionId: string; leadId: string; kind: string };
+  "ai.draft_approved": { suggestionId: string; leadId: string; kind: string };
+  "ai.draft_rejected": { suggestionId: string; leadId: string; kind: string };
 };
 
 export type EventType = keyof EventPayloads;

@@ -1,6 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import * as S from "@/modules/sales";
+import * as AI from "@/modules/ai";
 import { can } from "@/modules/identity/permissions";
 import { requireActor, requestMeta } from "@/shared/security/request-context";
 
@@ -22,6 +23,15 @@ async function act(fn: (a: NonNullable<Awaited<ReturnType<typeof actor>>>, m: S.
   revalidatePath("/sales", "layout");
   return r;
 }
+
+// AI sales assistant. Generating only stores a suggestion; approving logs it on the lead. Nothing is sent from here.
+const lean = (r: AI.Result<AI.Suggestion>): S.Result<unknown> => (r.ok ? { ok: true, message: r.message, data: { id: r.data.id } } : r);
+export async function prepareCall(i: { leadId: string }) { return act(async (a, m) => lean(await AI.prepareCall(a, m, i))); }
+export async function draftFollowUp(i: { leadId: string }) { return act(async (a, m) => lean(await AI.draftFollowUp(a, m, i))); }
+export async function summarizeMeeting(i: { leadId: string; notes: string }) { return act(async (a, m) => lean(await AI.summarizeMeeting(a, m, i))); }
+export async function approveFollowUp(i: { suggestionId: string; subject: string; body: string }) { return act((a, m) => AI.approveFollowUp(a, m, i)); }
+export async function approveSummary(i: Parameters<typeof AI.approveSummary>[2]) { return act((a, m) => AI.approveSummary(a, m, i)); }
+export async function rejectSuggestion(i: { suggestionId: string }) { return act((a, m) => AI.rejectSuggestion(a, m, i)); }
 
 export async function revealContact(i: { contactId: string }) { return act((a, m) => S.revealContact(a, m, i)); }
 export async function addToList(i: Parameters<typeof S.addToList>[2]) { return act((a, m) => S.addToList(a, m, i)); }

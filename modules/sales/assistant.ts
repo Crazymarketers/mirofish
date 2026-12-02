@@ -1,0 +1,40 @@
+import "server-only";
+import type { Queryable } from "@/shared/db/client";
+import { UserError } from "./common";
+import { ownLead } from "./leads";
+import * as R from "./repo";
+import type { ActivityRow, CompanyRow, LeadRow, Signal } from "./repo";
+
+/**
+ * What the assistant (modules/ai) may read about leads, always inside the caller's business transaction (RLS) and
+ * only for leads this person may work: their own, or anyone's for the owner. The ai module never queries sales tables.
+ */
+export type Who = { q: Queryable; tenantId: string; userId: string; isOwner: boolean };
+export type LeadFacts = { lead: LeadRow; company: CompanyRow | null; activity: ActivityRow[] };
+export type HotInput = { lead: LeadRow; signals: Signal[]; recent: { kind: string; outcome: string | null; at: Date }[] };
+
+/** One lead with its company and latest activity, or the reason it can't be used. */
+export async function leadFacts(c: Who, leadId: string): Promise<LeadFacts | { error: string }> {
+  try {
+    const lead = (await ownLead(c, leadId, { forWrite: true }))!;
+    const found = await R.getCompany(c.q, c.tenantId, lead.companyId);
+    return { lead, company: found && R.publicCompany(found), activity: await R.activityFor(c.q, c.tenantId, lead.id, 12) };
+  } catch (e) {
+    if (e instanceof UserError) return { error: e.message };
+    throw e;
+  }
+}
+
+/** Open leads this person works, with their company signals and the last 14 days of activity, for hot-lead flags. */
+export async function openLeadSignals(c: Who): Promise<HotInput[]> {
+  const leads = (await R.leads(c.q, c.tenantId, c.isOwner ? null : c.userId)).filter((l) => l.stage !== "won" && l.stage !== "lost");
+  if (!leads.length) return [];
+  const since = new Date(Date.now() - 14 * 86400000);
+  const ids = leads.map((l) => l.id);
+  const acts = (await c.q.query<{ lead_id: string; kind: string; outcome: string | null; at: Date }>(
+    "select lead_id, kind, outcome, at from sales.activities where tenant_id = $1 and lead_id = any($2::uuid[]) and at >= $3 order by at desc", [c.tenantId, ids, since])).rows;
+  const sig = (await c.q.query<{ id: string; signals: Signal[] }>(
+    "select l.id, co.signals from sales.leads l join sales.companies co on co.id = l.company_id where l.tenant_id = $1 and l.id = any($2::uuid[])", [c.tenantId, ids])).rows;
+  const signals = new Map(sig.map((r) => [r.id, r.signals ?? []]));
+  return leads.map((lead) => ({ lead, signals: signals.get(lead.id) ?? [], recent: acts.filter((a) => a.lead_id === lead.id).map((a) => ({ kind: a.kind, outcome: a.outcome, at: a.at })) }));
+}

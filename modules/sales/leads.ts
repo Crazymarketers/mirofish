@@ -15,7 +15,7 @@ export const STAGE_LABEL: Record<Stage, string> = { new: "New", contacted: "Cont
 export const KIND_LABEL: Record<string, string> = { call: "Call", email: "Email", meeting: "Meeting", text: "Text", note: "Note", stage: "Stage change" };
 
 /** A salesperson works their own leads; the owner sees and works everyone's. */
-async function ownLead(c: Ctx, leadId: string, opts: { forWrite?: boolean } = {}): Promise<LeadRow | null> {
+export async function ownLead(c: Ctx, leadId: string, opts: { forWrite?: boolean } = {}): Promise<LeadRow | null> {
   const id = Id("That lead no longer exists.").safeParse(leadId);
   if (!id.success) return opts.forWrite ? refuse("That lead no longer exists.") : null;
   const l = await R.getLead(c.q, c.tenantId, id.data);
@@ -52,19 +52,29 @@ const forward = (from: Stage, to: Stage) => ORDER.indexOf(to) > ORDER.indexOf(fr
 
 /** Logs a call, email, meeting, text or note, with an optional outcome tag and next step. */
 export function logActivity(actor: Actor, meta: Meta, input: z.input<typeof Activity>): Promise<Result<undefined>> {
-  return run(actor, "sales.workspace", async (c) => {
-    const a = Activity.parse(input);
-    if (a.notes.length > 2000) refuse("Keep notes under 2,000 characters.", "notes");
-    const l = (await ownLead(c, a.leadId, { forWrite: true }))!;
-    const outcome = a.outcome ?? null;
-    await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: a.kind, outcome, notes: a.notes.trim() });
-    const next: Stage | undefined = a.kind === "meeting" && forward(l.stage, "meeting") ? "meeting" : a.kind !== "note" && l.stage === "new" ? "contacted" : undefined;
-    await R.updateLead(c.q, c.tenantId, l.id, { stage: next, lastOutcome: outcome ?? undefined, nextStep: a.nextStep, nextAt: a.nextAt === undefined ? undefined : a.nextAt ? new Date(a.nextAt) : null });
-    if (a.kind === "call") await publish(c.q, { type: "call.logged", payload: { leadId: l.id, outcome: outcome ?? "none" } });
-    if (a.kind === "meeting" && a.nextAt) await publish(c.q, { type: "meeting.booked", payload: { leadId: l.id, meetingId: `${l.id}:${a.nextAt}`, at: a.nextAt } });
-    if (outcome) await publish(c.q, { type: "outcome.tagged", payload: { leadId: l.id, tag: outcome } });
-    return ok(undefined, outcome ? `${KIND_LABEL[a.kind]} logged · ${OUTCOME_LABEL[outcome]}` : `${KIND_LABEL[a.kind]} logged`);
-  });
+  return run(actor, "sales.workspace", async (c) => ok(undefined, await applyActivity(c, input)));
+}
+
+/**
+ * The same, inside the caller's transaction, for another module acting for this person (the assistant logging an
+ * approved follow-up or meeting summary). The caller has checked the sales workspace permission; ownership is checked here.
+ */
+export function logActivityIn(c: Ctx, input: z.input<typeof Activity>): Promise<string> {
+  return applyActivity(c, input);
+}
+
+async function applyActivity(c: Ctx, input: z.input<typeof Activity>): Promise<string> {
+  const a = Activity.parse(input);
+  if (a.notes.length > 2000) refuse("Keep notes under 2,000 characters.", "notes");
+  const l = (await ownLead(c, a.leadId, { forWrite: true }))!;
+  const outcome = a.outcome ?? null;
+  await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: a.kind, outcome, notes: a.notes.trim() });
+  const next: Stage | undefined = a.kind === "meeting" && forward(l.stage, "meeting") ? "meeting" : a.kind !== "note" && l.stage === "new" ? "contacted" : undefined;
+  await R.updateLead(c.q, c.tenantId, l.id, { stage: next, lastOutcome: outcome ?? undefined, nextStep: a.nextStep, nextAt: a.nextAt === undefined ? undefined : a.nextAt ? new Date(a.nextAt) : null });
+  if (a.kind === "call") await publish(c.q, { type: "call.logged", payload: { leadId: l.id, outcome: outcome ?? "none" } });
+  if (a.kind === "meeting" && a.nextAt) await publish(c.q, { type: "meeting.booked", payload: { leadId: l.id, meetingId: `${l.id}:${a.nextAt}`, at: a.nextAt } });
+  if (outcome) await publish(c.q, { type: "outcome.tagged", payload: { leadId: l.id, tag: outcome } });
+  return outcome ? `${KIND_LABEL[a.kind]} logged · ${OUTCOME_LABEL[outcome]}` : `${KIND_LABEL[a.kind]} logged`;
 }
 
 const Move = z.object({

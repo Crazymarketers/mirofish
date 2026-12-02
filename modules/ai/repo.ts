@@ -1,0 +1,45 @@
+import type { Queryable } from "@/shared/db/client";
+
+/** The ai module's own table. Every query runs inside the caller's business transaction (RLS). */
+export type Kind = "brief" | "follow_up" | "summary";
+export type Status = "ready" | "draft" | "approved" | "rejected";
+export type SourceRef = { id: string; label: string; kind: string };
+export type Row = { id: string; leadId: string; userId: string; kind: Kind; status: Status; content: Record<string, unknown>; sources: SourceRef[];
+  flags: { id: string; label: string }[]; engine: "demo" | "live"; credits: number; createdAt: Date; decidedAt: Date | null };
+
+type Db = { id: string; lead_id: string; user_id: string; kind: Kind; status: Status; content: Record<string, unknown>; sources: SourceRef[]; flags: { id: string; label: string }[];
+  engine: "demo" | "live"; credits: number; created_at: Date; decided_at: Date | null };
+const toRow = (r: Db): Row => ({ id: r.id, leadId: r.lead_id, userId: r.user_id, kind: r.kind, status: r.status, content: r.content, sources: r.sources, flags: r.flags,
+  engine: r.engine, credits: r.credits, createdAt: r.created_at, decidedAt: r.decided_at });
+
+export async function insert(q: Queryable, tenantId: string, s: { leadId: string; userId: string; kind: Kind; status: Status; content: unknown; sources: SourceRef[]; flags: unknown; engine: string; credits: number }): Promise<Row> {
+  const r = await q.query<Db>(`insert into ai.suggestions(tenant_id, lead_id, user_id, kind, status, content, sources, flags, engine, credits)
+    values ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9,$10) returning *`,
+    [tenantId, s.leadId, s.userId, s.kind, s.status, JSON.stringify(s.content), JSON.stringify(s.sources), JSON.stringify(s.flags), s.engine, s.credits]);
+  return toRow(r.rows[0]);
+}
+
+export async function get(q: Queryable, tenantId: string, id: string): Promise<Row | null> {
+  const r = await q.query<Db>("select * from ai.suggestions where tenant_id = $1 and id = $2", [tenantId, id]);
+  return r.rows[0] ? toRow(r.rows[0]) : null;
+}
+
+/** Moves a draft on; only from draft, so two approvals can't both win. */
+export async function decide(q: Queryable, tenantId: string, id: string, status: "approved" | "rejected", by: string, content?: unknown): Promise<boolean> {
+  const r = await q.query(`update ai.suggestions set status = $3, decided_by = $4, decided_at = now(), content = coalesce($5::jsonb, content)
+    where tenant_id = $1 and id = $2 and status = 'draft'`, [tenantId, id, status, by, content === undefined ? null : JSON.stringify(content)]);
+  return (r.rowCount ?? 0) === 1;
+}
+
+export async function latestFor(q: Queryable, tenantId: string, leadId: string): Promise<Row[]> {
+  return (await q.query<Db>(`select distinct on (kind) * from ai.suggestions where tenant_id = $1 and lead_id = $2 and status <> 'rejected'
+    order by kind, created_at desc`, [tenantId, leadId])).rows.map(toRow);
+}
+
+export async function drafts(q: Queryable, tenantId: string, userId: string, limit = 20): Promise<Row[]> {
+  return (await q.query<Db>("select * from ai.suggestions where tenant_id = $1 and user_id = $2 and status = 'draft' order by created_at desc limit $3", [tenantId, userId, limit])).rows.map(toRow);
+}
+
+export async function countSince(q: Queryable, tenantId: string, userId: string, since: Date): Promise<number> {
+  return (await q.query<{ n: number }>("select count(*)::int n from ai.suggestions where tenant_id = $1 and user_id = $2 and created_at >= $3", [tenantId, userId, since])).rows[0].n;
+}

@@ -24,6 +24,7 @@ const TENANT_TABLES = [
   "sales.activities",
   "sales.setup",
   "sales.transfers",
+  "ai.suggestions",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",

@@ -4,12 +4,13 @@ import { useRef, useState, type FormEvent } from "react";
 import { useRun } from "@/components/console/useRun";
 import { STAGES, stageLabel, useStageMove } from "@/components/sales/StageMove";
 import { logActivity, reassignLead } from "../../actions";
+import { AssistantPanel, type AssistantData } from "./AssistantPanel";
 
 type Lead = { id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; stage: string; valueCents: number;
-  nextStep: string; nextAt: string; overdue: boolean; owner: string; ownerId: string; lastOutcome: string; size: string; signals: string[]; website: string | null };
+  nextStep: string; nextAt: string; overdue: boolean; owner: string; ownerId: string; lastOutcome: string; size: string; signals: string[]; website: string | null; insight: string; hot: string };
 const KINDS: [string, string][] = [["call", "Call"], ["email", "Email"], ["meeting", "Meeting"], ["text", "Text"], ["note", "Note"]];
 
-export function LeadView({ lead, history, outcomes, team }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[] }) {
+export function LeadView({ lead, history, outcomes, team, assistant }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[]; assistant: AssistantData }) {
   const { run, fire, pending } = useRun();
   const { move, drawer } = useStageMove();
   const form = useRef<HTMLFormElement>(null);
@@ -44,6 +45,7 @@ export function LeadView({ lead, history, outcomes, team }: { lead: Lead; histor
         <span className="tag">{stageLabel(lead.stage)}</span>
         <span className="tag">Owner: {lead.owner}</span>
         {lead.lastOutcome && <span className="tag lime">Last outcome: {lead.lastOutcome}</span>}
+        {lead.hot && <span className="tag ink" title={lead.hot}>Hot lead<span className="sr-only">: {lead.hot}</span></span>}
         <span className="sp" style={{ flex: 1 }} />
         <button type="button" className="btn sm lime" onClick={() => focusLog("call")}>Log a call</button>
         <button type="button" className="btn sm" onClick={() => focusLog("note")}>Schedule follow-up</button>
@@ -74,6 +76,7 @@ export function LeadView({ lead, history, outcomes, team }: { lead: Lead; histor
           <span className="tag ink" style={{ alignSelf: "flex-start" }}>Signals</span>
           {lead.signals.length ? <ul className="small" style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6 }}>{lead.signals.map((s) => <li key={s}>{s}</li>)}</ul>
             : <p className="small" style={{ margin: 0 }}>No recent signals. Use what you know about {lead.company}.</p>}
+          {lead.insight && <><span className="tag lime" style={{ alignSelf: "flex-start" }}>Research insight</span><p className="small" style={{ margin: 0 }}>{lead.insight}</p></>}
         </section>
         <section className="card" aria-labelledby="c-next">
           <h2 id="c-next">Next step</h2>
@@ -81,6 +84,8 @@ export function LeadView({ lead, history, outcomes, team }: { lead: Lead; histor
           {lead.nextAt && <span className={lead.overdue ? "tag alert" : "tag lime"} style={{ alignSelf: "flex-start" }}>{lead.nextAt}</span>}
         </section>
       </div>
+
+      <AssistantPanel leadId={lead.id} data={assistant} outcomes={outcomes} />
 
       <form ref={form} className="card" onSubmit={submit} noValidate aria-labelledby="c-log" style={{ scrollMarginTop: 80 }}>
         <h2 id="c-log">Log what happened</h2>
