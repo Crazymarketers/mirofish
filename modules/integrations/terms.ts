@@ -22,7 +22,9 @@ export const TERMS: Record<string, DataTerms> = {
   // Apollo terms read 2026-12-02 (apollo.io/terms, apollo.io/terms/api): internal business use only; no sharing, sublicensing or
   // integrating the API into a product without Apollo's authorisation; no caching or retention clause. Not confirmed for resale.
   apollo: { confirmed: false, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90,
-    note: "Unconfirmed: needs an Apollo partner or reseller agreement before go-live. Data stays with the business that requested it." },
+    // Decision 2026-12-02: the platform owner uses Apollo for their own business only, which the standard terms allow.
+    // A partner or reseller agreement is needed before any other business is routed to Apollo.
+    note: "Owner's own internal use only. Needs an Apollo partner or reseller agreement before other businesses use it. Data stays with the business that requested it." },
 };
 
 /** Unknown providers get the strictest reading: nothing is reused. */
