@@ -9,7 +9,8 @@ export const metadata: Metadata = { title: "Company" };
 
 /** Design: flow-sales-company (approved). Facts, why now, and the people there, hidden until revealed. */
 export default async function Company({ params }: { params: Promise<{ id: string }> }) {
-  const actor = (await salesPage())!;
+  const actor = await salesPage();
+  if (!actor) return null; // the layout shows the "not for your role" state
   const { id } = await params;
   const d = data(await S.companyDetail(actor, id));
   if (!d) notFound();

@@ -12,7 +12,8 @@ const KIND_TAG: Record<string, string> = { call: "tag ink", meeting: "tag lime",
 
 /** Design: Home-xtw7, salesperson view. The owner opening the sales app sees the same page for the whole team. */
 export default async function MyDay() {
-  const actor = (await salesPage())!;
+  const actor = await salesPage();
+  if (!actor) return null; // the layout shows the "not for your role" state
   const d = data(await S.dashboard(actor));
   const [hot, drafts] = await Promise.all([AI.hotLeads(actor).then(data), AI.waiting(actor).then(data)]);
   const team = actor.role === "owner";

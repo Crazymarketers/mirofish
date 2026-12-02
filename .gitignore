@@ -43,3 +43,7 @@ yarn-error.log*
 next-env.d.ts
 
 !.env.example
+
+# end-to-end runs
+/test-results/
+/playwright-report/
