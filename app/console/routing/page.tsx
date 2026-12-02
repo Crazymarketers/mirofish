@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { requireActor } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
-import { businesses } from "@/modules/admin/console";
+import { businesses, routingRules } from "@/modules/admin/console";
 import { costPerLead, DEFAULT_ROUTE, LEAD_PRICE, marginPerLead, matchRate, savings } from "@/modules/integrations/routing";
 import { RoutingView, type RoutingProps } from "./RoutingView";
 
@@ -12,7 +12,7 @@ export default async function Routing() {
   const actor = await requireActor("integrations.manage");
   const props = await withPlatform({ userId: actor.userId }, async (q): Promise<RoutingProps> => {
     const list = await businesses(q);
-    const rules = (await q.query("select value from admin.platform_settings where key = 'routing_rules'")).rows[0]?.value ?? {};
+    const rules = await routingRules(q);
     const n = list.length || 1;
     const avg = list.reduce((a, b) => a + costPerLead(b.route), 0) / n;
     const match = list.reduce((a, b) => a + matchRate(b.route), 0) / n;

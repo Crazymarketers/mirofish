@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { requireActor } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
-import { auditRows, businesses } from "@/modules/admin/console";
+import { auditCount, auditRows, businesses } from "@/modules/admin/console";
 import { whenWithTime } from "@/shared/format";
 import { AuditView, type AuditProps } from "./AuditView";
 
@@ -12,7 +12,7 @@ export default async function Audit() {
   const actor = await requireActor("audit.read_all");
   const props = await withPlatform({ userId: actor.userId }, async (q): Promise<AuditProps> => {
     const rows = await auditRows(q, 500);
-    const total = (await q.query<{ n: number }>("select count(*)::int n from platform.audit_log")).rows[0].n;
+    const total = await auditCount(q);
     const orgs = (await businesses(q)).map((b) => ({ id: b.id, name: b.name })).sort((x, y) => x.name.localeCompare(y.name));
     return {
       total, orgs,

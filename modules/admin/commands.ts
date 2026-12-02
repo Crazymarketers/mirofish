@@ -11,6 +11,9 @@ import { revokeAllSessions } from "@/modules/identity/sessions";
 import { CAPABILITIES, DEFAULT_ROUTE, LABELS, PRESETS, isValidChoice, withDefaults, type Capability, type RouteChoices } from "@/modules/integrations/routing";
 import { num } from "@/shared/format";
 import { auditRows, priceBook } from "./console";
+import * as Dir from "@/modules/identity/directory";
+import * as Ledger from "@/modules/billing/ledger";
+import * as Reg from "@/modules/integrations/registry";
 import { matchAudit, type AuditFilter } from "./audit-filter";
 
 export type Meta = { ip: string; userAgent: string };
@@ -46,11 +49,11 @@ const Reason = z.string().trim().min(1, "Add a short reason. It’s saved in the
 const Id = z.string().uuid("That business no longer exists.");
 
 async function tenant(q: Queryable, id: string) {
-  const r = await q.query("select id, name, status, plan_key, seats, products, delete_after from identity.tenants where id = $1", [Id.parse(id)]);
-  return r.rows[0] ?? refuse("That business no longer exists.");
+  const t = (await Dir.getTenant(q, Id.parse(id))) ?? refuse("That business no longer exists.");
+  return { id: t.id, name: t.name, status: t.status, plan_key: t.planKey, seats: t.seats, products: t.products, delete_after: t.deleteAfter };
 }
 async function balance(q: Queryable, id: string) {
-  return (await q.query<{ b: number }>("select coalesce(sum(delta),0)::int b from billing.credit_ledger where tenant_id = $1", [id])).rows[0].b;
+  return Ledger.balance(q, id);
 }
 
 // ---------- Businesses ----------
@@ -62,7 +65,7 @@ export function setProduct(actor: Actor, meta: Meta, input: { tenantId: string; 
     const t = await tenant(q, p.tenantId);
     const products = { ideas: !!t.products?.ideas, sales: t.products?.sales !== false, [p.product]: p.on };
     if (!products.ideas && !products.sales && !p.on) refuse("A business needs at least one product. Turn the other one on first.");
-    await q.query("update identity.tenants set products = $2 where id = $1", [t.id, products]);
+    await Dir.updateTenant(q, t.id, { products });
     const name = p.product === "ideas" ? "Test ideas" : "Sales";
     await log(q, meta, { action: p.on ? "product.turned_on" : "product.turned_off", tenantId: t.id, reason: p.reason || "Turned on from the console", field: name,
       before: p.on ? "Off" : "On", after: p.on ? "On" : "Off", label: `${name} turned ${p.on ? "on" : "off"}` });
@@ -77,7 +80,7 @@ export function setSuspended(actor: Actor, meta: Meta, input: { tenantId: string
     const t = await tenant(q, p.tenantId);
     if (t.status === "deleting") refuse("Restore the business first.");
     if (p.suspend === (t.status === "suspended")) return ok(`${t.name} is already ${p.suspend ? "suspended" : "active"}`);
-    await q.query("update identity.tenants set status = $2, suspended_at = $3 where id = $1", [t.id, p.suspend ? "suspended" : "active", p.suspend ? new Date() : null]);
+    await Dir.updateTenant(q, t.id, { status: p.suspend ? "suspended" : "active", suspendedAt: p.suspend ? new Date() : null });
     await log(q, meta, { action: p.suspend ? "business.suspended" : "business.reactivated", tenantId: t.id, reason: p.reason, field: "Status",
       before: p.suspend ? "Active" : "Suspended", after: p.suspend ? "Suspended" : "Active" });
     await publish(q, p.suspend
@@ -94,7 +97,7 @@ export function startDeletion(actor: Actor, meta: Meta, input: { tenantId: strin
     if (p.typed.trim() !== t.name) refuse(`Type “${t.name}” exactly to confirm.`);
     if (t.status === "deleting") return ok("It is already set to be deleted");
     const after = new Date(Date.now() + 30 * 86_400_000);
-    await q.query("update identity.tenants set status = 'deleting', delete_after = $2 where id = $1", [t.id, after]);
+    await Dir.updateTenant(q, t.id, { status: "deleting", deleteAfter: after });
     await log(q, meta, { action: "business.deletion_started", tenantId: t.id, reason: p.reason, field: "Status", before: t.status === "suspended" ? "Suspended" : "Active", after: "Deleting in 30 days" });
     await publish(q, { type: "business.deleted", tenantId: t.id, payload: { businessId: t.id, restoreUntil: after.toISOString() } });
     return ok(`${t.name} will be deleted in 30 days`);
@@ -105,7 +108,7 @@ export function restoreBusiness(actor: Actor, meta: Meta, input: { tenantId: str
   return run(actor, "business.manage_all", async (q) => {
     const t = await tenant(q, input.tenantId);
     if (t.status !== "deleting") return ok(`${t.name} isn’t being deleted`);
-    await q.query("update identity.tenants set status = 'active', delete_after = null where id = $1", [t.id]);
+    await Dir.updateTenant(q, t.id, { status: "active", deleteAfter: null });
     await log(q, meta, { action: "business.restored", tenantId: t.id, reason: "Restored from the console", field: "Status", before: "Deleting", after: "Restored" });
     await publish(q, { type: "business.restored", tenantId: t.id, payload: { businessId: t.id } });
     return ok(`${t.name} restored`);
@@ -121,8 +124,8 @@ export function changePlan(actor: Actor, meta: Meta, input: { tenantId: string; 
     const from = pb.plans.find((x) => x.key === t.plan_key);
     if (t.plan_key === to.key) return ok(`${t.name} is already on ${to.name}`);
     const planRow = await q.query<{ id: string }>("select id from admin.plans where key = $1 order by version desc limit 1", [to.key]);
-    await q.query("update identity.tenants set plan_key = $2, plan_id = $3, seats = $4 where id = $1", [t.id, to.key, planRow.rows[0].id, to.seats]);
-    await log(q, meta, { action: "plan.changed", tenantId: t.id, reason: p.reason, field: "Plan", before: from?.name ?? t.plan_key, after: to.name });
+    await Dir.updateTenant(q, t.id, { planKey: to.key, planId: planRow.rows[0].id, seats: to.seats });
+    await log(q, meta, { action: "plan.changed", tenantId: t.id, reason: p.reason, field: "Plan", before: from?.name ?? t.plan_key ?? "—", after: to.name });
     await publish(q, { type: "plan.changed", tenantId: t.id, payload: { businessId: t.id, fromPlanId: from?.key ?? null, toPlanId: to.key } });
     return ok(`Plan changed to ${to.name}`, { previous: from?.key });
   });
@@ -132,10 +135,10 @@ export function setSeats(actor: Actor, meta: Meta, input: { tenantId: string; se
   return run(actor, "business.manage_all", async (q) => {
     const p = z.object({ tenantId: Id, seats: z.number().int("Enter a number of seats, like 25.").min(1, "Enter a number of seats, like 25.").max(10000) }).parse(input);
     const t = await tenant(q, p.tenantId);
-    const used = (await q.query<{ n: number }>("select count(*)::int n from identity.users where tenant_id = $1 and status <> 'disabled'", [t.id])).rows[0].n;
+    const used = await Dir.seatsInUse(q, t.id);
     if (p.seats < used) refuse(`${used} people already have a seat. Enter ${used} or more.`);
     if (p.seats === t.seats) return ok(`Seats are already ${p.seats}`);
-    await q.query("update identity.tenants set seats = $2 where id = $1", [t.id, p.seats]);
+    await Dir.updateTenant(q, t.id, { seats: p.seats });
     await log(q, meta, { action: "seats.changed", tenantId: t.id, reason: "Changed from the console", field: "Seats", before: String(t.seats), after: String(p.seats) });
     await publish(q, { type: "business.updated", tenantId: t.id, payload: { businessId: t.id, fields: ["seats"] } });
     return ok("Seat limit saved");
@@ -157,7 +160,7 @@ export function adjustCredits(actor: Actor, meta: Meta, input: { tenantId: strin
     if ((neg || p.amount > 10000) && p.kind !== "undo" && (p.typed ?? "").trim() !== t.name) refuse(`Type “${t.name}” exactly to confirm.`);
     const delta = neg ? -p.amount : p.amount;
     const [kind, label, action] = CREDIT_KIND[p.kind];
-    await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, kind, actor_user_id) values ($1,$2,$3,$4,$5)", [t.id, delta, `${label} · ${p.reason}`, kind, actor.userId]);
+    await Ledger.addEntry(q, { tenantId: t.id, delta, reason: `${label} · ${p.reason}`, kind, actorUserId: actor.userId });
     await log(q, meta, { action, tenantId: t.id, reason: p.reason, field: "Wallet", before: `${num(bal)} credits`, after: `${num(bal + delta)} credits`, label });
     await publish(q, { type: "credits.adjusted", tenantId: t.id, payload: { businessId: t.id, delta, balance: bal + delta } });
     return ok(`${num(p.amount)} credits ${neg ? "removed" : "added"}`, { delta });
@@ -170,7 +173,7 @@ export function reverseCredits(actor: Actor, meta: Meta, input: { tenantId: stri
     const t = await tenant(q, input.tenantId);
     const delta = -z.number().int().parse(input.delta);
     const bal = await balance(q, t.id);
-    await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, kind, actor_user_id) values ($1,$2,'Undone within 8 seconds','adjustment',$3)", [t.id, delta, actor.userId]);
+    await Ledger.addEntry(q, { tenantId: t.id, delta, reason: "Undone within 8 seconds", kind: "adjustment", actorUserId: actor.userId });
     await log(q, meta, { action: "action.undone", tenantId: t.id, reason: "Undo within 8 seconds", field: "Wallet", before: `${num(bal)} credits`, after: `${num(bal + delta)} credits` });
     await publish(q, { type: "credits.adjusted", tenantId: t.id, payload: { businessId: t.id, delta, balance: bal + delta } });
     return ok("Undone");
@@ -182,16 +185,17 @@ export function changeOwner(actor: Actor, meta: Meta, input: { tenantId: string;
     const p = z.object({ tenantId: Id, newOwnerId: z.string().uuid(), reason: Reason, typed: z.string() }).parse(input);
     const t = await tenant(q, p.tenantId);
     if (p.typed.trim() !== t.name) refuse(`Type “${t.name}” exactly to confirm.`);
-    const next = (await q.query("select id, name, role, tenant_id, status from identity.users where id = $1", [p.newOwnerId])).rows[0] ?? refuse("That person isn’t in this business any more.");
+    const u = (await Dir.getUser(q, p.newOwnerId)) ?? refuse("That person isn’t in this business any more.");
+    const next = { id: u.id, name: u.name, role: u.role as "owner" | "cmo" | "sales", tenant_id: u.tenantId, status: u.status };
     // Super admins may act across businesses, so check the person is in *this* one.
     if (next.tenant_id !== t.id) refuse("That person isn’t in your business");
-    const owners = (await q.query("select id, name from identity.users where tenant_id = $1 and role = 'owner'", [t.id])).rows;
+    const owners = await Dir.listOwners(q, t.id);
     const check = canAssignRole(actor, { userId: next.id, tenantId: next.tenant_id, currentRole: next.role }, "owner", owners.length);
     if (!check.ok) refuse(check.reason);
     if (next.status !== "active") refuse("Only someone who has accepted their invitation can become the owner.");
     if (next.role === "owner") return ok(`${next.name} is already an owner`);
-    await q.query("update identity.users set role = 'owner' where id = $1", [next.id]);
-    for (const o of owners) await q.query("update identity.users set role = 'sales' where id = $1", [o.id]);
+    await Dir.setRole(q, next.id, "owner");
+    for (const o of owners) await Dir.setRole(q, o.id, "sales");
     await log(q, meta, { action: "owner.changed", tenantId: t.id, reason: p.reason, field: "Owner", before: owners.map((o) => o.name).join(", ") || "—", after: next.name, targetType: "user", targetId: next.id });
     await publish(q, { type: "user.role_changed", tenantId: t.id, payload: { userId: next.id, from: next.role, to: "owner" } });
     for (const o of owners) await publish(q, { type: "user.role_changed", tenantId: t.id, payload: { userId: o.id, from: "owner", to: "sales" } });
@@ -218,20 +222,15 @@ export function createBusiness(actor: Actor, meta: Meta, input: z.input<typeof N
     const pb = await priceBook(q);
     const plan = pb.plans.find((x) => x.key === p.planKey) ?? refuse("That plan isn’t available any more.");
     const slug = p.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "business";
-    if ((await q.query("select 1 from identity.tenants where lower(name) = lower($1) and status <> 'deleted'", [p.name])).rowCount) refuse("A business with that name already exists.");
-    if ((await q.query("select 1 from identity.users where email = $1", [p.ownerEmail])).rowCount) refuse("That email already has an account. Use a different one.");
+    if (await Dir.tenantNameTaken(q, p.name)) refuse("A business with that name already exists.");
+    if (await Dir.emailTaken(q, p.ownerEmail)) refuse("That email already has an account. Use a different one.");
     const planRow = await q.query<{ id: string }>("select id from admin.plans where key = $1 order by version desc limit 1", [plan.key]);
-    const t = (await q.query<{ id: string }>(`insert into identity.tenants(name, slug, website, country, industry, plan_key, plan_id, seats, products)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
-      [p.name, `${slug}-${randomBytes(3).toString("hex")}`, p.website || null, p.country, p.industry || null, plan.key, planRow.rows[0].id, plan.seats, { ideas: p.ideas, sales: p.sales }])).rows[0].id;
-    // The owner is invited: they set their own password and MFA when they accept (Phase 2 screens).
-    await q.query("insert into identity.users(tenant_id, email, name, role, password_hash, status) values ($1,$2,$3,'owner','!invited','invited')",
-      [t, p.ownerEmail, p.ownerName]);
     const token = newToken();
-    await q.query("insert into identity.invitations(tenant_id, email, role, token_hash, invited_by, expires_at) values ($1,$2,'owner',$3,$4, now() + interval '7 days')",
-      [t, p.ownerEmail, hashToken(token), actor.userId]);
-    if (p.credits) await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, kind, actor_user_id) values ($1,$2,'Opening credits','opening',$3)", [t, p.credits, actor.userId]);
-    await q.query("insert into integrations.routing(tenant_id, choices) values ($1,$2)", [t, PRESETS[p.route].route]);
+    const t = await Dir.createTenantWithOwner(q, { name: p.name, slug: `${slug}-${randomBytes(3).toString("hex")}`, website: p.website || null, country: p.country,
+      industry: p.industry || null, planKey: plan.key, planId: planRow.rows[0].id, seats: plan.seats, products: { ideas: p.ideas, sales: p.sales },
+      owner: { name: p.ownerName, email: p.ownerEmail }, inviteTokenHash: hashToken(token), invitedBy: actor.userId });
+    if (p.credits) await Ledger.addEntry(q, { tenantId: t, delta: p.credits, reason: "Opening credits", kind: "opening", actorUserId: actor.userId });
+    await Reg.saveRoute(q, t, PRESETS[p.route].route);
     await log(q, meta, { action: "business.created", tenantId: t, reason: `${plan.name} plan`, field: "Status", before: "—", after: "Invited" });
     await publish(q, { type: "business.created", tenantId: t, payload: { businessId: t, name: p.name, planId: plan.key } });
     await publish(q, { type: "user.invited", tenantId: t, payload: { email: p.ownerEmail, role: "owner" } });
@@ -291,8 +290,8 @@ export function publishPrices(actor: Actor, meta: Meta, input: z.input<typeof Pr
 // ---------- Partners and keys ----------
 
 async function provider(q: Queryable, key: string) {
-  const r = await q.query("select * from integrations.providers where key = $1", [z.string().max(80).parse(key)]);
-  return r.rows[0] ?? refuse("That provider isn’t set up any more.");
+  const pr = (await Reg.getProvider(q, z.string().max(80).parse(key))) ?? refuse("That provider isn’t set up any more.");
+  return { id: pr.id, key: pr.key, display_name: pr.name, paused: pr.paused, key_type: pr.keyType, spend_cap_cents: pr.spendCapCents };
 }
 
 export function setProviderPaused(actor: Actor, meta: Meta, input: { key: string; paused: boolean; reason?: string }) {
@@ -301,7 +300,7 @@ export function setProviderPaused(actor: Actor, meta: Meta, input: { key: string
     if (p.paused) Reason.parse(p.reason ?? "");
     const pr = await provider(q, p.key);
     if (pr.paused === p.paused) return ok(`${pr.display_name} is already ${p.paused ? "paused" : "running"}`);
-    await q.query("update integrations.providers set paused = $2 where id = $1", [pr.id, p.paused]);
+    await Reg.setProviderPaused(q, pr.id, p.paused);
     await log(q, meta, { action: p.paused ? "provider.paused" : "provider.resumed", reason: p.reason || "Back to normal", field: "Provider",
       before: p.paused ? "Running" : "Paused", after: p.paused ? "Paused" : "Running", label: `${pr.display_name} ${p.paused ? "paused" : "resumed"}` });
     await publish(q, { type: "integration.status_changed", tenantId: null, payload: { providerKey: pr.key, from: p.paused ? "running" : "paused", to: p.paused ? "paused" : "running" } });
@@ -319,11 +318,10 @@ export function rotateKey(actor: Actor, meta: Meta, input: { key: string; reason
     const pr = await provider(q, p.key);
     if (pr.key_type !== "Platform key") refuse("Each business holds this key. They rotate it in their own account.");
     if (p.requireTyped && (p.typed ?? "").trim() !== pr.display_name) refuse(`Type “${pr.display_name}” exactly to confirm.`);
-    const old = (await q.query("select * from integrations.provider_keys where provider_id = $1 and (revoked_at is null or revoked_at > now()) order by created_at desc limit 1", [pr.id])).rows[0];
+    const old = await Reg.latestKey(q, pr.id, { working: true });
     const last4 = randomBytes(2).toString("hex");
-    await q.query("insert into integrations.provider_keys(provider_id, prefix, last4, vault_ref) values ($1,$2,$3,$4)",
-      [pr.id, old?.prefix ?? "", last4, `vault://providers/${pr.key.toLowerCase()}/production/${Date.now()}`]);
-    if (old) await q.query("update integrations.provider_keys set revoked_at = now() + interval '24 hours' where id = $1", [old.id]);
+    await Reg.addKey(q, { providerId: pr.id, prefix: old?.prefix ?? "", last4, vaultRef: `vault://providers/${pr.key.toLowerCase()}/production/${Date.now()}` });
+    if (old) await Reg.setKeyRevokedAt(q, old.id, new Date(Date.now() + 24 * 3_600_000));
     await log(q, meta, { action: "key.rotated", reason: p.reason, field: pr.display_name, before: old ? `••••${old.last4}` : "—", after: `••••${last4}` });
     await publish(q, { type: "integration.key_rotated", tenantId: null, payload: { providerKey: pr.key, last4 } });
     return ok(`${pr.display_name} key rotated`);
@@ -335,9 +333,9 @@ export function setKeyRevoked(actor: Actor, meta: Meta, input: { key: string; re
     const p = z.object({ key: z.string(), revoke: z.boolean(), reason: z.string().max(500).optional() }).parse(input);
     if (p.revoke) Reason.parse(p.reason ?? "");
     const pr = await provider(q, p.key);
-    const k = (await q.query("select * from integrations.provider_keys where provider_id = $1 order by created_at desc limit 1", [pr.id])).rows[0] ?? refuse("There is no key to change.");
-    await q.query("update integrations.provider_keys set revoked_at = $2 where id = $1", [k.id, p.revoke ? new Date() : null]);
-    await q.query("update integrations.providers set paused = $2 where id = $1", [pr.id, p.revoke]);
+    const k = (await Reg.latestKey(q, pr.id)) ?? refuse("There is no key to change.");
+    await Reg.setKeyRevokedAt(q, k.id, p.revoke ? new Date() : null);
+    await Reg.setProviderPaused(q, pr.id, p.revoke);
     await log(q, meta, { action: p.revoke ? "key.revoked" : "key.restored", reason: p.reason || "Restored from the console", field: pr.display_name,
       before: p.revoke ? "Working" : "Revoked", after: p.revoke ? "Revoked" : "Working" });
     await publish(q, { type: "integration.status_changed", tenantId: null, payload: { providerKey: pr.key, from: p.revoke ? "working" : "revoked", to: p.revoke ? "revoked" : "working" } });
@@ -349,7 +347,7 @@ export function setSpendCap(actor: Actor, meta: Meta, input: { key: string; doll
   return run(actor, "integrations.manage", async (q) => {
     const p = z.object({ key: z.string(), dollars: z.number().int("Enter a dollar amount, like 12000.").min(1, "Enter a dollar amount, like 12000.").max(100_000_000) }).parse(input);
     const pr = await provider(q, p.key);
-    await q.query("update integrations.providers set spend_cap_cents = $2 where id = $1", [pr.id, p.dollars * 100]);
+    await Reg.setSpendCap(q, pr.id, p.dollars * 100);
     await log(q, meta, { action: "cap.set", reason: pr.display_name, field: "Cap", before: pr.spend_cap_cents ? `$${num(Number(pr.spend_cap_cents) / 100)}` : "None", after: `$${num(p.dollars)}` });
     return ok("Cap saved");
   });
@@ -398,12 +396,11 @@ export function changeRouting(actor: Actor, meta: Meta, input: { tenantId: strin
     const p = z.object({ tenantId: Id, patch: z.record(z.string(), z.string()), reason: Reason }).parse(input);
     const t = await tenant(q, p.tenantId);
     for (const [cap, val] of Object.entries(p.patch)) if (!isValidChoice(cap, val)) refuse("Choose one of the listed sources.");
-    const cur = withDefaults((await q.query("select choices from integrations.routing where tenant_id = $1", [t.id])).rows[0]?.choices);
+    const cur = withDefaults(await Reg.getRoute(q, t.id));
     const changed = (Object.keys(p.patch) as Capability[]).filter((k) => p.patch[k] !== cur[k]);
     if (!changed.length) refuse("Choose a different source first.");
     const next: RouteChoices = { ...cur, ...(p.patch as Partial<RouteChoices>) };
-    await q.query(`insert into integrations.routing(tenant_id, choices, updated_at) values ($1,$2, now())
-      on conflict (tenant_id) do update set choices = excluded.choices, updated_at = now()`, [t.id, next]);
+    await Reg.saveRoute(q, t.id, next);
     for (const k of changed) await log(q, meta, { action: "routing.changed", tenantId: t.id, reason: p.reason, field: LABELS[k][0], before: cur[k], after: next[k] });
     await publish(q, { type: "routing.changed", tenantId: t.id, payload: { capability: changed.join(","), providers: changed.map((k) => next[k]) } });
     return ok(input.label ?? `Routing changed for ${t.name}`, { previous: Object.fromEntries(changed.map((k) => [k, cur[k]])) });
@@ -413,11 +410,12 @@ export function changeRouting(actor: Actor, meta: Meta, input: { tenantId: strin
 export function applyDefaultRouting(actor: Actor, meta: Meta, input: { reason: string }) {
   return run(actor, "integrations.manage", async (q) => {
     const reason = Reason.parse(input.reason);
-    const rows = (await q.query("select r.tenant_id, r.choices from integrations.routing r join identity.tenants t on t.id = r.tenant_id where t.status <> 'deleted'")).rows;
-    for (const r of rows) {
-      const cur = withDefaults(r.choices);
+    const all = await Reg.routes(q);
+    const rows = (await Dir.listTenants(q)).filter((t) => all.has(t.id));
+    for (const t of rows) {
+      const cur = withDefaults(all.get(t.id));
       // Each business keeps its own calling.
-      await q.query("update integrations.routing set choices = $2, updated_at = now() where tenant_id = $1", [r.tenant_id, { ...DEFAULT_ROUTE, voice: cur.voice }]);
+      await Reg.saveRoute(q, t.id, { ...DEFAULT_ROUTE, voice: cur.voice });
     }
     await log(q, meta, { action: "routing.default_applied", reason, field: "Routing", before: "Per business", after: "Default" });
     await publish(q, { type: "routing.changed", tenantId: null, payload: { capability: CAPABILITIES.filter((c) => c !== "voice").join(","), providers: ["default"] } });
@@ -449,7 +447,7 @@ export function requestAccess(actor: Actor, meta: Meta, input: { tenantId: strin
     const id = (await q.query<{ id: string }>("insert into admin.support_access(tenant_id, requested_by, reason, scope) values ($1,$2,$3,'activity') returning id", [t.id, actor.userId, p.reason])).rows[0].id;
     await log(q, meta, { action: "support_access.requested", tenantId: t.id, reason: p.reason, field: "Access", before: "Closed", after: "Waiting for consent" });
     await publish(q, { type: "support_access.requested", tenantId: t.id, payload: { requestId: id, scope: "activity" } });
-    const owner = (await q.query("select name from identity.users where tenant_id = $1 and role = 'owner' limit 1", [t.id])).rows[0]?.name ?? "the owner";
+    const owner = (await Dir.listOwners(q, t.id))[0]?.name ?? "the owner";
     return ok(`Request sent to ${owner}`);
   });
 }
@@ -457,7 +455,7 @@ export function requestAccess(actor: Actor, meta: Meta, input: { tenantId: strin
 export function updateAccess(actor: Actor, meta: Meta, input: { id: string; to: "cancelled" | "approved" | "open" | "ended" }) {
   return run(actor, "business.manage_all", async (q) => {
     const p = z.object({ id: z.string().uuid(), to: z.enum(["cancelled", "approved", "open", "ended"]) }).parse(input);
-    const a = (await q.query("select a.*, t.name tenant_name from admin.support_access a join identity.tenants t on t.id = a.tenant_id where a.id = $1", [p.id])).rows[0] ?? refuse("That request no longer exists.");
+    const a = (await q.query("select a.* from admin.support_access a where a.id = $1", [p.id])).rows[0] ?? refuse("That request no longer exists.");
     const allowed: Record<string, string[]> = { cancelled: ["waiting", "approved"], approved: ["waiting"], open: ["approved"], ended: ["open"] };
     if (!allowed[p.to].includes(a.status)) refuse("That request has already changed. Refresh to see where it is.");
     // Owner consent comes from the business side in Phase 2. Until then the console can simulate it, but never in production.

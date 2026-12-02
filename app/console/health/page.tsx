@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { requireActor } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
-import { businesses, currentIncident, partners } from "@/modules/admin/console";
+import { businesses, currentIncident, jobQueues, openFailedJobs, partners } from "@/modules/admin/console";
 import { HealthView, type HealthProps } from "./HealthView";
 
 export const metadata: Metadata = { title: "System health" };
@@ -13,8 +13,8 @@ export default async function Health() {
     const inc = await currentIncident(q);
     const pts = (await partners(q)).filter((p) => p.keyType === "Platform key");
     const names = new Map((await businesses(q)).map((b) => [b.id, b.name]));
-    const queues = (await q.query("select key, name, metric, detail, health, paused from platform.queues order by sort")).rows;
-    const jobs = (await q.query("select id, tenant_id, provider_key, error, attempts, status from platform.failed_jobs where status <> 'done' order by created_at desc limit 100")).rows;
+    const queues = await jobQueues(q);
+    const jobs = await openFailedJobs(q);
     const err = pts.length ? pts.reduce((a, p) => a + p.health.errorRatePct, 0) / pts.length : 0;
     const failed = jobs.filter((j) => j.status === "failed").length;
     const open = inc && inc.status !== "resolved";

@@ -4,7 +4,7 @@ import { requireActor } from "@/shared/security/request-context";
 import { getSession } from "@/modules/identity/sessions";
 import { sessionToken } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
-import { businesses, currentIncident, openAlertCount } from "@/modules/admin/console";
+import { businesses, currentIncident, openAlertCount, providerNames } from "@/modules/admin/console";
 import { initials } from "@/shared/format";
 
 export default async function ConsoleLayout({ children }: { children: ReactNode }) {
@@ -15,8 +15,8 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
     const alerts = await openAlertCount(q);
     const inc = await currentIncident(q);
     const list = await businesses(q);
-    const partners = await q.query<{ key: string; display_name: string }>("select key, display_name from integrations.providers order by sort");
-    return { alerts, inc, list, partners: partners.rows };
+    const partners = await providerNames(q);
+    return { alerts, inc, list, partners };
   });
   const healthy = !data.inc || data.inc.status === "resolved";
   return (
@@ -26,7 +26,7 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
       health={{ ok: healthy, label: healthy ? "All systems normal" : `1 incident: ${data.inc!.status}` }}
       search={[
         ...data.list.map((b) => ({ label: b.name, type: "Business" as const, href: `/console/businesses/${b.id}` })),
-        ...data.partners.map((p) => ({ label: p.display_name, type: "Partner" as const, href: `/console/integrations/${encodeURIComponent(p.key)}` })),
+        ...data.partners.map((p) => ({ label: p.name, type: "Partner" as const, href: `/console/integrations/${encodeURIComponent(p.key)}` })),
       ]}
     >
       {children}

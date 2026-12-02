@@ -4,6 +4,9 @@ import { withDefaults, type RouteChoices } from "@/modules/integrations/routing"
 import { mockAdapter } from "@/modules/integrations/adapters/mock";
 import type { ProviderHealth } from "@/modules/integrations/contract";
 import { monthShort, shortDate } from "@/shared/format";
+import { listTenants, listPeople, ownerNames, tenantNames, userNames } from "@/modules/identity/directory";
+import { balances, movements, totalsFor } from "@/modules/billing/ledger";
+import { dailyUsage, listProviders, routes, usageByOperation, usageByTenant } from "@/modules/integrations/registry";
 
 /**
  * Read models for the platform console. Every function takes the platform transaction's `q`
@@ -38,6 +41,11 @@ export async function priceBook(q: Queryable): Promise<PriceBook> {
   };
 }
 
+/** Current operation names by key (admin owns the price book). */
+async function operationNames(q: Queryable): Promise<Map<string, string>> {
+  return new Map((await priceBook(q)).ops.map((o) => [o.key, o.name]));
+}
+
 /** Month window: 0 = this month, 1 = last month. */
 function monthRange(monthsAgo: number): [Date, Date] {
   const now = new Date();
@@ -47,18 +55,14 @@ function monthRange(monthsAgo: number): [Date, Date] {
 export async function businesses(q: Queryable, opts: { from?: Date; to?: Date } = {}): Promise<Biz[]> {
   const pb = await priceBook(q);
   const [from, to] = opts.from && opts.to ? [opts.from, opts.to] : monthRange(0);
-  const r = await q.query(`
-    select t.id, t.slug, t.name, coalesce(t.city,'') city, coalesce(t.country,'') country, t.plan_key, t.seats, t.status, t.products, t.renews_on, t.delete_after,
-      (select count(*)::int from identity.users u where u.tenant_id = t.id and u.status <> 'disabled') users,
-      (select u.name from identity.users u where u.tenant_id = t.id and u.role = 'owner' order by u.created_at limit 1) owner,
-      (select u.id from identity.users u where u.tenant_id = t.id and u.role = 'owner' order by u.created_at limit 1) owner_id,
-      (select u.status from identity.users u where u.tenant_id = t.id and u.role = 'owner' order by u.created_at limit 1) owner_status,
-      coalesce((select sum(delta) from billing.credit_ledger l where l.tenant_id = t.id), 0)::int balance,
-      coalesce((select sum(credits) from integrations.provider_calls c where c.tenant_id = t.id and c.at >= $1 and c.at < $2), 0)::int used,
-      coalesce((select sum(cost_cents) from integrations.provider_calls c where c.tenant_id = t.id and c.at >= $1 and c.at < $2), 0)::bigint cost_cents,
-      (select choices from integrations.routing r where r.tenant_id = t.id) route
-    from identity.tenants t where t.status <> 'deleted' order by t.created_at`, [from, to]);
-  return r.rows.map((x) => {
+  const tenants = await listTenants(q);
+  const bal = await balances(q);
+  const use = await usageByTenant(q, from, to);
+  const rt = await routes(q);
+  const rows = tenants.map((t) => ({ id: t.id, slug: t.slug, name: t.name, city: t.city, country: t.country, plan_key: t.planKey, seats: t.seats, status: t.status,
+    products: t.products, renews_on: t.renewsOn, delete_after: t.deleteAfter, users: t.users, owner: t.owner?.name ?? null, owner_id: t.owner?.id ?? null,
+    owner_status: t.owner?.status ?? null, balance: bal.get(t.id) ?? 0, used: use.get(t.id)?.credits ?? 0, cost_cents: use.get(t.id)?.costCents ?? 0, route: rt.get(t.id) ?? null }));
+  return rows.map((x) => {
     const plan = pb.plans.find((p) => p.key === x.plan_key) ?? pb.plans[1] ?? pb.plans[0] ?? { key: x.plan_key ?? "none", name: "No plan", fee: 0, seats: x.seats, credits: 0, version: 0 };
     const deleting = x.status === "deleting";
     const suspended = x.status === "suspended" || deleting;
@@ -121,12 +125,10 @@ const USES: Record<string, (r: RouteChoices) => "First choice" | "Backup" | null
 export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
   const bizs = list ?? (await businesses(q));
   const [from, to] = monthRange(0);
-  const r = await q.query(`
-    select p.*, k.prefix, k.last4, k.rotate_by, k.created_at key_created, k.revoked_at,
-      coalesce((select sum(cost_cents) from integrations.provider_calls c where c.provider_id = p.id and c.at >= $1 and c.at < $2), 0)::bigint cost_cents
-    from integrations.providers p
-    left join lateral (select * from integrations.provider_keys k where k.provider_id = p.id order by k.created_at desc limit 1) k on true
-    order by p.sort`, [from, to]);
+  const provs = await listProviders(q, from, to);
+  const r = { rows: provs.map((p) => ({ key: p.key, display_name: p.name, pillar: p.pillar, business_label: p.seenAs, key_type: p.keyType, used_for: p.usedFor, backup: p.backup,
+    paused: p.paused, status: p.connection, spend_cap_cents: p.spendCapCents, cost_cents: p.costCents, prefix: p.key_?.prefix ?? "", last4: p.key_?.last4 ?? null,
+    rotate_by: p.key_?.rotateBy ?? null, key_created: p.key_?.createdAt ?? null, revoked_at: p.key_?.revokedAt ?? null })) };
   const totalCost = r.rows.reduce((a, x) => a + Number(x.cost_cents), 0) || 1;
   return Promise.all(r.rows.map(async (x) => {
     const health = await mockAdapter(x.key).health();
@@ -144,6 +146,22 @@ export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
     };
   }));
 }
+
+export async function routingRules(q: Queryable): Promise<{ failover?: boolean; weekly?: boolean }> {
+  return (await q.query("select value from admin.platform_settings where key = 'routing_rules'")).rows[0]?.value ?? {};
+}
+export async function auditCount(q: Queryable): Promise<number> {
+  return (await q.query<{ n: number }>("select count(*)::int n from platform.audit_log")).rows[0].n;
+}
+export async function jobQueues(q: Queryable) {
+  return (await q.query<{ key: string; name: string; metric: string; detail: string; health: string; paused: boolean }>(
+    "select key, name, metric, detail, health, paused from platform.queues order by sort")).rows;
+}
+export async function openFailedJobs(q: Queryable, limit = 100) {
+  return (await q.query<{ id: string; tenant_id: string | null; provider_key: string; error: string; attempts: number; status: string }>(
+    "select id, tenant_id, provider_key, error, attempts, status from platform.failed_jobs where status <> 'done' order by created_at desc limit $1", [limit])).rows;
+}
+export { providerNames } from "@/modules/integrations/registry";
 
 export async function openAlertCount(q: Queryable) {
   return (await q.query<{ n: number }>("select count(*)::int n from admin.security_alerts where status in ('open','investigating')")).rows[0].n;
@@ -201,14 +219,15 @@ export const actionLabel = (a: string) => ACTION_LABEL[a] ?? a.replace(/[._]/g, 
 
 export async function auditRows(q: Queryable, limit = 500, opts: { tenantId?: string; id?: string } = {}): Promise<AuditRow[]> {
   const r = await q.query(`
-    select a.id, a.at, a.actor_role, a.action, a.reason, a.ip, a.metadata, a.tenant_id, u.name actor_name, t.name tenant_name
-    from platform.audit_log a left join identity.users u on u.id = a.actor_user_id left join identity.tenants t on t.id = a.tenant_id
+    select a.id, a.at, a.actor_role, a.actor_user_id, a.action, a.reason, a.ip, a.metadata, a.tenant_id from platform.audit_log a
     where ($2::uuid is null or a.tenant_id = $2) and ($3::bigint is null or a.id = $3)
     order by a.at desc, a.id desc limit $1`, [limit, opts.tenantId ?? null, opts.id ?? null]);
+  const users = await userNames(q, r.rows.map((a) => a.actor_user_id));
+  const orgs = await tenantNames(q, r.rows.map((a) => a.tenant_id));
   return r.rows.map((a) => ({
-    id: String(a.id), at: a.at, who: a.actor_name ?? (a.actor_role === "system" ? "System" : a.metadata?.actorName ?? "Unknown"),
+    id: String(a.id), at: a.at, who: users.get(a.actor_user_id) ?? (a.actor_role === "system" ? "System" : a.metadata?.actorName ?? "Unknown"),
     kind: a.actor_role === "super_admin" ? "Staff" : a.actor_role === "system" || !a.actor_role ? "System" : "Business",
-    action: a.metadata?.label ?? actionLabel(a.action), business: a.tenant_name ?? "All businesses", tenantId: a.tenant_id, reason: a.reason ?? "—",
+    action: a.metadata?.label ?? actionLabel(a.action), business: orgs.get(a.tenant_id) ?? "All businesses", tenantId: a.tenant_id, reason: a.reason ?? "—",
     field: a.metadata?.field ?? "—", before: a.metadata?.before ?? "—", after: a.metadata?.after ?? "—", ip: a.ip ?? "—",
   }));
 }
@@ -227,11 +246,7 @@ export async function auditEntry(q: Queryable, id: string): Promise<{ row: Audit
 
 /** Partner cost by provider for a period (console only: provider names). */
 export async function costByProvider(q: Queryable, from: Date, to: Date) {
-  const r = await q.query<{ name: string; pillar: string; cents: string }>(`
-    select p.display_name name, p.pillar, coalesce(sum(c.cost_cents),0)::bigint cents from integrations.providers p
-    left join integrations.provider_calls c on c.provider_id = p.id and c.at >= $1 and c.at < $2
-    group by p.id order by p.sort`, [from, to]);
-  return r.rows.map((x) => ({ name: x.name, pillar: x.pillar, cost: Number(x.cents) / 100 })).filter((x) => x.cost > 0).sort((a, b) => b.cost - a.cost);
+  return (await listProviders(q, from, to)).map((p) => ({ name: p.name, pillar: p.pillar, cost: p.costCents / 100 })).filter((x) => x.cost > 0).sort((a, b) => b.cost - a.cost);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -245,18 +260,16 @@ export async function businessDetail(q: Queryable, id: string, opts: { from?: Da
   const biz = (await businesses(q, opts)).find((b) => b.id === id);
   if (!biz) return null;
   const [from, to] = opts.from && opts.to ? [opts.from, opts.to] : monthRange(0);
-  const ppl = await q.query(`select id, name, role, status, mfa_enabled, last_login_at from identity.users where tenant_id = $1
-    order by (role = 'owner') desc, status, name`, [id]);
-  const use = await q.query(`select coalesce(o.name, c.operation) label, sum(c.credits)::int credits from integrations.provider_calls c
-    left join admin.operation_prices o on o.key = c.operation and o.version = (select max(version) from admin.operation_prices)
-    where c.tenant_id = $1 and c.at >= $2 and c.at < $3 and c.credits > 0 group by 1 order by 2 desc`, [id, from, to]);
+  const ppl = await listPeople(q, id);
+  const opName = await operationNames(q);
+  const use = await usageByOperation(q, id, from, to);
   const jobs = await q.query("select count(*)::int n from platform.failed_jobs where tenant_id = $1 and status = 'failed'", [id]);
   const al = await q.query("select count(*)::int n from admin.security_alerts where tenant_id = $1 and status = 'open'", [id]);
   return {
     biz,
-    people: ppl.rows.map((u) => ({ id: u.id, name: u.name, role: ROLE_NAME[u.role] ?? u.role, lastSeen: u.last_login_at, mfa: u.mfa_enabled,
+    people: ppl.map((u) => ({ id: u.id, name: u.name, role: ROLE_NAME[u.role] ?? u.role, lastSeen: u.lastLoginAt, mfa: u.mfa,
       status: u.status === "invited" ? "Invited" : u.status === "disabled" ? "Disabled" : biz.suspended ? "Signed out" : "Active" })),
-    usage: use.rows.map((u) => ({ label: u.label, credits: u.credits })),
+    usage: use.map((u) => ({ label: opName.get(u.operation) ?? u.operation, credits: u.credits })),
     failedJobs: jobs.rows[0].n, openAlerts: al.rows[0].n,
     activity: await auditRows(q, 100, { tenantId: id }),
   };
@@ -266,30 +279,25 @@ const LEDGER_LABEL: Record<string, string> = { purchase: "Pack bought", promotio
 
 /** Credit movements made by people (not usage), newest first. */
 export async function creditMovements(q: Queryable, limit = 6) {
-  const r = await q.query(`select l.id, l.delta, l.reason, l.kind, l.created_at, t.name from billing.credit_ledger l join identity.tenants t on t.id = l.tenant_id
-    where l.kind <> 'usage' order by l.created_at desc, l.id desc limit $1`, [limit]);
-  return r.rows.map((x) => ({ id: String(x.id), business: x.name as string, what: LEDGER_LABEL[x.kind] ?? x.kind, reason: String(x.reason).split(" · ").slice(1).join(" · ") || x.reason,
-    credits: Number(x.delta), at: x.created_at as Date }));
+  const rows = await movements(q, limit);
+  const names = await tenantNames(q, rows.map((x) => x.tenantId));
+  return rows.map((x) => ({ id: x.id, business: names.get(x.tenantId) ?? "A removed business", what: LEDGER_LABEL[x.kind] ?? x.kind,
+    reason: x.reason.split(" · ").slice(1).join(" · ") || x.reason, credits: x.delta, at: x.at }));
 }
 
 /** Month check for every wallet together: opening + added − used should equal closing. */
 export async function creditCheck(q: Queryable, monthsAgo = 0) {
   const [from, to] = monthRange(monthsAgo);
-  const r = (await q.query(`select
-      coalesce(sum(delta) filter (where created_at < $1), 0)::bigint opening,
-      coalesce(sum(delta) filter (where created_at >= $1 and created_at < $2 and delta > 0), 0)::bigint added,
-      coalesce(-sum(delta) filter (where created_at >= $1 and created_at < $2 and delta < 0), 0)::bigint used,
-      coalesce(sum(delta) filter (where created_at < $2), 0)::bigint closing
-    from billing.credit_ledger`, [from, to])).rows[0];
-  return { opening: Number(r.opening), added: Number(r.added), used: Number(r.used), closing: Number(r.closing) };
+  return totalsFor(q, from, to);
 }
 
 /** Webhook deliveries that failed recently (and ones resent today), newest first. */
 export async function deliveries(q: Queryable, limit = 20) {
-  const r = await q.query(`select d.id, d.event, d.target, d.error, d.attempts, d.status, d.created_at, t.name from platform.webhook_deliveries d
-    left join identity.tenants t on t.id = d.tenant_id order by d.created_at desc limit $1`, [limit]);
+  const r = await q.query(`select d.id, d.event, d.target, d.error, d.attempts, d.status, d.created_at, d.tenant_id from platform.webhook_deliveries d
+    order by d.created_at desc limit $1`, [limit]);
+  const names = await tenantNames(q, r.rows.map((x) => x.tenant_id));
   return r.rows.map((x) => ({ id: x.id as string, event: x.event as string, target: x.target as string, error: x.error as string, attempts: Number(x.attempts),
-    delivered: x.status === "delivered", business: (x.name as string | null) ?? "All businesses", at: x.created_at as Date }));
+    delivered: x.status === "delivered", business: x.tenant_id ? names.get(x.tenant_id) ?? "A removed business" : "All businesses", at: x.created_at as Date }));
 }
 
 const ACCESS_STATUS: Record<string, string> = { waiting: "Waiting for consent", approved: "Approved", open: "Open", ended: "Ended", cancelled: "Cancelled" };
@@ -297,12 +305,13 @@ export type AccessRequest = { id: string; tenantId: string; business: string; ow
 
 /** Every support access request, newest first. An open session past its 60 minutes counts as ended. */
 export async function accessRequests(q: Queryable): Promise<AccessRequest[]> {
-  const r = await q.query(`select a.id, a.tenant_id, a.reason, a.status, a.expires_at, a.created_at, t.name, u.name by_name,
-      (select o.name from identity.users o where o.tenant_id = a.tenant_id and o.role = 'owner' order by o.created_at limit 1) owner
-    from admin.support_access a join identity.tenants t on t.id = a.tenant_id left join identity.users u on u.id = a.requested_by order by a.created_at desc`);
+  const r = await q.query(`select a.id, a.tenant_id, a.reason, a.status, a.expires_at, a.created_at, a.requested_by from admin.support_access a order by a.created_at desc`);
+  const orgs = await tenantNames(q, r.rows.map((x) => x.tenant_id));
+  const owners = await ownerNames(q, r.rows.map((x) => x.tenant_id));
+  const by = await userNames(q, r.rows.map((x) => x.requested_by));
   return r.rows.map((x) => {
     const expired = x.status === "open" && x.expires_at && new Date(x.expires_at).getTime() <= Date.now();
-    return { id: x.id, tenantId: x.tenant_id, business: x.name, owner: x.owner ?? "the owner", reason: x.reason, by: x.by_name ?? "Platform staff", status: expired ? "Ended" : ACCESS_STATUS[x.status] ?? x.status, at: x.created_at };
+    return { id: x.id, tenantId: x.tenant_id, business: orgs.get(x.tenant_id) ?? "A removed business", owner: owners.get(x.tenant_id) ?? "the owner", reason: x.reason, by: by.get(x.requested_by) ?? "Platform staff", status: expired ? "Ended" : ACCESS_STATUS[x.status] ?? x.status, at: x.created_at };
   });
 }
 
@@ -311,16 +320,16 @@ export async function accessRequests(q: Queryable): Promise<AccessRequest[]> {
  * Lead names are hidden; Phase 3 adds leads and data quality here.
  */
 export async function liveSession(q: Queryable) {
-  const a = (await q.query(`select a.id, a.tenant_id, a.reason, a.expires_at, t.name from admin.support_access a join identity.tenants t on t.id = a.tenant_id
+  const a = (await q.query(`select a.id, a.tenant_id, a.reason, a.expires_at from admin.support_access a
     where a.status = 'open' and a.expires_at > now() order by a.opened_at desc limit 1`)).rows[0];
   if (!a) return null;
   const jobs = await q.query("select id, provider_key, error, attempts, status, created_at from platform.failed_jobs where tenant_id = $1 order by created_at desc limit 50", [a.tenant_id]);
-  const use = await q.query(`select date_trunc('day', c.at) as day, coalesce(o.name, c.operation) op, sum(c.credits)::int credits from integrations.provider_calls c
-    left join admin.operation_prices o on o.key = c.operation and o.version = (select max(version) from admin.operation_prices)
-    where c.tenant_id = $1 and c.at > now() - interval '30 days' and c.credits > 0 group by 1, 2 order by 1 desc, 3 desc limit 50`, [a.tenant_id]);
+  const use = await dailyUsage(q, a.tenant_id, 30, 50);
+  const opName = await operationNames(q);
+  const name = (await tenantNames(q, [a.tenant_id])).get(a.tenant_id) ?? "A removed business";
   return {
-    id: a.id as string, tenantId: a.tenant_id as string, business: a.name as string, reason: a.reason as string, endsAt: a.expires_at as Date,
+    id: a.id as string, tenantId: a.tenant_id as string, business: name, reason: a.reason as string, endsAt: a.expires_at as Date,
     jobs: jobs.rows.map((j) => ({ id: j.id as string, at: j.created_at as Date, error: j.error as string, attempts: Number(j.attempts), status: j.status as string })),
-    usage: use.rows.map((u) => ({ day: u.day as Date, op: u.op as string, credits: Number(u.credits) })),
+    usage: use.map((u) => ({ day: u.day, op: opName.get(u.operation) ?? u.operation, credits: u.credits })),
   };
 }
