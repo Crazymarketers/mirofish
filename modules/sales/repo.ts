@@ -79,7 +79,7 @@ export async function removeSuppression(q: Queryable, tenantId: string, id: stri
 
 // ---------- Lists ----------
 
-export type ListRow = { id: string; name: string; why: string; source: string; createdAt: Date; people: number; companies: number };
+export type ListRow = { id: string; name: string; why: string; source: string; createdAt: Date; people: number; companies: number; thisWeek: boolean };
 export async function getList(q: Queryable, tenantId: string, id: string): Promise<{ id: string; name: string; why: string; source: string } | null> {
   return (await q.query<{ id: string; name: string; why: string; source: string }>("select id, name, why, source from sales.lists where tenant_id = $1 and id = $2", [tenantId, id])).rows[0] ?? null;
 }
@@ -94,12 +94,12 @@ export async function addMember(q: Queryable, tenantId: string, listId: string, 
     [tenantId, listId, companyId, contactId, by])).rowCount ?? 0) > 0;
 }
 export async function listsWithCounts(q: Queryable, tenantId: string): Promise<ListRow[]> {
-  return (await q.query<{ id: string; name: string; why: string; source: string; created_at: Date; people: number; companies: number }>(`
-    select l.id, l.name, l.why, l.source, l.created_at,
+  return (await q.query<{ id: string; name: string; why: string; source: string; created_at: Date; people: number; companies: number; this_week: boolean }>(`
+    select l.id, l.name, l.why, l.source, l.created_at, l.created_at > now() - interval '7 days' this_week,
       (select count(*) from sales.list_members m where m.list_id = l.id and m.contact_id is not null)::int people,
       (select count(distinct m.company_id) from sales.list_members m where m.list_id = l.id)::int companies
     from sales.lists l where l.tenant_id = $1 order by l.created_at desc`, [tenantId])).rows
-    .map((r) => ({ id: r.id, name: r.name, why: r.why, source: r.source, createdAt: r.created_at, people: r.people, companies: r.companies }));
+    .map((r) => ({ id: r.id, name: r.name, why: r.why, source: r.source, createdAt: r.created_at, people: r.people, companies: r.companies, thisWeek: r.this_week }));
 }
 export type MemberRow = { companyId: string; company: string; city: string; why: string; contactId: string | null; name: string | null; title: string | null;
   email: string | null; emailMasked: string | null; verified: boolean | null; leadId: string | null; addedAt: Date };

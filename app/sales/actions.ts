@@ -1,0 +1,41 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import * as S from "@/modules/sales";
+import { can } from "@/modules/identity/permissions";
+import { requireActor, requestMeta } from "@/shared/security/request-context";
+
+/**
+ * Server actions for the sales app. Each checks the sales workspace permission for the actor's own business;
+ * the module checks again, keeps salespeople to their own leads and audits in the same transaction.
+ */
+type Out = { ok: true; message: string; data?: Record<string, unknown> } | { ok: false; error: string; field?: string };
+const flat = (r: S.Result<unknown>): Out => (r.ok ? { ok: true, message: r.message, data: (r.data && typeof r.data === "object" ? r.data : {}) as Record<string, unknown> } : r);
+
+async function actor() {
+  const a = await requireActor("business.read_own", { signIn: "/sign-in" });
+  return can(a, "sales.workspace", { tenantId: a.tenantId }) ? a : null;
+}
+async function act(fn: (a: NonNullable<Awaited<ReturnType<typeof actor>>>, m: S.Meta) => Promise<S.Result<unknown>>): Promise<Out> {
+  const a = await actor();
+  if (!a) return { ok: false, error: "Only salespeople and the owner can do this." };
+  const r = flat(await fn(a, await requestMeta()));
+  revalidatePath("/sales", "layout");
+  return r;
+}
+
+export async function revealContact(i: { contactId: string }) { return act((a, m) => S.revealContact(a, m, i)); }
+export async function addToList(i: Parameters<typeof S.addToList>[2]) { return act((a, m) => S.addToList(a, m, i)); }
+export async function createLead(i: { contactId: string }) { return act((a, m) => S.createLead(a, m, i)); }
+export async function logActivity(i: Parameters<typeof S.logActivity>[2]) { return act((a, m) => S.logActivity(a, m, i)); }
+export async function moveStage(i: Parameters<typeof S.moveStage>[2]) { return act((a, m) => S.moveStage(a, m, i)); }
+export async function reassignLead(i: { leadId: string; to: string }) { return act((a, m) => S.reassignLead(a, m, i)); }
+export async function searchCompanies(i: Parameters<typeof S.searchCompanies>[1]) {
+  const a = await actor();
+  if (!a) return { ok: false as const, error: "Only salespeople and the owner can do this." };
+  const r = await S.searchCompanies(a, i);
+  return r.ok ? { ok: true as const, rows: r.data.map((c) => ({ id: c.id, name: c.name, industry: c.industry, city: c.city, staff: c.staff, why: c.signals[0]?.text ?? `${c.industry} in ${c.city}`,
+    people: c.peopleFound, inList: c.inList || c.isLead })) } : r;
+}
+export async function findMorePeople(i: { companyId: string }) {
+  return act(async (a) => { const r = await S.companyDetail(a, i.companyId, { refresh: true }); return r.ok ? { ok: true, message: r.data ? `${r.data.people.length} people found` : "That company no longer exists.", data: undefined } : r; });
+}

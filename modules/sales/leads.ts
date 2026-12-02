@@ -1,7 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import type { Actor } from "@/modules/identity/permissions";
-import { userNames } from "@/modules/identity/directory";
+import { listPeople, userNames } from "@/modules/identity/directory";
 import { publish } from "@/shared/events/outbox";
 import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
 import * as R from "./repo";
@@ -107,6 +107,11 @@ export function reassignLead(actor: Actor, meta: Meta, input: { leadId: string; 
 
 // ---------- Reads ----------
 
+/** People who can hold leads: active owners and salespeople. */
+export function sellers(actor: Actor) {
+  return read(actor, async (c) => (await listPeople(c.q, c.tenantId)).filter((u) => u.status === "active" && (u.role === "owner" || u.role === "sales")).map((u) => ({ id: u.id, name: u.name })));
+}
+
 export function pipeline(actor: Actor) {
   return read(actor, async (c) => {
     const leads = await R.leads(c.q, c.tenantId, c.isOwner ? null : c.userId);
@@ -149,5 +154,28 @@ export function dashboard(actor: Actor) {
       untouched: open.filter((l) => l.stage === "new").slice(0, 5),
       recent: await R.recentActivity(c.q, c.tenantId, who, 8),
     };
+  });
+}
+
+/** Owner's Sales page: each seller's accounts, open deals and wins, what buyers say, and every deal. */
+export function teamSales(actor: Actor) {
+  return run(actor, "business.settings", async (c) => {
+    const all = await R.leads(c.q, c.tenantId, null, 2000);
+    const people = (await listPeople(c.q, c.tenantId)).filter((u) => u.status === "active" && (u.role === "owner" || u.role === "sales"));
+    const names = new Map(people.map((u) => [u.id, u.name]));
+    for (const id of await userNames(c.q, all.map((l) => l.ownerId)).then((m) => [...m])) names.set(id[0], id[1]);
+    const ids = [...new Set([...people.map((p) => p.id), ...all.map((l) => l.ownerId)])];
+    const open = (l: LeadRow) => l.stage !== "won" && l.stage !== "lost";
+    const counts = await R.activityCounts(c.q, c.tenantId, null, new Date(Date.now() - 90 * 86400000));
+    return ok({
+      team: ids.map((id) => {
+        const mine = all.filter((l) => l.ownerId === id);
+        return { id, name: names.get(id) ?? "—", accounts: new Set(mine.map((l) => l.companyId)).size, open: mine.filter(open).length,
+          openValueCents: mine.filter(open).reduce((a, l) => a + l.valueCents, 0), won: mine.filter((l) => l.stage === "won").length };
+      }).filter((r) => r.accounts > 0 || people.some((p) => p.id === r.id && p.id !== c.userId)),
+      tags: OUTCOMES.map((o) => ({ key: o, label: OUTCOME_LABEL[o], count: counts.filter((x) => x.outcome === o).reduce((a, x) => a + x.n, 0) })),
+      deals: all.map((l) => ({ id: l.id, name: l.name, company: l.company, owner: names.get(l.ownerId) ?? "—", ownerId: l.ownerId, stage: l.stage, stageLabel: STAGE_LABEL[l.stage],
+        next: l.nextAt, valueCents: l.valueCents })),
+    });
   });
 }

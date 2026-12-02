@@ -32,14 +32,14 @@ export function searchCompanies(actor: Actor, filters: CompanyFilters): Promise<
 export type CompanyDetail = { company: R.CompanyRow; people: R.ContactRow[] };
 
 /** One company and its people. People are fetched once and reused until they're older than REFRESH_DAYS. */
-export function companyDetail(actor: Actor, companyId: string): Promise<Result<CompanyDetail | null>> {
+export function companyDetail(actor: Actor, companyId: string, opts: { refresh?: boolean } = {}): Promise<Result<CompanyDetail | null>> {
   return run(actor, "sales.workspace", async (c) => {
     const id = Id("That company no longer exists.").safeParse(companyId);
     if (!id.success) return ok(null);
     const company = await R.getCompany(c.q, c.tenantId, id.data);
     if (!company) return ok(null);
     let people = await R.contactsFor(c.q, c.tenantId, company.id);
-    const stale = !company.peopleCheckedAt || company.peopleCheckedAt < new Date(Date.now() - REFRESH_DAYS * 86400000);
+    const stale = opts.refresh || !company.peopleCheckedAt || company.peopleCheckedAt < new Date(Date.now() - REFRESH_DAYS * 86400000);
     if (stale) {
       const hits = await Data.findContacts(c.q, company.ref);
       for (const h of hits) await R.upsertContact(c.q, c.tenantId, company.id, h);

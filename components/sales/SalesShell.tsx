@@ -1,0 +1,79 @@
+"use client";
+import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useState, type ReactNode } from "react";
+import { ToastProvider } from "@/components/ui/Toast";
+
+/** Icons as drawn in the sales sidebar (SHELL v3). */
+const IC = {
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5",
+  lists: "M4 6h16M4 12h16M4 18h10",
+  cols: "M4 4h16v16H4zM9.5 4v16M14.5 4v16",
+  cal: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
+};
+type Item = { href: string; label: string; icon: string; on: (path: string, view: string | null) => boolean };
+const NAV: Item[] = [
+  { href: "/sales", label: "Overview", icon: IC.grid, on: (p) => p === "/sales" },
+  { href: "/sales/prospects", label: "Find prospects", icon: IC.search, on: (p) => p.startsWith("/sales/prospects") },
+  { href: "/sales/lists", label: "Prospect lists", icon: IC.lists, on: (p) => p.startsWith("/sales/lists") },
+  { href: "/sales/pipeline", label: "Pipeline", icon: IC.cols, on: (p, v) => (p.startsWith("/sales/pipeline") && v !== "follow") || p.startsWith("/sales/leads") },
+  { href: "/sales/pipeline?view=follow", label: "Follow-ups", icon: IC.cal, on: (p, v) => p.startsWith("/sales/pipeline") && v === "follow" },
+];
+
+/** Design: the sales app shell (Prospects-lists and siblings). Salespeople never see the wallet, team, integrations or admin here. */
+export function SalesShell({ business, me, initials, role, showSearch, children }: { business: string; me: string; initials: string; role: "owner" | "sales"; showSearch: boolean; children: ReactNode }) {
+  const path = usePathname();
+  const view = useSearchParams().get("view");
+  const [menu, setMenu] = useState(false);
+  const [acct, setAcct] = useState(false);
+  const coIni = business.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+  const items = NAV.filter((n) => showSearch || n.href !== "/sales/prospects");
+  return (
+    <ToastProvider>
+      <div className="app v3 pc bx sl">
+        <a className="skip" href="#main">Skip to main content</a>
+        <aside className={"side" + (menu ? " mo" : "")}>
+          <div className="brand">
+            <Link className="logo" href="/sales">MIROFISH<sup style={{ fontSize: 9 }}>®</sup></Link>
+            <button type="button" className="btn dark-link sm menu-b" aria-expanded={menu} aria-label="Show or hide menu" onClick={() => setMenu(!menu)}>Menu</button>
+          </div>
+          <nav className="nav" aria-label="Sales">
+            <span className="nav-group">Sales</span>
+            {items.map((n) => {
+              const on = n.on(path, view);
+              return (
+                <Link key={n.href} className={"nav-i" + (on ? " on" : "")} href={n.href} aria-current={on ? "page" : undefined} onClick={() => setMenu(false)} title={n.label}>
+                  <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d={n.icon} /></svg><span className="lbl">{n.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+          <div className="side-foot">
+            <span className="eyebrow">{role === "owner" ? "Company owner" : "Team member · Sales"}</span><span>{business}</span>
+            {role === "owner" && <Link href="/app" style={{ color: "#D5F500" }}>Business dashboard</Link>}
+          </div>
+        </aside>
+        <div className="main">
+          <header className="top">
+            <span className="crumb-app"><span className="co-ini" style={{ width: 28, height: 28, fontSize: 10 }} aria-hidden="true">{coIni}</span>{business} <span className="muted" style={{ fontWeight: 400 }}>/ Sales</span></span>
+            <div className="top-r">
+              <div className="dd">
+                <button type="button" className="ini s acct" onClick={() => setAcct(!acct)} aria-label="Account menu" aria-expanded={acct} aria-haspopup="menu" title={me}
+                  onKeyDown={(e) => { if (e.key === "Escape") setAcct(false); }}>{initials}</button>
+                {acct && (
+                  <div className="menu right acct-menu" role="menu" onKeyDown={(e) => { if (e.key === "Escape") setAcct(false); }}>
+                    <div className="acct-h"><b>{me}</b><span className="tiny muted">{role === "owner" ? "Company owner" : "Team member · Sales"} · {business}</span></div>
+                    {role === "owner" && <Link href="/app" role="menuitem">Business dashboard</Link>}
+                    <form action="/sign-in/sign-out" method="post"><button type="submit" className="mi out linkbtn" role="menuitem" style={{ width: "100%", textAlign: "left" }}>Sign out</button></form>
+                  </div>
+                )}
+              </div>
+            </div>
+          </header>
+          <main className="content" id="main">{children}</main>
+        </div>
+      </div>
+    </ToastProvider>
+  );
+}

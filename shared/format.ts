@@ -21,6 +21,16 @@ export function whenWithTime(input: Date | string, now = new Date()): string {
   return w.startsWith("Today") ? w : `${w} ${hhmm(new Date(input))}`;
 }
 export const time = (input: Date | string) => hhmm(new Date(input));
+/** For things due: "Today 10:30", "Tomorrow 09:00", "3 Dec 14:00", or "Overdue · 2 Dec". */
+export function due(input: Date | string, now = new Date()): string {
+  const d = new Date(input);
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(d) - day(now)) / 86_400_000);
+  if (d < now && diff < 0) return `Overdue · ${d.getDate()} ${MON[d.getMonth()]}`;
+  if (diff === 0) return `Today ${hhmm(d)}`;
+  if (diff === 1) return `Tomorrow ${hhmm(d)}`;
+  return `${d.getDate()} ${MON[d.getMonth()]} ${hhmm(d)}`;
+}
 export const shortDate = (input: Date | string) => { const d = new Date(input); return `${d.getDate()} ${MON[d.getMonth()]}`; };
 export const monthShort = (d: Date) => MON[d.getMonth()];
 export const monthLong = (d: Date) => MONTH_LONG[d.getMonth()];
