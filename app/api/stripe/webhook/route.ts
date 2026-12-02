@@ -9,7 +9,7 @@ export async function POST(req: Request) {
   if (body.length > 1_000_000) return new Response("Too large", { status: 413 });
   let event;
   try {
-    event = verifyWebhook(body, req.headers.get("stripe-signature"));
+    event = await verifyWebhook(body, req.headers.get("stripe-signature"));
   } catch {
     return new Response("Bad signature", { status: 400 });
   }

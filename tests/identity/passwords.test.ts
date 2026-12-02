@@ -19,6 +19,17 @@ describe("Argon2id password hashing", () => {
   });
   it("returns false (not an exception) for a malformed hash", async () => {
     expect(await verifyPassword("x", "anything")).toBe(false);
+    expect(await verifyPassword("$argon2id$v=19$m=19456,t=2,p=1$bad$bad", "anything")).toBe(false);
+    expect(await verifyPassword("$argon2i$v=19$m=19456,t=2,p=1$//V3on0rEQW11dewwhGxag$bSZ6ZJg0kZFk1CU0WGJqFKfzYCTWgBWmeuK9iGvI6vE", "correct horse battery staple")).toBe(false);
+  });
+  it("still verifies hashes made by the earlier native library", async () => {
+    // Made with @node-rs/argon2 (same parameters) before the move to WebAssembly for Cloudflare Workers.
+    const old = "$argon2id$v=19$m=19456,t=2,p=1$//V3on0rEQW11dewwhGxag$bSZ6ZJg0kZFk1CU0WGJqFKfzYCTWgBWmeuK9iGvI6vE";
+    expect(await verifyPassword(old, "correct horse battery staple")).toBe(true);
+    expect(await verifyPassword(old, "correct horse battery stapl")).toBe(false);
+  });
+  it("refuses stored parameters far outside the expected range", async () => {
+    expect(await verifyPassword("$argon2id$v=19$m=99999999,t=2,p=1$//V3on0rEQW11dewwhGxag$bSZ6ZJg0kZFk1CU0WGJqFKfzYCTWgBWmeuK9iGvI6vE", "x")).toBe(false);
   });
 });
 

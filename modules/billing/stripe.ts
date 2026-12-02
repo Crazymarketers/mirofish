@@ -162,10 +162,11 @@ export async function syncSubscription(q: Queryable, tenantId: string): Promise<
 // ---------- Webhook ----------
 
 /** Verifies the signature against STRIPE_WEBHOOK_SECRET. Throws on anything that isn't from Stripe. */
-export function verifyWebhook(body: string, signature: string | null): Stripe.Event {
+export async function verifyWebhook(body: string, signature: string | null): Promise<Stripe.Event> {
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
   if (!secret || !signature) throw new Error("Webhook signature missing or not configured");
-  return Stripe.webhooks.constructEvent(body, signature, secret);
+  // The async check uses Web Crypto, which works on Node and on Cloudflare Workers.
+  return Stripe.webhooks.constructEventAsync(body, signature, secret);
 }
 
 async function tenantOf(q: Queryable, obj: { metadata?: Stripe.Metadata | null; customer?: string | Stripe.Customer | Stripe.DeletedCustomer | null }): Promise<string | null> {

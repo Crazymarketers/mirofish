@@ -70,7 +70,7 @@ Phase 7: Billing and launch 25. Plans, credits, Stripe checkout. 26. Security re
 - Queue/events: Inngest or a Postgres-backed job queue.
 - Auth: Supabase Auth or Clerk with MFA.
 - Payments: Stripe.
-- Hosting: Vercel (web) + managed Postgres.
+- Hosting: Cloudflare Workers (web, via OpenNext) + Supabase Postgres through Hyperdrive.
 
 ### 7. Open questions
 - Does the business owner also approve ad spend budgets?
