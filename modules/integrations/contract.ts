@@ -22,3 +22,60 @@ export interface ProviderAdapter {
 
 /** Marks data that is mocked until a real integration is live (design rule: label it "demo"). */
 export const DEMO = true;
+
+// ---------- Prospect data (Phase 3) ----------
+// Results never carry a provider name: businesses and salespeople only ever see the data.
+
+export const INDUSTRIES = ["Dental clinics", "Property management", "Freight & logistics", "Med spas", "Software"] as const;
+export const SIZE_BANDS = ["1–10", "11–50", "51–200", "201–1,000"] as const;
+export const SIGNALS = ["hiring", "expanding", "website"] as const;
+export type Industry = (typeof INDUSTRIES)[number];
+export type SizeBand = (typeof SIZE_BANDS)[number];
+export type SignalKind = (typeof SIGNALS)[number];
+
+export type CompanyFilters = {
+  industry: Industry;
+  /** A state ("TX") or a city ("Austin, TX"). Empty means anywhere. */
+  location?: string;
+  size?: SizeBand;
+  keywords?: string;
+  signals?: SignalKind[];
+};
+
+export type CompanyHit = {
+  ref: string;                 // opaque id for this company at the data source
+  name: string;
+  industry: Industry;
+  city: string;                // "Austin, TX"
+  staff: number;
+  sizeBand: SizeBand;
+  website: string | null;
+  founded: number | null;
+  revenueBand: string | null;
+  locations: string | null;
+  signals: { kind: SignalKind; text: string; when: string }[];
+  peopleFound: number;
+};
+
+export type ContactHit = {
+  ref: string;
+  companyRef: string;
+  name: string;
+  title: string;
+  emailMasked: string | null;  // "m•••@brightsmile.example"; the full value needs enrichContact
+  phoneMasked: string | null;
+};
+
+export type EnrichedContact = { ref: string; email: string | null; phone: string | null; verified: boolean };
+
+/** The prospect functions every contact or signal adapter implements. */
+export interface ProspectAdapter {
+  findCompanies(filters: CompanyFilters): Promise<CompanyHit[]>;
+  findContacts(companyRef: string): Promise<ContactHit[]>;
+  enrichContact(contactRef: string): Promise<EnrichedContact | null>;
+}
+
+/** The data source didn't answer. Callers show "try again"; nothing is charged. */
+export class ProviderUnavailable extends Error {
+  constructor(public operation: string) { super(`Prospect data unavailable for ${operation}`); }
+}

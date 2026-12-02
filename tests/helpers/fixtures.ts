@@ -49,6 +49,14 @@ export async function twoTenants() {
       await q.query("insert into billing.invoices(id, tenant_id, amount_cents, status, issued_at) values ($1, $2, 9900, 'paid', now())", ["in_" + tag, t]);
       await q.query("insert into billing.checkout_sessions(id, tenant_id, kind) values ($1, $2, 'card')", ["cs_" + tag, t]);
       await q.query("insert into billing.stripe_events(id, tenant_id, type) values ($1, $2, 'test')", ["evt_" + tag, t]);
+      const co = (await q.query<{ id: string }>("insert into sales.companies(tenant_id, ref, name, industry) values ($1, $2, 'Test Co', 'Software') returning id", [t, "ref-" + tag])).rows[0].id;
+      const ct = (await q.query<{ id: string }>("insert into sales.contacts(tenant_id, company_id, ref, name) values ($1, $2, $3, 'Test Person') returning id", [t, co, "p-" + tag])).rows[0].id;
+      const li = (await q.query<{ id: string }>("insert into sales.lists(tenant_id, name, created_by) values ($1, 'Test list', $2) returning id", [t, u])).rows[0].id;
+      await q.query("insert into sales.list_members(tenant_id, list_id, company_id, contact_id) values ($1, $2, $3, $4)", [t, li, co, ct]);
+      const ld = (await q.query<{ id: string }>("insert into sales.leads(tenant_id, contact_id, company_id, owner_id) values ($1, $2, $3, $4) returning id", [t, ct, co, u])).rows[0].id;
+      await q.query("insert into sales.activities(tenant_id, lead_id, user_id, kind) values ($1, $2, $3, 'note')", [t, ld, u]);
+      await q.query("insert into sales.suppressions(tenant_id, value) values ($1, $2)", [t, `no-${tag}@example.test`]);
+      await q.query("insert into sales.setup(tenant_id) values ($1)", [t]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
     await q.query("insert into integrations.providers(key, display_name, category) values ($1,'Test provider','contacts')", ["p-" + randomUUID().slice(0, 6)]);
