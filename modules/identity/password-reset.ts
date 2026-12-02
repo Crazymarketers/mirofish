@@ -22,13 +22,17 @@ export async function requestPasswordReset(email: string, why: "forgot" | "acces
     "select * from identity.reset_request($1, $2, $3, $4)", [e, hashToken(token), RESET.minutes, RESET.maxPerHour]));
   const u = r.rows[0];
   if (!u) return;
-  await sendMail({
+  // A failed send must look the same as an unknown email, or the error itself tells people which emails have accounts.
+  const send = sendMail({
     to: u.email,
     subject: why === "forgot" ? "Reset your ProveAndLaunch password" : "Your ProveAndLaunch access was reset",
     text: `${why === "forgot" ? "Someone asked to reset the password for this account." : "Your business owner reset your access, so you were signed out everywhere."}\n\n`
       + `Choose a new password here: ${appUrl()}/reset/${token}\n\nThe link works for ${RESET.minutes} minutes and only once.`
       + (why === "forgot" ? " If it wasn’t you, ignore this email; your password stays the same." : ""),
   });
+  // The owner resetting someone's access should hear about a failure; only the public form must stay silent.
+  if (why !== "forgot") return send;
+  await send.catch((e) => console.error(JSON.stringify({ level: "error", msg: "reset email not sent", error: (e as Error).message })));
 }
 
 export async function resetLinkState(token: string | undefined): Promise<{ email: string } | null> {

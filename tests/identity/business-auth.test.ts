@@ -4,7 +4,7 @@ import { signIn } from "@/modules/identity/login";
 import { lookupToken } from "@/modules/identity/sessions";
 import { hashPassword } from "@/modules/identity/passwords";
 import { requestPasswordReset, resetLinkState, completePasswordReset, RESET } from "@/modules/identity/password-reset";
-import { lastMailTo, sentMail } from "@/shared/mail/mailer";
+import { lastMailTo, sentMail, setMailTransport } from "@/shared/mail/mailer";
 import { withPlatform } from "@/shared/db/tenant";
 import { makeTenant, PLATFORM_ACTOR } from "../helpers/fixtures";
 
@@ -81,5 +81,17 @@ describe("password reset", () => {
     const s = await person("sales", t);
     for (let i = 0; i < RESET.maxPerHour + 2; i++) await requestPasswordReset(s.email);
     expect(sentMail().filter((m) => m.to === s.email)).toHaveLength(RESET.maxPerHour);
+  });
+
+  it("answers the same way for a real account when the email can't be sent (no account-existence oracle)", async () => {
+    const t = await makeTenant();
+    const s = await person("sales", t);
+    setMailTransport(async () => { throw new Error("mail provider down"); });
+    try {
+      await expect(requestPasswordReset(s.email)).resolves.toBeUndefined();
+      await expect(requestPasswordReset("nobody-" + randomUUID() + "@biz.test")).resolves.toBeUndefined();
+    } finally {
+      setMailTransport(null);
+    }
   });
 });
