@@ -1,0 +1,107 @@
+import "server-only";
+import type { Queryable } from "@/shared/db/client";
+import { decryptVault } from "@/shared/security/crypto";
+import { ago } from "@/shared/format";
+import type { ProviderHealth } from "./contract";
+import { mockAdapter } from "./adapters/mock";
+import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
+import type { LiveAdapter } from "./live-contract";
+import * as Reg from "./registry";
+import { ProviderError, asPlatform, drain, enqueue, runProviderJob } from "./runtime";
+import { TERMS } from "./terms";
+
+/**
+ * Which providers are live. Each live adapter is behind its own feature flag (APOLLO_ADAPTER=live) and also needs a
+ * working key in the vault; otherwise the built-in demo data is used, so turning the flag off is the rollback.
+ */
+export const ADAPTER_VERSION: Record<string, string> = { Apollo: "1.0.0" };
+const FLAGS: Record<string, string> = { Apollo: "APOLLO_ADAPTER" };
+export const CREDIT_CENTS: Record<string, number> = { Apollo: APOLLO_CREDIT_CENTS };
+
+let http: Http | undefined;
+/** Tests and recorded fixtures replace the network here. */
+export function setLiveHttp(h?: Http) { http = h; adapters.clear(); }
+
+const adapters = new Map<string, LiveAdapter>();
+const secret = (key: string) => async () => {
+  const c = await asPlatform((q) => Reg.workingCiphertext(q, key));
+  if (!c) throw new ProviderError("auth", "No key in the vault");
+  return decryptVault(c);
+};
+
+/** The live adapter for a provider when its flag is on, else null. The key is read from the vault per call. */
+export function liveAdapter(key: string): LiveAdapter | null {
+  const flag = FLAGS[key];
+  if (!flag || process.env[flag] !== "live") return null;
+  if (!adapters.has(key) && key === "Apollo") adapters.set(key, apolloAdapter({ apiKey: secret(key), http }));
+  return adapters.get(key) ?? null;
+}
+export const isLive = (key: string) => liveAdapter(key) !== null;
+/** Providers with a real adapter: their key is pasted on the console, never generated. */
+export const hasLiveAdapter = (key: string) => key in FLAGS;
+
+/** Checks the key and reads the credit balance and rate-limit use, then records them as the last sync. */
+export async function syncProvider(key: string): Promise<{ ok: true; balanceLabel: string } | { ok: false; error: string }> {
+  const a = liveAdapter(key);
+  if (!a) return { ok: false, error: `${key} isn’t switched on. Set ${FLAGS[key] ?? "its flag"}=live first.` };
+  try {
+    const s = await runProviderJob(key, { tenantId: null, userId: null }, "sync", {}, (sig) => a.sync(sig));
+    await asPlatform(async (q) => {
+      await q.query("update integrations.providers set credit_balance = $2, credit_label = $3, last_sync_at = now(), adapter_version = $4 where key = $1",
+        [key, s.balance, s.balanceLabel, ADAPTER_VERSION[key] ?? "1.0.0"]);
+      await q.query("update integrations.provider_state set rate_limit_pct = $2 where provider_id = (select id from integrations.providers where key = $1)", [key, s.rateLimitPct]);
+    });
+    return { ok: true, balanceLabel: s.balanceLabel };
+  } catch (e) {
+    return { ok: false, error: e instanceof ProviderError ? e.message : "Sync failed" };
+  }
+}
+
+/** Scheduled work: sync every live provider, retry due jobs, and drop cached searches older than their terms allow. */
+export async function runScheduled(): Promise<{ done: number; failed: number }> {
+  await asPlatform(async (q) => {
+    for (const key of Object.keys(FLAGS).filter(isLive)) {
+      const pending = (await q.query<{ n: number }>("select count(*)::int n from integrations.jobs where provider_key = $1 and operation = 'sync' and status = 'queued'", [key])).rows[0].n;
+      if (!pending) await enqueue(q, { providerKey: key, operation: "sync" });
+    }
+    await enqueue(q, { providerKey: "all", operation: "retention", maxAttempts: 1 });
+  });
+  return drain({
+    sync: async (j) => { const r = await syncProvider(j.providerKey); if (!r.ok) throw new Error(r.error); },
+    retention: async () => { await asPlatform((q) => purgeCache(q)); },
+  });
+}
+
+/** Deletes cached search results past their provider's reuse window, or from providers whose terms don't allow caching. */
+export async function purgeCache(q: Queryable): Promise<number> {
+  let n = 0;
+  for (const [source, t] of Object.entries(TERMS))
+    n += (await q.query("delete from integrations.query_cache where provider_key = $1 and ($2::boolean is false or retrieved_at < now() - make_interval(days => $3))",
+      [source, t.cacheAllowed, t.searchReuseDays])).rowCount ?? 0;
+  n += (await q.query("delete from integrations.query_cache where provider_key <> all($1::text[])", [Object.keys(TERMS)])).rowCount ?? 0;
+  return n;
+}
+
+/**
+ * The console's health card for one provider: real numbers from the call log and the last sync when the provider
+ * is live, the design's demo figures otherwise. Business names are resolved by the caller (tenantId on each error).
+ */
+export type LiveHealth = Omit<ProviderHealth, "recentErrors"> & { live: boolean; recentErrors: (ProviderHealth["recentErrors"][number] & { tenantId: string | null })[] };
+export async function providerHealth(q: Queryable, key: string): Promise<LiveHealth> {
+  if (!isLive(key)) { const m = await mockAdapter(key).health(); return { ...m, live: false, recentErrors: m.recentErrors.map((e) => ({ ...e, tenantId: null })) }; }
+  const p = (await q.query<{ id: string; credit_balance: number | null; credit_label: string | null; last_sync_at: Date | null; rate_limit_pct: number | null }>(
+    `select p.id, p.credit_balance, p.credit_label, p.last_sync_at, s.rate_limit_pct from integrations.providers p left join integrations.provider_state s on s.provider_id = p.id where p.key = $1`, [key])).rows[0];
+  const s = (await q.query<{ n: number; bad: number; ms: number | null }>(`select count(*)::int n, count(*) filter (where result not in ('ok','cached'))::int bad,
+    avg(duration_ms) filter (where result = 'ok')::int ms from integrations.provider_calls where provider_id = $1 and at > now() - interval '24 hours'`, [p.id])).rows[0];
+  const errs = (await q.query<{ at: Date; error: string | null; result: string; tenant_id: string | null; n: number }>(`select max(at) at, error, result, tenant_id, count(*)::int n
+    from integrations.provider_calls where provider_id = $1 and result not in ('ok','cached') and at > now() - interval '24 hours'
+    group by error, result, tenant_id order by max(at) desc limit 8`, [p.id])).rows;
+  const ACTION: Record<string, string> = { timeout: "Retried, then used stored data", rate_limited: "Waited, then retried", circuit_open: "Paused, stored data used",
+    auth_failed: "Calls stopped until the key is replaced", error: "Retried" };
+  return {
+    key, live: true, calls: s.n.toLocaleString("en-US"), errorRatePct: s.n ? Math.round((s.bad / s.n) * 1000) / 10 : 0, latencyMs: s.ms ?? 0, rateLimitPct: p.rate_limit_pct ?? 0,
+    balance: { label: p.credit_label ?? "Not synced yet", amount: p.credit_balance, lowBelow: 500 }, lastSync: p.last_sync_at ? ago(p.last_sync_at) : "Never",
+    errors24h: s.bad,
+    recentErrors: errs.map((e) => ({ at: e.at.toISOString().slice(11, 16), error: e.error ?? e.result, business: e.tenant_id ? "" : "All businesses", tenantId: e.tenant_id, count: e.n, action: ACTION[e.result] ?? "Retried" })),
+  };
+}

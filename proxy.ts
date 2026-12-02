@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 const COOKIE = "__Host-mf_session";
-const PUBLIC = [/^\/staff-sign-in/, /^\/sign-in/, /^\/sign-up/, /^\/invite\//, /^\/reset\//, /^\/api\/stripe\/webhook$/, /^\/_next\//, /^\/favicon/, /^\/api\/health$/];
+const PUBLIC = [/^\/staff-sign-in/, /^\/sign-in/, /^\/sign-up/, /^\/invite\//, /^\/reset\//, /^\/api\/stripe\/webhook$/, /^\/api\/jobs\/run$/, /^\/_next\//, /^\/favicon/, /^\/api\/health$/];
 
 /**
  * Fast first pass only: sends people with no session cookie to sign-in and sets security headers.

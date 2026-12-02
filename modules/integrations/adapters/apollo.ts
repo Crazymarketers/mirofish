@@ -1,0 +1,168 @@
+import "server-only";
+import { z } from "zod";
+import { SIZE_BANDS, type CompanyFilters, type CompanyHit, type ContactHit, type SizeBand } from "../contract";
+import { ProviderError } from "../runtime";
+import type { LiveAdapter, LiveEnriched, Sync } from "../live-contract";
+
+/**
+ * Apollo.io behind the prospect contract (docs.apollo.io/reference, read 2026-12-02):
+ *  - findCompanies  → POST /mixed_companies/search      (1 Apollo credit a page)
+ *  - findContacts   → POST /mixed_people/api_search     (no credits; last names come back shortened, no emails)
+ *  - enrichContact  → POST /people/match                (1 credit when an email or details come back; phones need a webhook, so not asked for)
+ *  - sync           → POST /usage_stats/credit_usage_stats and /usage_stats/api_usage_stats (no credits)
+ * Everything Apollo returns is untrusted: it is validated, trimmed and mapped into MiroFish's own model here.
+ */
+
+export const APOLLO_BASE = "https://api.apollo.io/api/v1";
+export const APOLLO_SOURCE = "apollo";
+/** What one Apollo credit costs us, in cents. Set from the Apollo order form; used for cost-per-business tracking. */
+export const APOLLO_CREDIT_CENTS = Number(process.env.APOLLO_CREDIT_CENTS ?? 7);
+
+export type HttpResponse = { status: number; headers: { get(name: string): string | null }; text(): Promise<string> };
+export type Http = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<HttpResponse>;
+
+const INDUSTRY_TAGS: Record<CompanyFilters["industry"], string[]> = {
+  "Dental clinics": ["dental"], "Property management": ["property management"], "Freight & logistics": ["logistics", "freight"],
+  "Med spas": ["medical spa", "med spa"], "Software": ["software"],
+};
+const RANGES: Record<SizeBand, string> = { "1–10": "1,10", "11–50": "11,50", "51–200": "51,200", "201–1,000": "201,1000" };
+const STATES: Record<string, string> = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut", DE: "Delaware",
+  FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland",
+  MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri", MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey",
+  NM: "New Mexico", NY: "New York", NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island",
+  SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming", DC: "District of Columbia" };
+const ABBR = Object.fromEntries(Object.entries(STATES).map(([k, v]) => [v.toLowerCase(), k]));
+
+/** "TX" → "Texas"; "Austin, TX" → "Austin, Texas". Anything else is passed through. */
+export function apolloLocation(loc: string): string {
+  const parts = loc.split(",").map((s) => s.trim()).filter(Boolean);
+  return parts.map((p) => STATES[p.toUpperCase()] ?? p).join(", ");
+}
+export function bandFor(staff: number | null, fallback?: SizeBand): SizeBand {
+  if (staff == null || staff <= 0) return fallback ?? SIZE_BANDS[0];
+  return staff <= 10 ? "1–10" : staff <= 50 ? "11–50" : staff <= 200 ? "51–200" : "201–1,000";
+}
+
+// ---------- Validation of what comes back ----------
+const str = (max: number) => z.string().transform((s) => s.replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, max));
+const optStr = (max: number) => str(max).nullish().catch(null);
+const int = z.coerce.number().int().nonnegative().max(10_000_000).nullish().catch(null);
+const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+
+const Org = z.object({
+  id: str(64).pipe(z.string().min(1)), name: str(200).pipe(z.string().min(1)),
+  primary_domain: optStr(253), website_url: optStr(400), founded_year: int, estimated_num_employees: int,
+  city: optStr(120), state: optStr(120), annual_revenue_printed: optStr(40),
+}).passthrough();
+const OrgSearch = z.object({ organizations: z.array(z.unknown()).max(200).default([]) }).passthrough();
+const Person = z.object({
+  id: str(64).pipe(z.string().min(1)), first_name: optStr(100), last_name_obfuscated: optStr(100), last_name: optStr(100), title: optStr(200),
+  has_email: z.boolean().nullish().catch(null), has_direct_phone: z.union([z.boolean(), z.string()]).nullish().catch(null),
+}).passthrough();
+const PeopleSearch = z.object({ people: z.array(z.unknown()).max(200).default([]) }).passthrough();
+const Phone = z.object({ sanitized_number: optStr(32) }).passthrough();
+const Match = z.object({
+  person: z.object({
+    id: str(64), first_name: optStr(100), last_name: optStr(100), email: optStr(320), email_status: optStr(40),
+    contact: z.object({ sanitized_phone: optStr(32), phone_numbers: z.array(Phone).max(10).nullish().catch(null) }).passthrough().nullish().catch(null),
+    phone_numbers: z.array(Phone).max(10).nullish().catch(null),
+  }).passthrough().nullish(),
+}).passthrough();
+const Credits = z.object({ credit_usage_stats: z.object({ lead_credit: z.object({ left_over: z.coerce.number(), limit: z.coerce.number().optional() }).passthrough().optional() }).passthrough() }).passthrough();
+const Window = z.object({ limit: z.coerce.number(), consumed: z.coerce.number() }).passthrough();
+const Usage = z.record(z.string(), z.object({ minute: Window.optional() }).passthrough().catch({}));
+
+const each = <T>(schema: z.ZodType<T>, rows: unknown[]) => rows.flatMap((r) => { const p = schema.safeParse(r); return p.success ? [p.data] : []; });
+const domainOf = (o: z.infer<typeof Org>) => {
+  const d = (o.primary_domain ?? o.website_url ?? "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#]/)[0];
+  return DOMAIN.test(d) ? d : null;
+};
+const EMAIL = /^[^\s@]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+const PHONE = /^\+?[0-9]{7,15}$/;
+
+export function apolloAdapter(o: { apiKey: () => Promise<string>; http?: Http }): LiveAdapter {
+  const http: Http = o.http ?? ((url, init) => fetch(url, init));
+
+  async function post(path: string, body: unknown, signal: AbortSignal): Promise<unknown> {
+    let res: HttpResponse;
+    try {
+      res = await http(`${APOLLO_BASE}${path}`, {
+        method: "POST", signal, body: JSON.stringify(body),
+        headers: { "content-type": "application/json", accept: "application/json", "cache-control": "no-cache", "x-api-key": await o.apiKey() },
+      });
+    } catch (e) {
+      if (signal.aborted) throw new ProviderError("timeout", "Request cancelled after the time limit");
+      throw e instanceof ProviderError ? e : new ProviderError("network", "Could not reach Apollo");
+    }
+    const text = await res.text();
+    let json: unknown = null;
+    try { json = text ? JSON.parse(text) : null; } catch { /* plain-text errors */ }
+    if (res.status >= 200 && res.status < 300) {
+      if (json === null || typeof json !== "object") throw new ProviderError("server", "Apollo sent an unreadable answer");
+      return json;
+    }
+    const code = (json as { error_details?: { code?: string } } | null)?.error_details?.code ?? "";
+    const msg = `Apollo ${res.status}${code ? ` ${code}` : ""}`;
+    if (res.status === 401 || res.status === 403) throw new ProviderError("auth", msg);
+    if (res.status === 429) {
+      const after = Number(res.headers.get("retry-after"));
+      throw new ProviderError("rate_limited", msg, Number.isFinite(after) && after > 0 ? after * 1000 : code.includes("PLATFORM") ? 60_000 : undefined);
+    }
+    if (res.status >= 500) throw new ProviderError("server", msg);
+    throw new ProviderError("bad_request", msg);
+  }
+
+  return {
+    source: APOLLO_SOURCE,
+
+    async findCompanies(f, signal) {
+      if (f.signals?.length) return { hits: [], units: 0 }; // buying signals come from the signals provider, not Apollo
+      const tags = [...INDUSTRY_TAGS[f.industry], ...(f.keywords ? [f.keywords] : [])];
+      const body: Record<string, unknown> = { q_organization_keyword_tags: tags, page: 1, per_page: 25 };
+      if (f.location) body.organization_locations = [apolloLocation(f.location)];
+      if (f.size) body.organization_num_employees_ranges = [RANGES[f.size]];
+      const r = OrgSearch.parse(await post("/mixed_companies/search", body, signal));
+      const hits: CompanyHit[] = each(Org, r.organizations).map((x) => {
+        const st = x.state ? (ABBR[x.state.toLowerCase()] ?? x.state) : "";
+        return {
+          ref: x.id, name: x.name, industry: f.industry, city: [x.city, st].filter(Boolean).join(", "),
+          staff: x.estimated_num_employees ?? 0, sizeBand: bandFor(x.estimated_num_employees ?? null, f.size),
+          website: domainOf(x), founded: x.founded_year && x.founded_year > 1800 ? x.founded_year : null,
+          revenueBand: x.annual_revenue_printed ? `$${x.annual_revenue_printed.replace(/^\$/, "")}` : null, locations: null, signals: [], peopleFound: 0,
+        };
+      });
+      return { hits, units: 1 };
+    },
+
+    async findContacts(companyRef, signal) {
+      const r = PeopleSearch.parse(await post("/mixed_people/api_search", { organization_ids: [companyRef], page: 1, per_page: 25 }, signal));
+      const hits: ContactHit[] = each(Person, r.people).map((p) => ({
+        ref: p.id, companyRef, name: [p.first_name, p.last_name ?? p.last_name_obfuscated].filter(Boolean).join(" ") || "Name hidden", title: p.title ?? "",
+        emailMasked: p.has_email ? "•••@•••" : null, phoneMasked: p.has_direct_phone === true || p.has_direct_phone === "Yes" ? "•••" : null,
+      }));
+      return { hits, units: 0 };
+    },
+
+    async enrichContact(contactRef, signal): Promise<{ hit: LiveEnriched | null; units: number }> {
+      const r = Match.parse(await post("/people/match", { id: contactRef, reveal_personal_emails: false, reveal_phone_number: false }, signal));
+      const p = r.person;
+      if (!p) return { hit: null, units: 0 };
+      const email = p.email && EMAIL.test(p.email) ? p.email.toLowerCase() : null;
+      const raw = p.contact?.sanitized_phone ?? p.contact?.phone_numbers?.[0]?.sanitized_number ?? p.phone_numbers?.[0]?.sanitized_number ?? null;
+      const phone = raw && PHONE.test(raw) ? raw : null;
+      const verified = !!email && p.email_status === "verified";
+      const name = [p.first_name, p.last_name].filter(Boolean).join(" ") || null;
+      return { hit: { ref: contactRef, email, phone, verified, name }, units: email || phone || name ? 1 : 0 };
+    },
+
+    async sync(signal): Promise<Sync> {
+      const c = Credits.parse(await post("/usage_stats/credit_usage_stats", {}, signal));
+      const lead = c.credit_usage_stats.lead_credit;
+      const u = Usage.parse(await post("/usage_stats/api_usage_stats",
+        { endpoints: ["api/v1/mixed_companies/search", "api/v1/mixed_people/api_search", "api/v1/people/match"] }, signal));
+      const pcts = Object.values(u).flatMap((e) => (e.minute && e.minute.limit > 0 ? [Math.round((e.minute.consumed / e.minute.limit) * 100)] : []));
+      return { balance: lead ? Math.max(0, Math.round(lead.left_over)) : null, balanceLabel: lead ? `${Math.max(0, Math.round(lead.left_over)).toLocaleString("en-US")} credits` : "Not reported",
+        rateLimitPct: pcts.length ? Math.min(100, Math.max(...pcts)) : null };
+    },
+  };
+}

@@ -126,7 +126,8 @@ export function leadDetail(actor: Actor, leadId: string) {
     if (!lead) return null;
     const activity = await R.activityFor(c.q, c.tenantId, lead.id);
     const names = await userNames(c.q, [lead.ownerId, ...activity.map((a) => a.userId)]);
-    const company = await R.getCompany(c.q, c.tenantId, lead.companyId);
+    const found = await R.getCompany(c.q, c.tenantId, lead.companyId);
+    const company = found && R.publicCompany(found);
     return { lead, company, ownerName: names.get(lead.ownerId) ?? "—", activity: activity.map((a) => ({ ...a, by: names.get(a.userId) ?? "—" })) };
   });
 }

@@ -1,7 +1,7 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
 import { withDefaults, type RouteChoices } from "@/modules/integrations/routing";
-import { mockAdapter } from "@/modules/integrations/adapters/mock";
+import { hasLiveAdapter, providerHealth } from "@/modules/integrations/live";
 import type { ProviderHealth } from "@/modules/integrations/contract";
 import { monthShort, shortDate } from "@/shared/format";
 import { listTenants, listPeople, ownerNames, tenantNames, userNames } from "@/modules/identity/directory";
@@ -108,7 +108,7 @@ export { monthRange };
 export type Partner = {
   key: string; name: string; pillar: string; seenAs: string; keyType: string; usedFor: string; backup: string; paused: boolean;
   status: "Healthy" | "Slow" | "Paused" | "Errors"; mask: string; rotates: string; capCents: number | null; cost: number; costShare: number;
-  businesses: { id: string; name: string; used: number; role: "First choice" | "Backup" }[]; health: ProviderHealth; revoked: boolean; rotatedRecently: boolean;
+  businesses: { id: string; name: string; used: number; role: "First choice" | "Backup" }[]; health: ProviderHealth; live: boolean; liveAdapter: boolean; revoked: boolean; rotatedRecently: boolean;
 };
 
 const USES: Record<string, (r: RouteChoices) => "First choice" | "Backup" | null> = {
@@ -130,19 +130,21 @@ export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
     paused: p.paused, status: p.connection, spend_cap_cents: p.spendCapCents, cost_cents: p.costCents, prefix: p.key_?.prefix ?? "", last4: p.key_?.last4 ?? null,
     rotate_by: p.key_?.rotateBy ?? null, key_created: p.key_?.createdAt ?? null, revoked_at: p.key_?.revokedAt ?? null })) };
   const totalCost = r.rows.reduce((a, x) => a + Number(x.cost_cents), 0) || 1;
+  const names = new Map(bizs.map((b) => [b.id, b.name]));
   return Promise.all(r.rows.map(async (x) => {
-    const health = await mockAdapter(x.key).health();
+    const h = await providerHealth(q, x.key);
+    const health: ProviderHealth = { ...h, recentErrors: h.recentErrors.map(({ tenantId, ...e }) => ({ ...e, business: tenantId ? (names.get(tenantId) ?? "A closed business") : e.business })) };
     const revoked = !!x.revoked_at && new Date(x.revoked_at).getTime() <= Date.now();
     const uses = USES[x.key];
     const using = bizs.filter((b) => !b.suspended && (uses ? uses(b.route) : x.pillar === "Payments" || (x.pillar === "Marketing" && b.products.ideas)));
-    const status: Partner["status"] = x.paused ? "Paused" : health.errorRatePct >= 2 || x.status === "down" ? "Errors" : x.status === "degraded" || health.latencyMs > 2000 ? "Slow" : "Healthy";
+    const status: Partner["status"] = x.paused ? "Paused" : health.errorRatePct >= 2 || x.status === "down" || x.status === "disconnected" ? "Errors" : x.status === "degraded" || health.latencyMs > 2000 ? "Slow" : "Healthy";
     return {
       key: x.key, name: x.display_name, pillar: x.pillar, seenAs: x.business_label, keyType: x.key_type, usedFor: x.used_for, backup: x.backup, paused: x.paused,
       status, mask: x.last4 ? `${x.prefix}••••${x.last4}` : x.key_type === "Customer sign-in" ? "Held by each business" : "Runs on our servers",
       rotates: x.rotate_by ? shortDate(x.rotate_by) : "—",
       capCents: x.spend_cap_cents ? Number(x.spend_cap_cents) : null, cost: Number(x.cost_cents) / 100, costShare: Number(x.cost_cents) / totalCost,
       businesses: using.map((b) => ({ id: b.id, name: b.name, used: b.used, role: uses?.(b.route) ?? "First choice" })),
-      health, revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
+      health, live: h.live, liveAdapter: hasLiveAdapter(x.key), revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
     };
   }));
 }
