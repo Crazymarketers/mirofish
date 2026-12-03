@@ -5,12 +5,11 @@ import { SESSION } from "@/modules/identity/sessions";
 import { ForbiddenError, UnauthenticatedError } from "@/modules/identity/errors";
 import type { Actor, Permission } from "@/modules/identity/permissions";
 import { authorize, type RequestMeta } from "./guard";
+import { clientIp } from "./client-ip";
 
 export async function requestMeta(): Promise<RequestMeta> {
   const h = await headers();
-  // Vercel sets x-forwarded-for; the first entry is the client.
-  const ip = (h.get("x-forwarded-for") ?? "").split(",")[0].trim() || h.get("x-real-ip") || "unknown";
-  return { ip: ip.slice(0, 100), userAgent: (h.get("user-agent") ?? "").slice(0, 400) };
+  return { ip: clientIp(h), userAgent: (h.get("user-agent") ?? "").slice(0, 400) };
 }
 
 export async function sessionToken(): Promise<string | undefined> {
