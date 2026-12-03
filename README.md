@@ -3,10 +3,13 @@
 A multi-tenant sales platform. Start with `CLAUDE.md`, then `docs/build-plan.md`.
 
 ```bash
+cp .env.example .env.local   # fill in the keys; SEED_ADMIN_PASSWORD is the demo super admin's password
 npm run db:up && npm run db:migrate && npm run db:seed
-npm test
+npm test                     # needs a local Postgres superuser at TEST_SUPERUSER_URL (default localhost:54329)
 npm run dev
 ```
+
+`db:up` needs a Postgres already running on this machine (Docker, Homebrew or a package). It connects as `LOCAL_SUPERUSER_URL` (default `postgres://postgres@<host from MIGRATION_DATABASE_URL>/postgres`) and refuses any other host.
 
 ## Deploy on Cloudflare
 

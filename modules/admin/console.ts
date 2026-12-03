@@ -131,8 +131,11 @@ export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
     rotate_by: p.key_?.rotateBy ?? null, key_created: p.key_?.createdAt ?? null, revoked_at: p.key_?.revokedAt ?? null })) };
   const totalCost = r.rows.reduce((a, x) => a + Number(x.cost_cents), 0) || 1;
   const names = new Map(bizs.map((b) => [b.id, b.name]));
-  return Promise.all(r.rows.map(async (x) => {
-    const h = await providerHealth(q, x.key);
+  // One after another: they share one connection, which runs one query at a time.
+  const healths = new Map<string, Awaited<ReturnType<typeof providerHealth>>>();
+  for (const x of r.rows) healths.set(x.key, await providerHealth(q, x.key));
+  return r.rows.map((x) => {
+    const h = healths.get(x.key)!;
     const health: ProviderHealth = { ...h, recentErrors: h.recentErrors.map(({ tenantId, ...e }) => ({ ...e, business: tenantId ? (names.get(tenantId) ?? "A closed business") : e.business })) };
     const revoked = !!x.revoked_at && new Date(x.revoked_at).getTime() <= Date.now();
     const uses = USES[x.key];
@@ -146,7 +149,7 @@ export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
       businesses: using.map((b) => ({ id: b.id, name: b.name, used: b.used, role: uses?.(b.route) ?? "First choice" })),
       health, live: h.live, liveAdapter: hasLiveAdapter(x.key), revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
     };
-  }));
+  });
 }
 
 export async function routingRules(q: Queryable): Promise<{ failover?: boolean; weekly?: boolean }> {

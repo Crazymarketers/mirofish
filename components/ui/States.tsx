@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ButtonLink } from "./Button";
+import Link from "next/link";
 
 /** Design `.panel.empty`: a title, one line, and an optional action. */
 export function EmptyState({ title, line, action, eyebrow }: { title: string; line: ReactNode; action?: ReactNode; eyebrow?: string }) {
@@ -37,9 +38,11 @@ export function PermissionDenied({ signedInAs = "a business user" }: { signedInA
   return (
     <div className="panel empty" style={{ margin: "40px auto", maxWidth: 560 }}>
       <span className="eyebrow">Platform staff only</span>
-      <h2 className="h1">This console is for platform staff.</h2>
+      <h1 className="h1">This console is for platform staff.</h1>
       <p className="small">You’re signed in as {signedInAs}. Business accounts can’t open it.</p>
       <ButtonLink variant="lime" href="/staff-sign-in">Go to staff sign-in</ButtonLink>
+      {/* Business users reach this from an old link; give them a way back instead of a dead end. */}
+      <Link className="small" href="/">Back to your workspace</Link>
     </div>
   );
 }

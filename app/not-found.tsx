@@ -5,7 +5,7 @@ export default function NotFound() {
       <main id="main" className="panel empty" style={{ margin: "40px auto", maxWidth: 560 }}>
         <h1 className="h1">We couldn’t find that page</h1>
         <p className="small">It may have moved, or the link is out of date.</p>
-        <Link className="btn lime" href="/console">Go to the overview</Link>
+        <Link className="btn lime" href="/">Go to your home page</Link>
       </main>
     </div>
   );
