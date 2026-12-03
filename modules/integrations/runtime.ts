@@ -151,6 +151,11 @@ export async function runProviderJob<T>(key: string, ctx: CallCtx, operation: st
       clearTimeout(timer);
     }
   }
+  // An operation the provider doesn't offer says nothing about its health: no breaker count, no incident.
+  if (last!.kind === "unsupported") {
+    await asPlatform((q) => q.query("update integrations.jobs set status = 'failed', finished_at = now(), last_error = $2 where id = $1", [a.job, clean(last!.message)]));
+    throw last!;
+  }
   await settle(key, a.id, a.job, lim.maxAttempts, last, lim);
   throw last!;
 }
