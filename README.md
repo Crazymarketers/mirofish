@@ -20,4 +20,4 @@ npm run cf:preview   # build and run locally in workerd
 npm run cf:deploy    # build and deploy
 ```
 
-Setup (Hyperdrive, secrets, the Stripe webhook) is in `docs/build-plan.md` under "Hosting on Cloudflare".
+Staging and production, automatic migrations and the GitHub Actions pipeline are explained step by step in `docs/deploy.md`. How the Worker is put together is in `docs/build-plan.md` under "Hosting on Cloudflare".

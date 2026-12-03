@@ -1,8 +1,9 @@
 import { Client } from "pg";
+import { connectionConfig } from "./migrate";
 
 /** Stores the context signing key where only the owner role can read it. Run after migrate. */
-export async function installContextKey(ownerUrl: string, keyBase64: string) {
-  const c = new Client({ connectionString: ownerUrl });
+export async function installContextKey(ownerUrl: string, keyBase64: string, ca?: string) {
+  const c = new Client(connectionConfig(ownerUrl, ca));
   await c.connect();
   try {
     await c.query(
