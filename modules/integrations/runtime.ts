@@ -138,7 +138,9 @@ export async function runProviderJob<T>(key: string, ctx: CallCtx, operation: st
       await settle(key, a.id, a.job, attempt, null, lim);
       return value;
     } catch (e) {
-      last = e instanceof ProviderError ? e : new ProviderError("network", e instanceof Error ? e.message : "Network error");
+      // Our deadline fired: whatever the adapter threw on abort, it's a timeout.
+      last = ac.signal.aborted && !(e instanceof ProviderError && e.kind === "timeout") ? new ProviderError("timeout", `No answer within ${lim.timeoutMs / 1000} s`)
+        : e instanceof ProviderError ? e : new ProviderError("network", e instanceof Error ? e.message : "Network error");
       const result = last.kind === "timeout" ? "timeout" : last.kind === "rate_limited" ? "rate_limited" : last.kind === "auth" ? "auth_failed" : "error";
       await asPlatform((q) => logCall(q, { providerId: a.id, ctx, jobId: a.job, attempt, operation, result, ms: now() - t0, error: last!.message }));
       if (!RETRYABLE.includes(last.kind) || attempt === lim.maxAttempts) break;
