@@ -50,7 +50,7 @@ const DEFAULTS: Record<string, unknown> = {
 };
 const http: Http = async (url, init) => {
   const path = url.replace("https://api.apollo.io/api/v1", "");
-  const body = JSON.parse(init.body) as Record<string, unknown>;
+  const body = JSON.parse(init.body ?? "{}") as Record<string, unknown>;
   calls.push({ path, headers: init.headers, body });
   const r: Reply = script[path]?.shift() ?? { status: 200, body: path === "/people/match" ? (body.id === MATCH_LAURA.person.id ? MATCH_LAURA : MATCH_MARIA) : DEFAULTS[path] };
   if (r === "throw") throw new TypeError("fetch failed");

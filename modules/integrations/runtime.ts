@@ -3,6 +3,12 @@ import type { Queryable } from "@/shared/db/client";
 import { SYSTEM_USER_ID, withPlatform } from "@/shared/db/tenant";
 import { publish } from "@/shared/events/outbox";
 import { openSystemIncident } from "@/modules/admin/alerts";
+import { DEFAULT_LIMITS, getAdapter } from "./catalog";
+import { ProviderError, type FailureKind } from "./errors";
+import type { Limits } from "./ports";
+
+export { ProviderError, type FailureKind } from "./errors";
+export type { Limits } from "./ports";
 
 /**
  * How every live provider call runs (Rulebook 4): as a job with a deadline per attempt, retries with backoff,
@@ -10,19 +16,11 @@ import { openSystemIncident } from "@/modules/admin/alerts";
  * written in their own platform transactions, so a failure is recorded even when the caller's work rolls back.
  */
 
-export type FailureKind = "auth" | "rate_limited" | "timeout" | "server" | "bad_request" | "network" | "circuit_open";
-export class ProviderError extends Error {
-  constructor(public kind: FailureKind, message: string, public retryAfterMs?: number) { super(message); }
-}
 const RETRYABLE: FailureKind[] = ["rate_limited", "timeout", "server", "network"];
 
-export type Limits = { perMinute: number; timeoutMs: number; maxAttempts: number; breakerAfter: number; coolDownMs: number; budgetMs: number };
-/** Apollo's caps are 200/min for search and 1,000/min for enrichment; we stay well below the lower one. */
-export const LIMITS: Record<string, Limits> = {
-  Apollo: { perMinute: 150, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
-};
-const DEFAULT_LIMITS: Limits = { perMinute: 60, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 };
-export const limitsFor = (key: string) => LIMITS[key] ?? DEFAULT_LIMITS;
+/** Each provider's limits live on its adapter in the registry (catalog.ts). LIMITS is a live view of them by key. */
+export const limitsFor = (key: string): Limits => getAdapter(key)?.limits ?? DEFAULT_LIMITS;
+export const LIMITS: Record<string, Limits> = new Proxy({} as Record<string, Limits>, { get: (_, k) => (typeof k === "string" ? getAdapter(k)?.limits : undefined) });
 
 /** Integration bookkeeping is platform work: nobody signed in, never a business. */
 export const asPlatform = <T>(fn: (q: Queryable) => Promise<T>) => withPlatform({ userId: SYSTEM_USER_ID }, fn);

@@ -1,14 +1,16 @@
 import "server-only";
 import { z } from "zod";
 import { SIZE_BANDS, type CompanyFilters, type CompanyHit, type ContactHit, type SizeBand } from "../contract";
-import { ProviderError } from "../runtime";
-import type { LiveAdapter, LiveEnriched, Sync } from "../live-contract";
+import { ProviderError } from "../errors";
+import { Unsupported, type DataProvider, type LiveEnriched, type Metered, type Signal, type Sync } from "../ports";
 
 /**
  * Apollo.io behind the prospect contract (docs.apollo.io/reference, read 2026-12-02):
  *  - findCompanies  → POST /mixed_companies/search      (1 Apollo credit a page)
  *  - findContacts   → POST /mixed_people/api_search     (no credits; last names come back shortened, no emails)
  *  - enrichContact  → POST /people/match                (1 credit when an email or details come back; phones need a webhook, so not asked for)
+ *  - enrichCompany  → GET  /organizations/{id}            (1 credit)
+ *  - getSignals     → not offered (buying signals come from the signals provider)
  *  - sync           → POST /usage_stats/credit_usage_stats and /usage_stats/api_usage_stats (no credits)
  * Everything Apollo returns is untrusted: it is validated, trimmed and mapped into ProveAndLaunch's own model here.
  */
@@ -19,7 +21,7 @@ export const APOLLO_SOURCE = "apollo";
 export const APOLLO_CREDIT_CENTS = Number(process.env.APOLLO_CREDIT_CENTS ?? 7);
 
 export type HttpResponse = { status: number; headers: { get(name: string): string | null }; text(): Promise<string> };
-export type Http = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<HttpResponse>;
+export type Http = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<HttpResponse>;
 
 const INDUSTRY_TAGS: Record<CompanyFilters["industry"], string[]> = {
   "Dental clinics": ["dental"], "Property management": ["property management"], "Freight & logistics": ["logistics", "freight"],
@@ -80,14 +82,14 @@ const domainOf = (o: z.infer<typeof Org>) => {
 const EMAIL = /^[^\s@]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
 const PHONE = /^\+?[0-9]{7,15}$/;
 
-export function apolloAdapter(o: { apiKey: () => Promise<string>; http?: Http }): LiveAdapter {
+export function apolloAdapter(o: { apiKey: () => Promise<string>; http?: Http }): DataProvider {
   const http: Http = o.http ?? ((url, init) => fetch(url, init));
 
-  async function post(path: string, body: unknown, signal: AbortSignal): Promise<unknown> {
+  async function post(path: string, body: unknown, signal: AbortSignal, method = "POST"): Promise<unknown> {
     let res: HttpResponse;
     try {
       res = await http(`${APOLLO_BASE}${path}`, {
-        method: "POST", signal, body: JSON.stringify(body),
+        method, signal, ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
         headers: { "content-type": "application/json", accept: "application/json", "cache-control": "no-cache", "x-api-key": await o.apiKey() },
       });
     } catch (e) {
@@ -112,50 +114,62 @@ export function apolloAdapter(o: { apiKey: () => Promise<string>; http?: Http })
     throw new ProviderError("bad_request", msg);
   }
 
-  return {
-    source: APOLLO_SOURCE,
+  const toHit = (x: z.infer<typeof Org>, industry: CompanyFilters["industry"], size?: SizeBand): CompanyHit => {
+    const st = x.state ? (ABBR[x.state.toLowerCase()] ?? x.state) : "";
+    return {
+      ref: x.id, name: x.name, industry, city: [x.city, st].filter(Boolean).join(", "),
+      staff: x.estimated_num_employees ?? 0, sizeBand: bandFor(x.estimated_num_employees ?? null, size),
+      website: domainOf(x), founded: x.founded_year && x.founded_year > 1800 ? x.founded_year : null,
+      revenueBand: x.annual_revenue_printed ? `$${x.annual_revenue_printed.replace(/^\$/, "")}` : null, locations: null, signals: [], peopleFound: 0,
+    };
+  };
 
-    async findCompanies(f, signal) {
-      if (f.signals?.length) return { hits: [], units: 0 }; // buying signals come from the signals provider, not Apollo
+  return {
+    async findCompanies(f, { signal }) {
+      if (f.signals?.length) return { value: [], units: 0 }; // buying signals come from the signals provider, not Apollo
       const tags = [...INDUSTRY_TAGS[f.industry], ...(f.keywords ? [f.keywords] : [])];
       const body: Record<string, unknown> = { q_organization_keyword_tags: tags, page: 1, per_page: 25 };
       if (f.location) body.organization_locations = [apolloLocation(f.location)];
       if (f.size) body.organization_num_employees_ranges = [RANGES[f.size]];
       const r = OrgSearch.parse(await post("/mixed_companies/search", body, signal));
-      const hits: CompanyHit[] = each(Org, r.organizations).map((x) => {
-        const st = x.state ? (ABBR[x.state.toLowerCase()] ?? x.state) : "";
-        return {
-          ref: x.id, name: x.name, industry: f.industry, city: [x.city, st].filter(Boolean).join(", "),
-          staff: x.estimated_num_employees ?? 0, sizeBand: bandFor(x.estimated_num_employees ?? null, f.size),
-          website: domainOf(x), founded: x.founded_year && x.founded_year > 1800 ? x.founded_year : null,
-          revenueBand: x.annual_revenue_printed ? `$${x.annual_revenue_printed.replace(/^\$/, "")}` : null, locations: null, signals: [], peopleFound: 0,
-        };
-      });
-      return { hits, units: 1 };
+      const hits: CompanyHit[] = each(Org, r.organizations).map((x) => toHit(x, f.industry, f.size));
+      return { value: hits, units: 1 };
     },
 
-    async findContacts(companyRef, signal) {
+    async findContacts(companyRef, { signal }) {
       const r = PeopleSearch.parse(await post("/mixed_people/api_search", { organization_ids: [companyRef], page: 1, per_page: 25 }, signal));
       const hits: ContactHit[] = each(Person, r.people).map((p) => ({
         ref: p.id, companyRef, name: [p.first_name, p.last_name ?? p.last_name_obfuscated].filter(Boolean).join(" ") || "Name hidden", title: p.title ?? "",
         emailMasked: p.has_email ? "•••@•••" : null, phoneMasked: p.has_direct_phone === true || p.has_direct_phone === "Yes" ? "•••" : null,
       }));
-      return { hits, units: 0 };
+      return { value: hits, units: 0 };
     },
 
-    async enrichContact(contactRef, signal): Promise<{ hit: LiveEnriched | null; units: number }> {
+    async enrichContact(contactRef, { signal }): Promise<Metered<LiveEnriched | null>> {
       const r = Match.parse(await post("/people/match", { id: contactRef, reveal_personal_emails: false, reveal_phone_number: false }, signal));
       const p = r.person;
-      if (!p) return { hit: null, units: 0 };
+      if (!p) return { value: null, units: 0 };
       const email = p.email && EMAIL.test(p.email) ? p.email.toLowerCase() : null;
       const raw = p.contact?.sanitized_phone ?? p.contact?.phone_numbers?.[0]?.sanitized_number ?? p.phone_numbers?.[0]?.sanitized_number ?? null;
       const phone = raw && PHONE.test(raw) ? raw : null;
       const verified = !!email && p.email_status === "verified";
       const name = [p.first_name, p.last_name].filter(Boolean).join(" ") || null;
-      return { hit: { ref: contactRef, email, phone, verified, name }, units: email || phone || name ? 1 : 0 };
+      return { value: { ref: contactRef, email, phone, verified, name }, units: email || phone || name ? 1 : 0 };
     },
 
-    async sync(signal): Promise<Sync> {
+    async enrichCompany(companyRef, { signal }): Promise<Metered<CompanyHit | null>> {
+      if (!/^[A-Za-z0-9]{1,64}$/.test(companyRef)) return { value: null, units: 0 };
+      const r = z.object({ organization: z.unknown().nullish() }).passthrough().parse(await post(`/organizations/${companyRef}`, null, signal, "GET"));
+      const org = Org.safeParse(r.organization);
+      // Apollo doesn't classify into our industries; the caller keeps the industry it searched with.
+      return org.success ? { value: toHit(org.data, "Software"), units: 1 } : { value: null, units: 0 };
+    },
+
+    async getSignals(): Promise<Metered<Signal[]>> {
+      throw new Unsupported("getSignals");
+    },
+
+    async sync({ signal }): Promise<Sync> {
       const c = Credits.parse(await post("/usage_stats/credit_usage_stats", {}, signal));
       const lead = c.credit_usage_stats.lead_credit;
       const u = Usage.parse(await post("/usage_stats/api_usage_stats",

@@ -6,7 +6,7 @@ import { INDUSTRIES, SIGNALS, SIZE_BANDS, ProviderUnavailable, type CompanyFilte
 import { mockProspects } from "./adapters/mock-prospects";
 import { COST } from "./routing";
 import { CREDIT_CENTS, liveAdapter } from "./live";
-import type { LiveAdapter } from "./live-contract";
+import type { DataProvider } from "./ports";
 import { ProviderError, asPlatform, runProviderJob, type CallCtx } from "./runtime";
 import { termsFor } from "./terms";
 
@@ -49,9 +49,9 @@ async function route(q: Queryable, cap: Cap): Promise<string> {
   return (await q.query<{ c: string | null }>("select integrations.route_for($1) c", [cap])).rows[0]?.c ?? "";
 }
 /** "Apollo → Lusha" → the live adapters in that order. Empty means demo data. */
-async function liveChain(q: Queryable): Promise<{ key: string; a: LiveAdapter }[]> {
+async function liveChain(q: Queryable): Promise<{ key: string; a: DataProvider & { source: string } }[]> {
   const keys = (await route(q, "con")).split("→").map((s) => s.replace(/ only$/, "").trim()).filter(Boolean);
-  return keys.flatMap((key) => { const a = liveAdapter(key); return a ? [{ key, a }] : []; });
+  return keys.flatMap((key) => { const a = liveAdapter(key); return a ? [{ key, a: Object.assign(Object.create(a), { source: key.toLowerCase() }) }] : []; });
 }
 async function caller(q: Queryable): Promise<CallCtx & { tenantId: string }> {
   const r = (await q.query<{ t: string | null; u: string | null }>("select app.current_tenant() t, app.current_user_id() u")).rows[0];
@@ -107,7 +107,8 @@ export async function findCompanies(q: Queryable, filters: CompanyFilters): Prom
   }
   for (const { key, a } of chain) {
     try {
-      const r = await runProviderJob(key, ctx, "search", f, (sig) => a.findCompanies(f, sig), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const m = await runProviderJob(key, ctx, "search", f, (signal) => a.findCompanies(f, { signal }), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const r = { hits: m.value };
       let at = new Date();
       if (termsFor(a.source).cacheAllowed)
         at = await asPlatform(async (pq) => (await pq.query<{ at: Date }>(`insert into integrations.query_cache(tenant_id, operation, key_hash, provider_key, result) values ($1,'search',$2,$3,$4)
@@ -128,8 +129,8 @@ export async function findContacts(q: Queryable, companyRef: string): Promise<So
   const ctx = await caller(q);
   for (const { key, a } of chain) {
     try {
-      const r = await runProviderJob(key, ctx, "people", { companyRef: ref }, (sig) => a.findContacts(ref, sig), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
-      return stamp(r.hits, a.source);
+      const r = await runProviderJob(key, ctx, "people", { companyRef: ref }, (signal) => a.findContacts(ref, { signal }), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      return stamp(r.value, a.source);
     } catch (e) { if (!(e instanceof ProviderError)) throw e; }
   }
   throw new ProviderUnavailable("people"); // the caller keeps showing the people it already has
@@ -149,9 +150,9 @@ export async function enrichContact(q: Queryable, contactRef: string, opts: { cr
   const ctx = await caller(q);
   for (const { key, a } of chain) {
     try {
-      const r = await runProviderJob(key, ctx, "lookup", { contactRef: ref }, (sig) => a.enrichContact(ref, sig),
-        (x) => ({ credits: x.hit?.verified ? opts.credits : 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
-      const h = r.hit;
+      const r = await runProviderJob(key, ctx, "lookup", { contactRef: ref }, (signal) => a.enrichContact(ref, { signal }),
+        (x) => ({ credits: x.value?.verified ? opts.credits : 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const h = r.value;
       return h && { ref: h.ref, email: h.email, phone: h.phone, verified: h.verified, name: h.name, source: a.source, retrievedAt: now, verifiedAt: h.verified ? now : null };
     } catch (e) { if (!(e instanceof ProviderError)) throw e; }
   }
