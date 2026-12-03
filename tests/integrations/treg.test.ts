@@ -80,6 +80,9 @@ describe("reading Treg's answers", () => {
   it("keeps only the company fields the app shows, cleaned", () => {
     expect(readCompany(COMPANY_HIT)).toEqual({ staff: 11, city: "Austin, Texas", founded: 2009, website: "brightsmile.example" });
     expect(readCompany({ output: { name: null } })).toBeNull();
+    // Shapes seen in the live check (2026-12-03): no commas, and a "10001+" head count.
+    expect(readCompany({ output: { name: "Stripe", website: "stripe.com", employees: "10001+", location: "South San Francisco United States" } }))
+      .toEqual({ staff: 10001, city: "South San Francisco", founded: null, website: "stripe.com" });
     expect(readCompany({ output: { name: "X", employees: "about 1,200", founded: 1200, location: "<i>Dallas</i>" } })).toEqual({ staff: 1200, city: "Dallas", founded: null, website: null });
   });
   it("turns news, posts and trends into plain rows and drops unsafe links", () => {
@@ -88,6 +91,8 @@ describe("reading Treg's answers", () => {
       { kind: "news", title: "No link", url: null, at: "2026-10-01", value: null },
       { kind: "news", title: "Bad link", url: null, at: null, value: null },
     ]);
+    expect(readResearch("news", { output: { articles: [{ title: "Live shape", url: "https://news.example/a", published_date: "2026-12-03T15:25:00", full_text: "long" }] } }))
+      .toEqual([{ kind: "news", title: "Live shape", url: "https://news.example/a", at: "2026-12-03", value: null }]);
     expect(readResearch("social", POSTS)).toEqual([{ kind: "social", title: "We're hiring two hygienists", url: "https://www.linkedin.com/posts/bright-1", at: "2026-11-28", value: null }]);
     expect(readResearch("trends", TRENDS)).toEqual([{ kind: "trends", title: "2026-11-01", url: null, at: "2026-11-01", value: 40 }, { kind: "trends", title: "2026-11-08", url: null, at: "2026-11-08", value: 55 }]);
   });

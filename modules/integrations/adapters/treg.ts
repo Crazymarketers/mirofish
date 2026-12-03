@@ -124,8 +124,10 @@ export function readCompany(raw: unknown): CompanyExtra | null {
   const first = String(o.data.employees ?? "").replace(/,/g, "").match(/\d+/);
   const staff = first ? Math.min(Number(first[0]), 10_000_000) : 0;
   const founded = o.data.founded && o.data.founded >= 1800 && o.data.founded <= 2100 ? o.data.founded : null;
-  // "Austin, Texas, United States" → "Austin, Texas": city and state, like the rest of the app.
-  const city = (o.data.location ?? "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 2).join(", ").slice(0, 120);
+  // "Austin, Texas, United States" → "Austin, Texas": city and state, like the rest of the app. Some vendors send no commas
+  // ("South San Francisco United States", seen live 2026-12-03), so a trailing country name is dropped first.
+  const loc = (o.data.location ?? "").replace(/,?\s*(United States( of America)?|USA|U\.S\.A?\.?|Canada|United Kingdom|UK)\s*$/i, "");
+  const city = loc.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 2).join(", ").slice(0, 120);
   return { staff, city, founded, website: domainOf(o.data.website) ?? domainOf(o.data.domain) };
 }
 const isoDay = (v: unknown): string | null => {
@@ -142,7 +144,7 @@ export function readResearch(kind: ResearchAsk["kind"], raw: unknown): ResearchI
   return list.slice(0, 50).flatMap((x): ResearchItem[] => {
     if (!x || typeof x !== "object") return [];
     const r = x as Record<string, unknown>;
-    const at = isoDay(firstOf(r, ["published_at", "posted_at", "date", "time", "timestamp"]));
+    const at = isoDay(firstOf(r, ["published_at", "published_date", "posted_at", "date", "time", "timestamp"]));
     if (kind === "trends") {
       const value = Number(firstOf(r, ["value", "values", "interest"]));
       return at && Number.isFinite(value) ? [{ kind, title: at, url: null, at, value }] : [];

@@ -44,10 +44,11 @@ Shipped switched off (`TREG_ADAPTER=off`). No live Treg call has been made; ever
 - No new screens. The routing screen's contact options gain "Apollo → Lusha → treg" (super admin only), and the partner list shows treg as "Backup" for businesses on that route.
 - Default-route figures on the console move from 61% to 62% margin (cost per lead $0.153 vs $0.156) because the estimate for the new route is used. These are estimates until Treg is live.
 
-## Not verified without a live call (needs the owner's OK to spend)
+## Live check (2026-12-03, with Ajibola's OK; total spend $0.0124)
 
-- The exact values of `_treg.verification.verdict` (we accept valid, deliverable, safe, ok).
-- The shape of `GET /calls/{id}/result` for a finished async phone lookup.
-- The `/orgs/{org}/balance` field name (`balance_micro`, as the MCP balance tool reports).
-- `X-Treg-Meta` per-customer tagging (Treg's terms mention it; format not documented publicly), so per-business spend is tracked in our ledger only.
-A live check would cost well under $0.10 (one email find, one company enrich, one news call).
+Three calls through Treg with Apollo and Lusha excluded, on public subjects:
+- `treg.companies.enrich` {domain: stripe.com}: hit, $0.0009. Head count came as "10001+" and the location had no commas ("South San Francisco United States"); the adapter now drops a trailing country name. No founded year from this vendor.
+- `treg.companies.news` {domain: stripe.com, limit 3}: hit, $0.0065. Dates are in `published_date`; the adapter now reads it. Articles carry full text, which we don't keep.
+- `treg.people.email.find` {full_name, domain} with Verify and Domain-Match strict: hit, $0.00495 including the mailbox check. `_treg.verification.verdict` is "valid" and `_treg.domain_match` is true, as the adapter expects.
+
+Still not confirmed: the shape of `GET /calls/{id}/result` for a finished async phone lookup, the `/orgs/{org}/balance` field name, and `X-Treg-Meta` tagging.
