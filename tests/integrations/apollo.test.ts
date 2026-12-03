@@ -200,7 +200,7 @@ describe("Apollo adapter: stored data first, within Apollo's terms", () => {
   });
 
   it("keeps nothing from a provider whose terms aren't recorded", () => {
-    expect(termsFor("lusha")).toMatchObject({ cacheAllowed: false, searchReuseDays: 0, contactReuseDays: 0 });
+    expect(termsFor("zoominfo")).toMatchObject({ cacheAllowed: false, searchReuseDays: 0, contactReuseDays: 0 });
     expect(termsFor("apollo")).toMatchObject({ confirmed: false, searchReuseDays: 1, contactReuseDays: 90 });
   });
 

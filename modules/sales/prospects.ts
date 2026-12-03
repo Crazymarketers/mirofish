@@ -84,7 +84,10 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
       return { email, verified, optedOut };
     };
     const memo: { seen?: Awaited<ReturnType<typeof screen>> } = {};
-    const r = await Data.enrichContact(c.q, p.ref, { credits: price, charge: async (x) => { memo.seen = await screen(x); return memo.seen.verified ? price : 0; } });
+    // Who the person is, from this business's own rows, so a backup source that can't read the first one's id can find them.
+    const co = await R.getCompany(c.q, c.tenantId, p.companyId);
+    const who = { name: p.name, companyName: co?.name ?? null, companyDomain: co?.website ?? null, email: p.email };
+    const r = await Data.enrichContact(c.q, p.ref, { credits: price, who, charge: async (x) => { memo.seen = await screen(x); return memo.seen.verified ? price : 0; } });
     const s = r ? (memo.seen ?? await screen(r)) : { email: null, verified: false, optedOut: false };
     const verified = s.verified;
     const email = s.email;

@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
-import { ProviderError } from "../runtime";
+import { ProviderError } from "../errors";
+import { Unsupported, type ContactWho, type DataProvider, type LiveEnriched, type Metered, type PhoneReveal } from "../ports";
 import type { Http, HttpResponse } from "./apollo";
 
 /**
@@ -72,7 +73,8 @@ export function searchItem(who: LushaWho): Record<string, string> | null {
   }
   const companyDomain = domainOf(who.companyDomain);
   const companyName = clean(who.companyName, 200);
-  if (!first || !last || (!companyDomain && !companyName)) return null;
+  // A name shortened by another provider's people search ("Lo***z") would match the wrong person or no one.
+  if (!first || !last || /\*/.test(first + last) || (!companyDomain && !companyName)) return null;
   return { firstName: first, lastName: last, ...(companyDomain ? { companyDomain } : {}), ...(companyName ? { companyName } : {}) };
 }
 
@@ -181,3 +183,31 @@ export function lushaClient(o: { apiKey: () => Promise<string>; http?: Http }) {
   };
 }
 export type LushaClient = ReturnType<typeof lushaClient>;
+
+/**
+ * Lusha as a DataProvider. It is only a backup for people's contact details: company search, people search, company
+ * details and signals come from the other providers (the registry marks those unsupported, so routing skips Lusha).
+ * Lusha can't read another provider's person id, so enrichContact and revealPhone need `who`; without it they return
+ * nothing and spend nothing.
+ */
+export function lushaAdapter(o: { apiKey: () => Promise<string>; http?: Http }): DataProvider {
+  const c = lushaClient(o);
+  const no = (op: string) => async (): Promise<never> => { throw new Unsupported(op); };
+  return {
+    findCompanies: no("findCompanies"), findContacts: no("findContacts"), enrichCompany: no("enrichCompany"), getSignals: no("getSignals"),
+
+    async enrichContact(contactRef, { signal }, who?: ContactWho): Promise<Metered<LiveEnriched | null>> {
+      if (!who) return { value: null, units: 0 };
+      const { person: p, units } = await c.lookup(who, "emails", signal);
+      return { value: p && { ref: contactRef, email: p.email, phone: null, verified: p.emailVerified, name: p.name, companyDomain: p.companyDomain }, units };
+    },
+
+    async revealPhone(_contactRef, { signal }, who?: ContactWho): Promise<Metered<PhoneReveal>> {
+      if (!who) return { value: null, units: 0 };
+      const { person: p, units } = await c.lookup(who, "phones", signal);
+      return { value: p?.phone ? { phone: p.phone, dnc: p.dnc } : null, units };
+    },
+
+    async sync({ signal }) { return c.usage(signal); },
+  };
+}

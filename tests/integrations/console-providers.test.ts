@@ -46,7 +46,7 @@ describe("console integrations for every registered provider", () => {
     expect(h.errors24h).toBeGreaterThanOrEqual(1);
     expect(h.recentErrors[0]).toMatchObject({ error: "HealthCal 503", tenantId: t });
     expect(hasLiveAdapter("HealthCal")).toBe(true);
-    expect(hasLiveAdapter("Lusha")).toBe(false);
+    expect(hasLiveAdapter("TheirStack")).toBe(false);
   });
 
   it("stops calls to a provider paused on the console, and resumes them", async () => {

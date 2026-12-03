@@ -56,6 +56,7 @@ describe("who Lusha is asked about", () => {
     expect(searchItem({ name: "Maria", companyName: "Bright Smile Dental" })).toBeNull();
     expect(searchItem({ name: "Maria Lopez" })).toBeNull();
     expect(searchItem({})).toBeNull();
+    expect(searchItem({ name: "Maria Lo***z", companyName: "Bright Smile Dental" })).toBeNull();
   });
   it("only passes on clean LinkedIn profile URLs and domains", () => {
     expect(linkedinOf("http://linkedin.com/in/x")).toBeNull();

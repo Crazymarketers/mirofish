@@ -27,6 +27,13 @@ export const TERMS: Record<string, DataTerms> = {
     // Decision 2026-12-02: the platform owner uses Apollo for their own business only, which the standard terms allow.
     // A partner or reseller agreement is needed before any other business is routed to Apollo.
     note: "Owner's own internal use only. Needs an Apollo partner or reseller agreement before other businesses use it. Data stays with the business that requested it." },
+  // Lusha terms read 2026-12-03 (lusha.com/legal/terms, November 2026 version, and the API legal notices at docs.lusha.com):
+  // internal business use only, for B2B sales and marketing; no sharing or remote access to the data for third parties;
+  // platforms may not embed or expose Lusha data in their own product without Lusha's written consent; never disclose
+  // Lusha as the source; delete a person's data when Lusha passes on their removal request; don't give the data to an
+  // outside AI system that may train on it. No caching or retention clause. Not confirmed for resale.
+  lusha: { confirmed: false, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90, companyReuseDays: 30,
+    note: "Owner's own internal use only, like Apollo. Needs Lusha's written consent (partner agreement) before other businesses use it. Data stays with the business that requested it." },
 };
 
 /** Unknown providers get the strictest reading: nothing is reused. */

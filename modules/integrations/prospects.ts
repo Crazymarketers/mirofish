@@ -6,7 +6,7 @@ import { INDUSTRIES, SIGNALS, SIZE_BANDS, ProviderUnavailable, type CompanyFilte
 import { mockProspects } from "./adapters/mock-prospects";
 import { COST } from "./routing";
 import { CREDIT_CENTS, liveAdapter } from "./live";
-import type { DataProvider } from "./ports";
+import type { ContactWho, DataProvider } from "./ports";
 import { ProviderError, asPlatform, runProviderJob, type CallCtx } from "./runtime";
 import { termsFor } from "./terms";
 import { hitOf, normaliseCompanies, normaliseContact, type Contact } from "./models";
@@ -144,13 +144,23 @@ export async function findContacts(q: Queryable, companyRef: string): Promise<So
 }
 
 export type Enriched = EnrichedContact & Provenance & { verifiedAt: string | null; name?: string | null };
+export type { ContactWho } from "./ports";
+
+/** One provider call made for a lookup: written to the lookup ledger once the final answer (and charge) is known. */
+type Attempt = { key: string; costCents: number; served: Enriched | null };
 
 /**
  * Reveals one person's contact details. `credits` is the price of a lookup, charged only when something verified came back.
  * `charge` lets the caller say what the business is finally charged (it may hide a suppressed or opted-out person and
  * charge nothing), so the lookup ledger always matches billing.
+ *
+ * Providers are tried in the business's route order ("Apollo → Lusha"). The next one is tried when a provider fails,
+ * is paused or has its breaker open, and also when it answers without a verified email (the gap fallback). `who` lets a
+ * provider that can't read the first provider's id find the person (name and company, LinkedIn URL, email); hints the
+ * first provider returns (company domain, LinkedIn URL, an unverified email) are added to it. The best answer wins:
+ * a verified email, else any email, with a phone from whichever provider had one. The business is charged once.
  */
-export async function enrichContact(q: Queryable, contactRef: string, opts: { credits: number; charge?: (r: Enriched) => Promise<number> }): Promise<Enriched | null> {
+export async function enrichContact(q: Queryable, contactRef: string, opts: { credits: number; charge?: (r: Enriched) => Promise<number>; who?: ContactWho }): Promise<Enriched | null> {
   const ref = Ref.parse(contactRef);
   const charged = async (r: Enriched | null) => (!r ? 0 : opts.charge ? opts.charge(r) : r.verified ? opts.credits : 0);
   const chain = await liveChain(q);
@@ -162,10 +172,11 @@ export async function enrichContact(q: Queryable, contactRef: string, opts: { cr
     return out;
   }
   const ctx = await caller(q);
-  // Our store first (Rule 3): a verified record within its source's freshness window is reused, at the same credit price.
+  // Our store first (Rule 3): a record with an email within its source's freshness window is reused, at the same credit
+  // price. One with only a phone isn't enough for an email lookup, so the providers are asked again.
   const fromStore = async (maxAgeDays: number | null): Promise<Enriched | null> => {
-    const s = (await findStored(q, "contact", ref, maxAgeDays)) as Contact | null;
-    if (!s || !(s.email || s.phone)) return null;
+    const s = (await findStored(q, "contact", ref, maxAgeDays, (r) => !!(r as Contact).email)) as Contact | null;
+    if (!s || !(maxAgeDays === null ? s.email || s.phone : s.email)) return null;
     if (maxAgeDays !== null && +new Date(s.retrievedAt) < Date.now() - termsFor(s.source).contactReuseDays * 86400000) return null;
     const verified = !!s.lastVerifiedAt && !!s.email;
     const out: Enriched = { ref, email: s.email, phone: s.phone, verified, name: s.name || null, source: s.source, retrievedAt: s.retrievedAt, verifiedAt: s.lastVerifiedAt };
@@ -174,22 +185,97 @@ export async function enrichContact(q: Queryable, contactRef: string, opts: { cr
   };
   const fresh = await fromStore(Math.max(...chain.map(({ a }) => termsFor(a.source).contactReuseDays), 0));
   if (fresh) return fresh;
+
+  const who: ContactWho = { ...(opts.who ?? {}) };
+  const attempts: Attempt[] = [];
+  let best: Enriched | null = null;
+  let bestKey = "";
   for (const { key, a } of chain) {
     try {
-      const r = await runProviderJob(key, ctx, "lookup", { contactRef: ref }, (signal) => a.enrichContact(ref, { signal }),
+      const r = await runProviderJob(key, ctx, "lookup", { contactRef: ref }, (signal) => a.enrichContact(ref, { signal }, who),
         (x) => ({ credits: x.value?.verified ? opts.credits : 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
       const h = r.value;
-      const cost = r.units * (CREDIT_CENTS[key] ?? 0);
       let rec: Contact | null = null;
       if (h) try { rec = normaliseContact({ ref, name: h.name ?? "Name hidden", email: h.email, phone: h.phone }, a.source, { retrievedAt: now, lastVerifiedAt: h.verified ? now : null }); } catch { /* unusable: not stored */ }
       if (rec) await storeRecord(q, "contact", rec);
-      const out: Enriched | null = h && { ref: h.ref, email: rec ? rec.email : null, phone: rec ? rec.phone : null, verified: h.verified && !!rec?.email, name: h.name, source: a.source, retrievedAt: now, verifiedAt: h.verified ? now : null };
-      if (cost > 0 || out?.verified) await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: await charged(out) });
-      return out;
+      const out: Enriched | null = h && { ref, email: rec ? rec.email : null, phone: rec ? rec.phone : null, verified: h.verified && !!rec?.email, name: h.name, source: a.source, retrievedAt: now, verifiedAt: h.verified && rec?.email ? now : null };
+      attempts.push({ key, costCents: r.units * (CREDIT_CENTS[key] ?? 0), served: out });
+      if (out) {
+        const prev = best as Enriched | null;
+        const takeEmail: boolean = !prev || (!prev.email && !!out.email) || (!prev.verified && out.verified);
+        best = takeEmail || !prev
+          ? { ...out, phone: out.phone ?? prev?.phone ?? null, name: out.name ?? prev?.name ?? null }
+          : { ...prev, phone: prev.phone ?? out.phone, name: prev.name ?? out.name };
+        if (takeEmail) bestKey = key;
+        // Hints for the next provider. Never shown to anyone; only what the business or this provider already had.
+        who.companyDomain ??= h?.companyDomain ?? null;
+        who.linkedinUrl ??= h?.linkedinUrl ?? null;
+        // A provider's full name beats a shortened one from a people search ("Maria Lo***z").
+        if (h?.name && !/\*/.test(h.name) && (!who.name || /\*/.test(who.name))) who.name = h.name;
+        if (!who.email && out.email) who.email = out.email;
+      }
+      if ((best as Enriched | null)?.verified) break;
     } catch (e) { if (!(e instanceof ProviderError)) throw e; }
+  }
+  if (attempts.length) {
+    // One ledger row per provider call that cost us something; the business's credits go on the row that answered.
+    const credits = await charged(best);
+    for (const t of attempts) {
+      const mine = t.key === bestKey && !!best;
+      if (t.costCents > 0 || (mine && credits > 0))
+        await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: t.key, servedFrom: "provider", costCents: t.costCents, creditsCharged: mine ? credits : 0 });
+    }
+    return best;
   }
   // Every provider failed: the business's own stored record, whatever its age, with its real last-verified date.
   const stale = await fromStore(null);
   if (stale) return stale;
   throw new ProviderUnavailable("lookup");
+}
+
+export type RevealedPhone = ({ phone: string; dnc: boolean } & Provenance) | { pending: string };
+
+/**
+ * Reveals one person's phone number: its own action with its own price (price-book "phone_lookup"), charged only when a
+ * usable number comes back. Default: a number on a do-not-call list costs nothing. Providers that offer a phone reveal
+ * are tried in route order; the next one is tried when one fails, is paused, has its breaker open, or has no number.
+ * A provider that sends numbers later answers { pending }: its queued poll finishes the job, and if that poll finds
+ * nothing it calls this again with `after` set to that provider so the rest of the route is tried.
+ */
+export async function revealPhone(q: Queryable, contactRef: string, opts: { credits: number; who?: ContactWho; charge?: (r: { phone: string; dnc: boolean }) => Promise<number>; after?: string }): Promise<RevealedPhone | null> {
+  const ref = Ref.parse(contactRef);
+  const charged = async (r: { phone: string; dnc: boolean }) => (opts.charge ? opts.charge(r) : r.dnc ? 0 : opts.credits);
+  const now = new Date().toISOString();
+  let chain = (await liveChain(q)).filter(({ a }) => typeof a.revealPhone === "function");
+  if (opts.after) { const i = chain.findIndex((c) => c.key === opts.after); chain = i < 0 ? chain : chain.slice(i + 1); }
+  if ((!chain.length && !opts.after) || /^mk-/.test(ref)) {
+    const r = await demo(q, "con", "phone", () => adapter.enrichContact(ref), (x) => (x?.phone ? opts.credits : 0));
+    if (!r?.phone) return null;
+    const out = { phone: r.phone, dnc: false };
+    await recordLookup(q, { operation: "phone", subjectRef: ref, providerKey: "demo", servedFrom: "mock", costCents: await costCents(q, "con"), creditsCharged: await charged(out) });
+    return { ...out, source: "demo", retrievedAt: now };
+  }
+  const ctx = await caller(q);
+  let answered = false;
+  for (const { key, a } of chain) {
+    try {
+      const r = await runProviderJob(key, ctx, "phone", { contactRef: ref }, (signal) => a.revealPhone!(ref, { signal }, opts.who),
+        (x) => ({ credits: x.value && "phone" in x.value && !x.value.dnc ? opts.credits : 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      answered = true;
+      const cost = r.units * (CREDIT_CENTS[key] ?? 0);
+      const v = r.value;
+      if (v && "pending" in v) {
+        if (cost > 0) await recordLookup(q, { operation: "phone", subjectRef: ref, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
+        return { pending: v.pending };
+      }
+      let phone: string | null = null;
+      if (v) try { phone = normaliseContact({ ref, name: "Name hidden", email: null, phone: v.phone }, a.source, { retrievedAt: now, lastVerifiedAt: null }).phone; } catch { /* unusable */ }
+      const out = phone ? { phone, dnc: v!.dnc } : null;
+      const credits = out ? await charged(out) : 0;
+      if (cost > 0 || credits > 0) await recordLookup(q, { operation: "phone", subjectRef: ref, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: credits });
+      if (out) return { ...out, source: a.source, retrievedAt: now };
+    } catch (e) { if (!(e instanceof ProviderError)) throw e; }
+  }
+  if (answered || !chain.length) return null;
+  throw new ProviderUnavailable("phone");
 }

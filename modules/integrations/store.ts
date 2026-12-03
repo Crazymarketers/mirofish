@@ -30,10 +30,13 @@ export async function storeRecord(q: Queryable, kind: Kind, rec: Company | Conta
  * The current business's newest record for a provider id. With maxAgeDays, only one retrieved within that many days
  * (null = any age, for when every provider is down). Records from sources whose terms no longer allow keeping are skipped.
  */
-export async function findStored(q: Queryable, kind: Kind, externalId: string, maxAgeDays: number | null): Promise<Company | Contact | null> {
+export async function findStored(q: Queryable, kind: Kind, externalId: string, maxAgeDays: number | null,
+  prefer?: (r: Company | Contact) => boolean): Promise<Company | Contact | null> {
   const rows = (await q.query<Row>(`select source, data, retrieved_at, last_verified_at from integrations.records where kind = $1 and external_id = $2
     and ($3::int is null or retrieved_at > now() - make_interval(days => $3)) order by retrieved_at desc limit 5`, [kind, externalId, maxAgeDays])).rows;
-  const r = rows.find((x) => termsFor(x.source).cacheAllowed);
+  const allowed = rows.filter((x) => termsFor(x.source).cacheAllowed);
+  // `prefer`: the newest record that has what the caller needs (e.g. an email), else the newest.
+  const r = (prefer && allowed.find((x) => prefer(x.data))) || allowed[0];
   return r ? { ...r.data, source: r.source, retrievedAt: r.retrieved_at.toISOString(), lastVerifiedAt: r.last_verified_at?.toISOString() ?? null } : null;
 }
 

@@ -5,6 +5,7 @@ import { ProviderError } from "./errors";
 import type { Limits, Port, PortImpl } from "./ports";
 import { workingCiphertext } from "./registry";
 import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
+import { LUSHA_CREDIT_CENTS, lushaAdapter } from "./adapters/lusha";
 import { mockData } from "./adapters/mock-data";
 import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
@@ -95,6 +96,16 @@ registerAdapter({
   ports: { data: (d) => apolloAdapter(d) }, unsupported: ["getSignals"],
   limits: { perMinute: 150, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
   creditCents: APOLLO_CREDIT_CENTS,
+});
+/**
+ * Lusha: the backup for people's emails and phones (route "Apollo → Lusha"). Lusha's per-minute cap depends on the plan
+ * and is reported in its headers; 40 a minute stays under the lowest plan we have seen. Off until LUSHA_ADAPTER=live.
+ */
+registerAdapter({
+  key: "Lusha", version: "1.0.0", flag: "LUSHA_ADAPTER", ownership: "platform",
+  ports: { data: (d) => lushaAdapter(d) }, unsupported: ["findCompanies", "findContacts", "enrichCompany", "getSignals"],
+  limits: { perMinute: 40, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
+  creditCents: LUSHA_CREDIT_CENTS,
 });
 registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",

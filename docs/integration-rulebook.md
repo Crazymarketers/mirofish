@@ -84,15 +84,15 @@ Adapter built, switched off (APOLLO_ADAPTER=off). Blocked on the agreement and s
 
 Lusha
 
-Contacts, phones
+Backup contacts and phones: tried when Apollo has no verified email or no phone, or Apollo is down, paused or its breaker is open (route "Apollo → Lusha")
 
-Contacts, phones
+Emails and phones (per business only; source, retrieved and verified dates on every record)
 
-To confirm
+Not confirmed. Terms read 2026-12-03 (lusha.com/legal/terms, November 2026 version; API legal notices at docs.lusha.com): internal business use only for B2B sales and marketing, no sharing or remote access for third parties, platforms may not embed or expose Lusha data in their product without Lusha's written consent, Lusha must not be named as the source, data must be deleted when Lusha passes on a removal request, no giving the data to an outside AI system that may train on it. No caching clause. Needs Lusha's written consent before other businesses use it. Until then: contact details re-checked after 90 days, never shared across businesses (modules/integrations/terms.ts)
 
-Privacy, DNC
+Privacy, suppression, DNC (Lusha flags do-not-call numbers; a DNC number is never charged), Lusha opt-out notifications not yet subscribed
 
-Planned
+Adapter built, switched off (LUSHA_ADAPTER=off). Blocked on Lusha's written consent and super admin sign-off
 
 TheirStack
 

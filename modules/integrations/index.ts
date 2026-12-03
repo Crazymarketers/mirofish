@@ -45,6 +45,7 @@ export const data = {
   findCompanies: Prospects.findCompanies,
   findContacts: Prospects.findContacts,
   enrichContact: Prospects.enrichContact,
+  revealPhone: Prospects.revealPhone,
 
   /**
    * Full company details, with when they were retrieved and last verified. Our store first (within the source's terms);
