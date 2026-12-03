@@ -46,3 +46,15 @@ export function PermissionDenied({ signedInAs = "a business user" }: { signedInA
     </div>
   );
 }
+
+/** Platform staff opening a business's own pages: same panel as PermissionDenied, pointed the other way. */
+export function StaffOnlyConsole() {
+  return (
+    <div className="panel empty" style={{ margin: "40px auto", maxWidth: 560 }}>
+      <span className="eyebrow">Business accounts only</span>
+      <h2 className="h1">These pages are for the business’s own team.</h2>
+      <p className="small">You’re signed in as platform staff. Look after businesses from the console.</p>
+      <ButtonLink variant="lime" href="/console">Open the console</ButtonLink>
+    </div>
+  );
+}

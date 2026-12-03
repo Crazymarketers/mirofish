@@ -26,6 +26,12 @@ export async function sendMail(m: Mail): Promise<void> {
   if (process.env.NODE_ENV === "production") throw new MailNotConfiguredError();
   sent.push(m);
   if (sent.length > 200) sent.shift();
+  // End-to-end tests run the app in its own process, so they read messages from a file instead.
+  const outbox = process.env.MAIL_OUTBOX_FILE;
+  if (outbox) {
+    const { appendFile } = await import("node:fs/promises");
+    await appendFile(outbox, JSON.stringify({ ...m, at: new Date().toISOString() }) + "\n", { mode: 0o600 });
+  }
   // The body can hold a sign-in code or link, so it's only printed outside production.
   if (process.env.NODE_ENV !== "test") console.info(`[mail] to=${m.to} subject="${m.subject}"\n${m.text}`);
 }
