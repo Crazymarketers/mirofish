@@ -41,8 +41,11 @@ let lusha: Reply[] = [];
 let apolloMatch: unknown = APOLLO_VERIFIED;
 const http: Http = async (url, init) => {
   const host = url.includes("lusha") ? "lusha" : "apollo";
-  const path = url.replace(/^https:\/\/[^/]+(\/api\/v1|\/v3)/, "");
-  calls.push({ host, path, body: init.body ? JSON.parse(init.body) : null, headers: init.headers });
+  const u = new URL(url);
+  const path = u.pathname.replace(/^(\/api\/v1|\/v3)/, "");
+  const query = Object.fromEntries(u.searchParams); // Apollo's people/match takes its parameters in the query string
+  const body = init.body ? JSON.parse(init.body) : Object.keys(query).length ? {} : null;
+  calls.push({ host, path, body: body && Object.keys(query).length ? { ...body, ...query } : body, headers: init.headers });
   const r: Reply = host === "lusha"
     ? lusha.shift() ?? { status: 200, body: LUSHA_MARIA }
     : apollo[path]?.shift() ?? { status: 200, body: path === "/mixed_companies/search" ? ORGS : path === "/mixed_people/api_search" ? PEOPLE : path === "/people/match" ? apolloMatch : {} };
@@ -142,12 +145,13 @@ describe("email lookups: Lusha fills Apollo's gaps", () => {
     expect(hits("lusha")).toBe(0);
   });
 
-  it("asks Lusha by name and company when Apollo has no email, keeps Apollo's phone, and charges the business once", async () => {
+  it("asks Lusha by name and company when Apollo has no email, and charges the business once", async () => {
     apolloMatch = APOLLO_NO_EMAIL;
     const id = await mariaContact();
     const before = await balance();
     const r = ok(await S.revealContact(rep, meta, { contactId: id }));
-    expect(r).toMatchObject({ email: "m.lopez@brightsmile.example", phone: "+15125550142", verified: true, charged: 2 });
+    // A phone is its own reveal with its own price, so the email reveal never returns one.
+    expect(r).toMatchObject({ email: "m.lopez@brightsmile.example", phone: null, verified: true, charged: 2 });
     expect(await balance()).toBe(before - 2);
     const l = calls.find((c) => c.host === "lusha")!;
     expect(l.path).toBe("/contacts/search-and-enrich");
@@ -249,6 +253,7 @@ describe("phone reveals: their own price, charged only when a number comes back"
     expect((await ledger()).filter((x) => x.operation === "phone").map((x) => x.credits_charged)).toEqual([0]);
   });
   it("says the data is unavailable when every phone source is down, and charges nothing", async () => {
+    apollo["/people/match"] = [{ status: 503 }, { status: 503 }, { status: 503 }];
     lusha = [{ status: 503 }, { status: 503 }, { status: 503 }];
     await expect(asRep((q) => P.revealPhone(q, MARIA_REF, { credits: 8, who: WHO }))).rejects.toThrow(P.ProviderUnavailable);
     expect((await ledger()).filter((x) => x.operation === "phone")).toHaveLength(0);

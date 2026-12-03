@@ -46,6 +46,7 @@ export const data = {
   findContacts: Prospects.findContacts,
   enrichContact: Prospects.enrichContact,
   revealPhone: Prospects.revealPhone,
+  phoneStatus: Prospects.phoneStatus,
 
   /**
    * Full company details, with when they were retrieved and last verified. Our store first (within the source's terms);
@@ -53,7 +54,9 @@ export const data = {
    */
   async enrichCompany(q: Queryable, companyRef: string): Promise<DatedCompany | null> {
     const stored = (await findStored(q, "company", companyRef, null)) as Company | null;
-    if (stored && +new Date(stored.retrievedAt) > Date.now() - termsFor(stored.source).companyReuseDays * 86400000) return dated(stored);
+    // A record saved from a search may lack the details a company lookup adds (head count, city): only a full one is reused.
+    const full = !!stored && (stored.staff > 0 || !!stored.city);
+    if (stored && full && +new Date(stored.retrievedAt) > Date.now() - termsFor(stored.source).companyReuseDays * 86400000) return dated(stored);
     const r = await invoke(q, "data", "enrichCompany", [companyRef], {
       payload: { companyRef }, bill: (x, cents) => ({ credits: 0, costCents: x.units * cents }),
       fallback: async () => (stored ? { value: dated(stored), units: 0 } : null),

@@ -75,7 +75,7 @@ export async function seedPriceBook() {
     await q.query("insert into admin.price_book(version, unit_price_cents, note, starts) values (1, 10, 'seed', 'now') on conflict do nothing");
     for (const [k, n, fee, seats, cr, s] of [["starter", "Starter", 9900, 15, 1000, 0], ["growth", "Growth", 49900, 75, 6000, 1]] as const)
       await q.query("insert into admin.plans(key, name, price_cents, seats_included, credits_included, version, sort) values ($1,$2,$3,$4,$5,1,$6) on conflict do nothing", [k, n, fee, seats, cr, s]);
-    for (const [k, n, c, i] of [["lookup", "Contact lookup", 2, 0], ["verify", "Email or phone check", 1, 1], ["minute", "Call minute", 3, 2], ["sms", "Text message", 2, 3], ["ai", "AI summary or draft", 1, 4]] as const)
+    for (const [k, n, c, i] of [["lookup", "Contact lookup", 2, 0], ["verify", "Email or phone check", 1, 1], ["minute", "Call minute", 3, 2], ["sms", "Text message", 2, 3], ["ai", "AI summary or draft", 1, 4], ["phone_lookup", "Phone lookup", 10, 5]] as const)
       await q.query("insert into admin.operation_prices(version, key, name, description, credits, partner_cost_cents, sort) values (1,$1,$2,'x',$3,1,$4) on conflict do nothing", [k, n, c, i]);
   });
 }

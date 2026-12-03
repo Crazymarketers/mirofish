@@ -34,6 +34,9 @@ export async function approveSummary(i: Parameters<typeof AI.approveSummary>[2])
 export async function rejectSuggestion(i: { suggestionId: string }) { return act((a, m) => AI.rejectSuggestion(a, m, i)); }
 
 export async function revealContact(i: { contactId: string }) { return act((a, m) => S.revealContact(a, m, i)); }
+export async function revealPhone(i: { contactId: string }) { return act((a, m) => S.revealPhone(a, m, i)); }
+/** Asks whether a phone number that is still being found has come back. Charges only when a number is found. */
+export async function checkPhone(i: { contactId: string }) { return act((a, m) => S.checkPhone(a, m, i)); }
 export async function addToList(i: Parameters<typeof S.addToList>[2]) { return act((a, m) => S.addToList(a, m, i)); }
 export async function createLead(i: { contactId: string }) { return act((a, m) => S.createLead(a, m, i)); }
 export async function markOptedOut(i: { leadId: string }) { return act((a, m) => S.markOptedOut(a, m, i)); }

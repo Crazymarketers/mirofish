@@ -90,11 +90,15 @@ export const mockFor = <P extends Port>(port: P): PortImpl<P> => MOCKS[port];
 
 // ---------- Registered providers ----------
 
-/** Apollo's caps are 200/min for search and 1,000/min for enrichment; we stay well below the lower one. */
+/**
+ * Apollo's caps (docs.apollo.io/reference/rate-limits, 2026-12-03) are per endpoint: search 200 a minute and 6,000 an hour,
+ * enrichment 1,000 a minute. 90 a minute stays under the hourly search cap even when sustained (5,400 an hour); Apollo's
+ * 429s with retry-after cover the rest.
+ */
 registerAdapter({
-  key: "Apollo", version: "1.1.0", flag: "APOLLO_ADAPTER", ownership: "platform",
+  key: "Apollo", version: "1.2.0", flag: "APOLLO_ADAPTER", ownership: "platform",
   ports: { data: (d) => apolloAdapter(d) }, unsupported: ["getSignals"],
-  limits: { perMinute: 150, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
+  limits: { perMinute: 90, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
   creditCents: APOLLO_CREDIT_CENTS,
 });
 /**

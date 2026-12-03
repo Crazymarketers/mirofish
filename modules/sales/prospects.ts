@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import type { Actor } from "@/modules/identity/permissions";
 import * as Data from "@/modules/integrations/prospects";
+import { data as Integrations } from "@/modules/integrations";
 import type { CompanyFilters, CompanyHit } from "@/modules/integrations/prospects";
 import * as Ledger from "@/modules/billing/ledger";
 import { getAccount } from "@/modules/billing/accounts";
@@ -36,8 +37,19 @@ export function companyDetail(actor: Actor, companyId: string, opts: { refresh?:
   return run(actor, "sales.workspace", async (c) => {
     const id = Id("That company no longer exists.").safeParse(companyId);
     if (!id.success) return ok(null);
-    const company = await R.getCompany(c.q, c.tenantId, id.data);
-    if (!company) return ok(null);
+    const found = await R.getCompany(c.q, c.tenantId, id.data);
+    if (!found) return ok(null);
+    let company = found;
+    // Live search results carry no head count or city: the first time a company is opened, its details are looked up
+    // (one lookup, our cost, kept per the source's terms). If the data source is down, the page shows what we have.
+    if (company.source !== "demo" && !company.staff && !company.city) {
+      try {
+        const e = await Integrations.enrichCompany(c.q, company.ref);
+        const row = e && (await R.upsertCompanies(c.q, c.tenantId, [{ ...e, industry: found.industry as CompanyHit["industry"], peopleFound: found.peopleFound,
+          source: found.source, retrievedAt: e.retrievedAt }]))[0];
+        if (row) company = { ...row, source: found.source };
+      } catch (err) { if (!(err instanceof Data.ProviderUnavailable)) throw err; }
+    }
     let people = await R.contactsFor(c.q, c.tenantId, company.id);
     const days = Math.min(REFRESH_DAYS, Data.contactReuseDays(company.source));
     const stale = opts.refresh || !company.peopleCheckedAt || company.peopleCheckedAt < new Date(Date.now() - days * 86400000);
@@ -63,20 +75,25 @@ async function assertCanSpend(c: Ctx, credits: number) {
   const why = await spendBlocked(c, credits);
   if (why) refuse(why);
 }
-const lookupPrice = async (c: Ctx) => (await priceBook(c.q)).ops.find((o) => o.key === "lookup")?.credits ?? 1;
+const opPrice = async (c: Ctx, key: string, fallback: number) => (await priceBook(c.q)).ops.find((o) => o.key === key)?.credits ?? fallback;
+const lookupPrice = (c: Ctx) => opPrice(c, "lookup", 1);
+/** A phone reveal has its own price in the price book (decision 2026-12-03): numbers cost the data source far more than emails. */
+export const PHONE_OP = "phone_lookup";
+const phonePrice = (c: Ctx) => opPrice(c, PHONE_OP, 10);
 
 /**
- * What one reveal costs in credits, shown before the salesperson clicks, and why reveals are paused if they are.
- * The balance itself stays with the owner: salespeople don't see the wallet.
+ * What an email reveal and a phone reveal cost in credits, shown before the salesperson confirms, and why reveals are paused
+ * if they are. The balance itself stays with the owner: salespeople don't see the wallet.
  */
 export const revealCost = (actor: Actor) => read(actor, async (c) => {
   const credits = await lookupPrice(c);
-  return { credits, blocked: await spendBlocked(c, credits) };
+  const phoneCredits = await phonePrice(c);
+  return { credits, phoneCredits, blocked: await spendBlocked(c, credits), phoneBlocked: await spendBlocked(c, phoneCredits) };
 });
 
 export type Revealed = { id: string; email: string | null; phone: string | null; verified: boolean; charged: number };
 
-/** Reveals one person's email and phone. Charged one lookup, and only when something verified came back. */
+/** Reveals one person's email. Charged one lookup, and only when a verified email came back. The phone is a separate reveal. */
 export function revealContact(actor: Actor, meta: Meta, input: { contactId: string }): Promise<Result<Revealed>> {
   return run(actor, "sales.workspace", async (c) => {
     const id = Id("That person isn’t in your prospects.").parse(input.contactId);
@@ -85,6 +102,7 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     // Cache-first: details this business already has are reused until the source's terms say to check them again.
     const fresh = p.verified !== null && (!p.verifiedAt || p.verifiedAt > new Date(Date.now() - Data.contactReuseDays(p.source) * 86400000));
     if (fresh) return ok({ id: p.id, email: p.email, phone: p.phone, verified: p.verified!, charged: 0 }, "Already revealed");
+    // Only the email: a phone found earlier stays as it is, and a phone is never returned by an email reveal.
     const price = await lookupPrice(c);
     await assertCanSpend(c, price);
     // What the business may see of a result: suppressed addresses are hidden, and someone on the shared opt-out list
@@ -107,12 +125,86 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     const email = s.email;
     const optedOut = s.optedOut;
     const charged = verified ? price : 0;
-    await R.saveReveal(c.q, c.tenantId, p.id, { email, phone: verified ? r?.phone ?? null : null, verified, by: c.userId,
+    await R.saveReveal(c.q, c.tenantId, p.id, { email, phone: optedOut ? null : p.phone, verified, by: c.userId,
       name: r?.name ?? null, source: r?.source, retrievedAt: r?.retrievedAt, verifiedAt: verified ? r?.verifiedAt ?? new Date().toISOString() : null });
     if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Contact lookup: ${p.name}`, kind: "usage", actorUserId: c.userId });
-    await log(c, meta, { action: "prospect.revealed", targetType: "contact", targetId: p.id, label: `Revealed contact details for ${p.name}`, field: "Credits", after: String(charged) });
+    await log(c, meta, { action: "prospect.revealed", targetType: "contact", targetId: p.id, label: `Revealed the email for ${p.name}`, field: "Credits", after: String(charged) });
     if (optedOut) return ok({ id: p.id, email: null, phone: null, verified: false, charged: 0 }, `${p.name} has asked not to be contacted, so their details stay hidden. Nothing was charged.`);
-    return ok({ id: p.id, email, phone: verified ? r?.phone ?? null : null, verified, charged }, verified ? `Contact details revealed for ${p.name}` : `No verified email for ${p.name}. Nothing was charged.`);
+    return ok({ id: p.id, email, phone: p.phone, verified, charged }, verified ? `Email revealed for ${p.name}` : `No verified email for ${p.name}. Nothing was charged.`);
+  });
+}
+
+export type PhoneRevealed = { id: string; state: "pending" | "ok" | "none"; phone: string | null; dnc: boolean; charged: number };
+
+/**
+ * Finishes a phone reveal from the data source's answer: hides anyone on the shared opt-out list (no charge), saves the
+ * number, charges the phone price once, and writes the audit entry in the same transaction.
+ */
+async function settlePhone(c: Ctx, meta: Meta, p: R.ContactRow, price: number, res: Data.RevealedPhone | null, optedOut: boolean): Promise<Result<PhoneRevealed>> {
+  const r = !res ? { state: "none" as const } : "pending" in res ? { state: "pending" as const } : { state: "ready" as const, phone: res.phone, dnc: res.dnc };
+  if (r.state === "pending") {
+    await R.savePhone(c.q, c.tenantId, p.id, { state: "pending" });
+    return ok({ id: p.id, state: "pending", phone: null, dnc: false, charged: 0 }, `Looking for ${p.name}’s number. This can take a minute; nothing is charged until it’s found.`);
+  }
+  if (r.state === "none" || optedOut) {
+    await R.savePhone(c.q, c.tenantId, p.id, { state: "none" });
+    await log(c, meta, { action: "prospect.phone_revealed", targetType: "contact", targetId: p.id, label: `No phone number shown for ${p.name}`, field: "Credits", after: "0" });
+    return ok({ id: p.id, state: "none", phone: null, dnc: false, charged: 0 },
+      optedOut ? `${p.name} has asked not to be contacted, so their number stays hidden. Nothing was charged.` : `No phone number found for ${p.name}. Nothing was charged.`);
+  }
+  // Numbers on a Do Not Call list are shown (so nobody buys them again) but cost nothing: they can't be cold-called.
+  const charged = r.dnc ? 0 : price;
+  await R.savePhone(c.q, c.tenantId, p.id, { state: "ok", phone: r.phone, dnc: r.dnc });
+  if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Phone lookup: ${p.name}`, kind: "usage", actorUserId: c.userId });
+  await log(c, meta, { action: "prospect.phone_revealed", targetType: "contact", targetId: p.id, label: `Revealed the phone number for ${p.name}`, field: "Credits", after: String(charged) });
+  return ok({ id: p.id, state: "ok", phone: r.phone, dnc: r.dnc, charged },
+    r.dnc ? `Number revealed for ${p.name}. It’s on a Do Not Call list, so don’t cold-call it. Nothing was charged.` : `Number revealed for ${p.name}`);
+}
+
+/** Opted-out people cost nothing and stay hidden; the lookup ledger is told the same final charge as billing. */
+const phoneCharge = (c: Ctx, price: number, seen: { optedOut?: boolean }) => async (x: { phone: string; dnc: boolean }) => {
+  seen.optedOut = await isOptedOut(c.q, { phone: x.phone });
+  return seen.optedOut || x.dnc ? 0 : price;
+};
+/** Who the person is, from this business's own rows, so a source that can't read another's id can still find them. */
+async function whoFor(c: Ctx, p: R.ContactRow) {
+  const co = await R.getCompany(c.q, c.tenantId, p.companyId);
+  return { name: p.name, companyName: co?.name ?? null, companyDomain: co?.website ?? null, email: p.email };
+}
+
+/** Reveals one person's phone number, after the salesperson confirmed its price. Charged only when a number comes back. */
+export function revealPhone(actor: Actor, meta: Meta, input: { contactId: string }): Promise<Result<PhoneRevealed>> {
+  return run(actor, "sales.workspace", async (c) => {
+    const id = Id("That person isn’t in your prospects.").parse(input.contactId);
+    const p = await R.getContact(c.q, c.tenantId, id, { lock: true }); // one reveal or check at a time per person: never billed twice
+    if (!p) return refuse("That person isn’t in your prospects.");
+    if (p.phoneState === "ok" && p.phone) return ok({ id: p.id, state: "ok", phone: p.phone, dnc: p.phoneDnc, charged: 0 }, "Already revealed");
+    if (p.phoneState === "pending") return checkPhoneIn(c, meta, p);
+    const price = await phonePrice(c);
+    await assertCanSpend(c, price);
+    const seen: { optedOut?: boolean } = {};
+    const r = await Data.revealPhone(c.q, p.ref, { credits: price, who: await whoFor(c, p), charge: phoneCharge(c, price, seen) });
+    if (r && "pending" in r) await log(c, meta, { action: "prospect.phone_requested", targetType: "contact", targetId: p.id, label: `Asked for the phone number for ${p.name}`, field: "Credits", after: "0" });
+    return settlePhone(c, meta, p, price, r, !!seen.optedOut);
+  });
+}
+
+async function checkPhoneIn(c: Ctx, meta: Meta, p: R.ContactRow): Promise<Result<PhoneRevealed>> {
+  const price = await phonePrice(c);
+  const seen: { optedOut?: boolean } = {};
+  const r = await Data.phoneStatus(c.q, p.ref, { credits: price, who: await whoFor(c, p), charge: phoneCharge(c, price, seen) });
+  if (r && "pending" in r) return ok({ id: p.id, state: "pending", phone: null, dnc: false, charged: 0 }, `Still looking for ${p.name}’s number.`);
+  return settlePhone(c, meta, p, price, r, !!seen.optedOut);
+}
+
+/** Checks a phone reveal that is still being found. Safe to call repeatedly: the number is charged once, when it arrives. */
+export function checkPhone(actor: Actor, meta: Meta, input: { contactId: string }): Promise<Result<PhoneRevealed>> {
+  return run(actor, "sales.workspace", async (c) => {
+    const id = Id("That person isn’t in your prospects.").parse(input.contactId);
+    const p = await R.getContact(c.q, c.tenantId, id, { lock: true }); // one reveal or check at a time per person: never billed twice
+    if (!p) return refuse("That person isn’t in your prospects.");
+    if (p.phoneState !== "pending") return ok({ id: p.id, state: p.phoneState === "ok" ? "ok" : "none", phone: p.phone, dnc: p.phoneDnc, charged: 0 });
+    return checkPhoneIn(c, meta, p);
   });
 }
 

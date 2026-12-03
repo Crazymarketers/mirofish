@@ -233,7 +233,7 @@ export async function enrichContact(q: Queryable, contactRef: string, opts: { cr
   throw new ProviderUnavailable("lookup");
 }
 
-export type RevealedPhone = ({ phone: string; dnc: boolean } & Provenance) | { pending: string };
+export type RevealedPhone = ({ phone: string; dnc: boolean } & Provenance) | { pending: true };
 
 /**
  * Reveals one person's phone number: its own action with its own price (price-book "phone_lookup"), charged only when a
@@ -266,7 +266,12 @@ export async function revealPhone(q: Queryable, contactRef: string, opts: { cred
       const v = r.value;
       if (v && "pending" in v) {
         if (cost > 0) await recordLookup(q, { operation: "phone", subjectRef: ref, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
-        return { pending: v.pending };
+        // Kept for phoneStatus(), which polls the provider. The request id never leaves this module.
+        // A newer request replaces any older one for the same person, so only one is ever checked and billed.
+        await q.query("update integrations.phone_requests set status = 'none', finished_at = now() where contact_ref = $1 and status = 'pending'", [ref]);
+        await q.query(`insert into integrations.phone_requests(tenant_id, contact_ref, provider_key, request_id, requested_by, next_check_at)
+          values (app.current_tenant(), $1, $2, $3, app.current_user_id(), now() + interval '5 seconds')`, [ref, key, v.pending]);
+        return { pending: true };
       }
       let phone: string | null = null;
       if (v) try { phone = normaliseContact({ ref, name: "Name hidden", email: null, phone: v.phone }, a.source, { retrievedAt: now, lastVerifiedAt: null }).phone; } catch { /* unusable */ }
@@ -278,4 +283,58 @@ export async function revealPhone(q: Queryable, contactRef: string, opts: { cred
   }
   if (answered || !chain.length) return null;
   throw new ProviderUnavailable("phone");
+}
+
+/** Give up on a background phone search after this long (the provider keeps results for 30 days). */
+const PHONE_GIVE_UP_MS = 30 * 60_000;
+type PhoneReq = { id: string; provider_key: string; request_id: string; status: string; next_check_at: Date; created_at: Date };
+
+/**
+ * Where a pending phone reveal stands. Checks the provider when the check is due (the queued poll), and bills the number
+ * once when it arrives. When the provider finds nothing, the rest of the business's route is tried (revealPhone `after`).
+ * The request row is locked, so two checks at once can't bill the same number twice.
+ */
+export async function phoneStatus(q: Queryable, contactRef: string, opts: { credits: number; who?: ContactWho; charge?: (r: { phone: string; dnc: boolean }) => Promise<number> }): Promise<RevealedPhone | null> {
+  const ref = Ref.parse(contactRef);
+  const req = (await q.query<PhoneReq>(`select id, provider_key, request_id, status, next_check_at, created_at from integrations.phone_requests
+    where contact_ref = $1 order by created_at desc limit 1 for update`, [ref])).rows[0];
+  if (!req || req.status !== "pending") return null;
+  const old = +req.created_at < Date.now() - PHONE_GIVE_UP_MS;
+  const close = async (status: "found" | "none", dnc: boolean | null = null) =>
+    q.query("update integrations.phone_requests set status = $2, dnc = $3, checks = checks + 1, finished_at = now() where id = $1", [req.id, status, dnc]);
+  const later = async (secs: number) => q.query("update integrations.phone_requests set checks = checks + 1, next_check_at = now() + make_interval(secs => $2) where id = $1", [req.id, secs]);
+  if (+req.next_check_at > Date.now()) return { pending: true };
+  const a = liveAdapter(req.provider_key);
+  if (!a?.pollPhone) { if (old) { await close("none"); return null; } return { pending: true }; }
+  const ctx = await caller(q);
+  let r;
+  try {
+    r = await runProviderJob(req.provider_key, ctx, "phone_poll", { contactRef: ref }, (signal) => a.pollPhone!(req.request_id, { signal }),
+      (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[req.provider_key] ?? 0) }));
+  } catch (e) {
+    if (!(e instanceof ProviderError)) throw e;
+    if (old) { await close("none"); return null; }
+    await later(30);
+    return { pending: true };
+  }
+  const v = r.value;
+  const cost = r.units * (CREDIT_CENTS[req.provider_key] ?? 0);
+  if (v && "pending" in v) {
+    if (old) { await close("none"); return null; }
+    await later(Math.ceil(v.retryAfterMs / 1000));
+    return { pending: true };
+  }
+  let phone: string | null = null;
+  if (v) try { phone = normaliseContact({ ref, name: "Name hidden", email: null, phone: v.phone }, req.provider_key.toLowerCase(), { retrievedAt: new Date().toISOString(), lastVerifiedAt: null }).phone; } catch { /* unusable */ }
+  if (!phone) {
+    // The provider may have used credits looking; that cost is ours. The next provider on the route gets a turn.
+    if (cost > 0) await recordLookup(q, { operation: "phone", subjectRef: ref, providerKey: req.provider_key, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
+    await close("none");
+    return revealPhone(q, ref, { ...opts, after: req.provider_key });
+  }
+  const out = { phone, dnc: v!.dnc };
+  const credits = opts.charge ? await opts.charge(out) : out.dnc ? 0 : opts.credits;
+  await recordLookup(q, { operation: "phone", subjectRef: ref, providerKey: req.provider_key, servedFrom: "provider", costCents: cost, creditsCharged: credits });
+  await close("found", out.dnc);
+  return { ...out, source: req.provider_key.toLowerCase(), retrievedAt: new Date().toISOString() };
 }

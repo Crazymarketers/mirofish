@@ -107,7 +107,7 @@ export async function plans(q: Queryable, tenantId: string): Promise<{ current: 
   return { current: (await Dir.getTenant(q, tenantId))!.planKey, seatsUsed: await Dir.seatsTaken(q, tenantId), plans: pb.plans, connected: stripeConnected() };
 }
 
-const OP_LABELS: [string, string][] = [["lookup", "Find a contact"], ["verify", "Check an email or phone"], ["minute", "Call, per minute"], ["sms", "Send a text"], ["ai", "AI summary or draft"]];
+const OP_LABELS: [string, string][] = [["lookup", "Find a contact"], ["phone_lookup", "Find a phone number"], ["verify", "Check an email or phone"], ["minute", "Call, per minute"], ["sms", "Send a text"], ["ai", "AI summary or draft"]];
 export async function credits(q: Queryable, tenantId: string) {
   const pb = await priceBook(q);
   const ops = new Map(pb.ops.map((o) => [o.key, o.credits]));

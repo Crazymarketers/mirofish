@@ -16,6 +16,8 @@ export type LiveEnriched = {
 export type ContactWho = { name?: string | null; companyName?: string | null; companyDomain?: string | null; linkedinUrl?: string | null; email?: string | null };
 /** A phone reveal: the number now (dnc = on a do-not-call list), still on its way (finished by a queued poll), or nothing found. */
 export type PhoneReveal = { phone: string; dnc: boolean } | { pending: string } | null;
+/** A check on a pending phone reveal: still looking (ask again after retryAfterMs), the number, or nothing found. */
+export type PhonePoll = { pending: true; retryAfterMs: number } | { phone: string; dnc: boolean } | null;
 export type Sync = { balance: number | null; balanceLabel: string; rateLimitPct: number | null };
 
 /** Company and contact data: search, people at a company, reveals, and buying signals. */
@@ -25,6 +27,8 @@ export interface DataProvider {
   enrichContact(contactRef: string, o: CallOpts, who?: ContactWho): Promise<Metered<LiveEnriched | null>>;
   /** Phone numbers have their own price; providers without a separate phone reveal leave this out. */
   revealPhone?(contactRef: string, o: CallOpts, who?: ContactWho): Promise<Metered<PhoneReveal>>;
+  /** Checks a pending phone reveal by the request id revealPhone gave. Units are the provider credits used when the number arrives. */
+  pollPhone?(requestId: string, o: CallOpts): Promise<Metered<PhonePoll>>;
   enrichCompany(companyRef: string, o: CallOpts): Promise<Metered<CompanyHit | null>>;
   getSignals(companyRef: string, o: CallOpts): Promise<Metered<Signal[]>>;
   /** Checks the key and reads the credit balance and rate-limit use. */

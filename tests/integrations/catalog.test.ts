@@ -45,7 +45,7 @@ describe("adapter registry", () => {
   });
 
   it("reads each provider's limits from the registry", () => {
-    expect(limitsFor("Apollo").perMinute).toBe(150);
+    expect(limitsFor("Apollo").perMinute).toBe(90);
     expect(limitsFor("Unknown provider").perMinute).toBe(60);
   });
 });

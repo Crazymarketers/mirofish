@@ -47,6 +47,7 @@ const PLANS: [string, string, number, number, number][] = [
 // key, name, description, credits, partner cost ($)
 const OPS: [string, string, string, number, number][] = [
   ["research", "Research run", "One virtual-audience test", 120, 4.2], ["lookup", "Contact lookup", "Find one decision-maker", 2, 0.09],
+  ["phone_lookup", "Phone lookup", "Find one direct or mobile number", 10, 0.63],
   ["verify", "Email or phone check", "Verify one contact", 1, 0.03], ["minute", "Call minute", "Outbound calling", 3, 0.12],
   ["sms", "Text message", "One text sent", 2, 0.05], ["ai", "AI summary or draft", "Call summary, opener or reply", 1, 0.02],
 ];

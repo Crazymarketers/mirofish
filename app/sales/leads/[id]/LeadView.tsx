@@ -7,7 +7,7 @@ import { logActivity, markOptedOut, reassignLead } from "../../actions";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { AssistantPanel, type AssistantData } from "./AssistantPanel";
 
-type Lead = { id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; stage: string; valueCents: number;
+type Lead = { id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; dnc?: boolean; stage: string; valueCents: number;
   nextStep: string; nextAt: string; overdue: boolean; owner: string; ownerId: string; lastOutcome: string; size: string; signals: string[]; website: string | null; insight: string; hot: string; optedOut: boolean };
 const KINDS: [string, string][] = [["call", "Call"], ["email", "Email"], ["meeting", "Meeting"], ["text", "Text"], ["note", "Note"]];
 
@@ -73,7 +73,7 @@ export function LeadView({ lead, history, outcomes, team, assistant }: { lead: L
         <section className="card" aria-labelledby="c-contact">
           <h2 id="c-contact">Contact</h2>
           <div className="row-i"><span className="small muted">Email</span><b className="small">{lead.optedOut ? "Opted out" : lead.email ? <a href={`mailto:${lead.email}`}>{lead.email}</a> : "Not revealed"}</b></div>
-          <div className="row-i"><span className="small muted">Phone</span><b className="small">{lead.optedOut ? "Opted out" : lead.phone ? <a href={`tel:${lead.phone.replace(/\s/g, "")}`}>{lead.phone}</a> : "—"}</b></div>
+          <div className="row-i"><span className="small muted">Phone</span><b className="small">{lead.optedOut ? "Opted out" : lead.phone ? <><a href={`tel:${lead.phone.replace(/\s/g, "")}`}>{lead.phone}</a>{lead.dnc && <span className="tag alert" style={{ marginLeft: 6 }}>Do not call list</span>}</> : "—"}</b></div>
           <div className="row-i"><span className="small muted">Email status</span><b className="small">{lead.email ? "Verified" : "Not checked"}</b></div>
           <div className="row-i"><span className="small muted">Company size</span><b className="small">{lead.size}</b></div>
         </section>

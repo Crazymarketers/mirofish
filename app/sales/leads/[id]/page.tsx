@@ -28,9 +28,9 @@ export default async function Lead({ params }: { params: Promise<{ id: string }>
   const insight = ai?.brief ? (ai.brief.content as AI.Brief).research[0]?.text ?? "" : "";
   return (
     <LeadView
-      lead={{ id: l.id, name: l.name, title: l.title, company: l.company, city: l.city, email: l.email, phone: l.phone, stage: l.stage, valueCents: l.valueCents,
+      lead={{ id: l.id, name: l.name, title: l.title, company: l.company, city: l.city, email: l.email, phone: l.phone, dnc: l.phoneDnc, stage: l.stage, valueCents: l.valueCents,
         nextStep: l.nextStep, nextAt: l.nextAt ? due(l.nextAt) : "", overdue: !!l.nextAt && l.nextAt < new Date(), owner: d.ownerName, ownerId: l.ownerId,
-        lastOutcome: l.lastOutcome ? S.OUTCOME_LABEL[l.lastOutcome] : "", size: d.company ? `${d.company.staff} staff · ${d.company.sizeBand}` : "—",
+        lastOutcome: l.lastOutcome ? S.OUTCOME_LABEL[l.lastOutcome] : "", size: d.company ? (d.company.staff ? `${d.company.staff} staff · ${d.company.sizeBand}` : d.company.sizeBand || "—") : "—",
         signals: d.company?.signals.map((s) => `${s.text} · ${s.when}`) ?? [], website: d.company?.website ?? null,
         insight, hot: ai?.hot ? ai.hot.reasons.join(" · ") : "", optedOut: d.optedOut }}
       assistant={d.optedOut ? null : assistant}

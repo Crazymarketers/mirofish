@@ -9,6 +9,7 @@ import { purgeCache, providerHealth, runScheduled, setLiveHttp, syncProvider } f
 import { LIMITS, setRuntimeClock } from "@/modules/integrations/runtime";
 import { termsFor } from "@/modules/integrations/terms";
 import { ForbiddenError } from "@/modules/identity/errors";
+import { recordOptOut } from "@/modules/privacy/optouts";
 import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
 import { PLATFORM_ACTOR, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
@@ -42,17 +43,22 @@ const USAGE = { '["api/v1/mixed_companies/search"]': { minute: { limit: 200, con
 
 // ---------- Fake transport ----------
 type Reply = { status: number; body?: unknown; headers?: Record<string, string> } | "hang" | "throw";
-type Call = { path: string; headers: Record<string, string>; body: Record<string, unknown> };
+type Call = { path: string; headers: Record<string, string>; body: Record<string, unknown>; method: string };
 let calls: Call[] = [];
 let script: Record<string, Reply[]> = {};
 const DEFAULTS: Record<string, unknown> = {
   "/mixed_companies/search": ORGS, "/mixed_people/api_search": PEOPLE, "/usage_stats/credit_usage_stats": CREDITS, "/usage_stats/api_usage_stats": USAGE,
 };
+/** people/match takes its parameters in the query string; they are merged into `body` so tests read them the same way. */
+const fromQuery = (qs: URLSearchParams) => Object.fromEntries([...qs].map(([k, v]) => [k, v === "true" ? true : v === "false" ? false : v]));
+const ORG_DETAIL = { organization: { ...ORGS.organizations[0], num_retail_locations: 3, organization_headcount_six_month_growth: 18.4 } };
 const http: Http = async (url, init) => {
-  const path = url.replace("https://api.apollo.io/api/v1", "");
-  const body = JSON.parse(init.body ?? "{}") as Record<string, unknown>;
-  calls.push({ path, headers: init.headers, body });
-  const r: Reply = script[path]?.shift() ?? { status: 200, body: path === "/people/match" ? (body.id === MATCH_LAURA.person.id ? MATCH_LAURA : MATCH_MARIA) : DEFAULTS[path] };
+  const u = new URL(url);
+  const path = u.pathname.replace("/api/v1", "");
+  const body = { ...(JSON.parse(init.body ?? "{}") ?? {}), ...fromQuery(u.searchParams) } as Record<string, unknown>;
+  calls.push({ path, headers: init.headers, body, method: init.method });
+  const auto = path === "/people/match" ? (body.id === MATCH_LAURA.person.id ? MATCH_LAURA : MATCH_MARIA) : path.startsWith("/organizations/") ? ORG_DETAIL : DEFAULTS[path];
+  const r: Reply = script[path]?.shift() ?? { status: 200, body: auto };
   if (r === "throw") throw new TypeError("fetch failed");
   if (r === "hang") return new Promise((_, rej) => init.signal.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError"))));
   const text = r.body === undefined ? "" : typeof r.body === "string" ? r.body : JSON.stringify(r.body);
@@ -154,7 +160,8 @@ describe("Apollo adapter: mapping recorded responses into our data model", () =>
   it("reveals a person without asking for personal emails, and marks it verified only when Apollo verified it", async () => {
     const maria = await asRep((q) => P.enrichContact(q, MATCH_MARIA.person.id, { credits: 2 }));
     expect(calls.at(-1)!.body).toEqual({ id: MATCH_MARIA.person.id, reveal_personal_emails: false, reveal_phone_number: false });
-    expect(maria).toMatchObject({ email: "maria.lopez@brightsmile.example", phone: "+15125550142", verified: true, name: "Maria Lopez", source: "apollo" });
+    // A phone is its own reveal with its own price: the email reveal never returns one, even when Apollo sends it.
+    expect(maria).toMatchObject({ email: "maria.lopez@brightsmile.example", phone: null, verified: true, name: "Maria Lopez", source: "apollo" });
     expect(maria!.verifiedAt).toBe(maria!.retrievedAt);
     const laura = await asRep((q) => P.enrichContact(q, MATCH_LAURA.person.id, { credits: 2 }));
     expect(laura).toMatchObject({ email: null, verified: false, verifiedAt: null });
@@ -245,7 +252,7 @@ describe("Apollo adapter: jobs, retries, rate limits, timeouts and the circuit b
   it("gives up on a call that doesn't answer in time", async () => {
     Object.assign(LIMITS.Apollo, { timeoutMs: 30, maxAttempts: 2 });
     fail("/people/match", "hang", "hang");
-    await expect(asRep((q) => P.enrichContact(q, "slow-person", { credits: 2 }))).rejects.toBeInstanceOf(P.ProviderUnavailable);
+    await expect(asRep((q) => P.enrichContact(q, "slowperson1", { credits: 2 }))).rejects.toBeInstanceOf(P.ProviderUnavailable);
     expect((await callLog()).map((c) => c.result)).toEqual(["timeout", "timeout"]);
   });
 
@@ -276,7 +283,7 @@ describe("Apollo adapter: jobs, retries, rate limits, timeouts and the circuit b
 
   it("stops at once on a rejected key, marks it disconnected and doesn't retry", async () => {
     fail("/people/match", { status: 401, body: { error: "Invalid access credentials." } });
-    await expect(asRep((q) => P.enrichContact(q, "p-1", { credits: 2 }))).rejects.toBeInstanceOf(P.ProviderUnavailable);
+    await expect(asRep((q) => P.enrichContact(q, "person1", { credits: 2 }))).rejects.toBeInstanceOf(P.ProviderUnavailable);
     expect(hits("/people/match")).toBe(1);
     expect((await db<{ status: string }>("select status from integrations.providers where key = 'Apollo'"))[0].status).toBe("disconnected");
     await db("update admin.incidents set resolved_at = now() where title = 'Apollo rejected our key'");
@@ -324,13 +331,160 @@ describe("Apollo in the sales workspace", () => {
   });
 });
 
+// ---------- Phone reveals (priced apart from email, decision 2026-12-03) ----------
+const REQ = "7340987654321";
+const PHONE_PENDING = { request_id_str: REQ, person: { ...MATCH_MARIA.person, match_confidence: "high", phone_enrichment: { status: "pending" } } };
+const PHONE_SKIPPED = { person: { ...MATCH_MARIA.person, match_confidence: "high", phone_enrichment: { status: "skipped" } } };
+const STILL_LOOKING = { status: 404, body: { error_details: { code: "WEBHOOK_RESULT.NOT_FOUND.RESULT_PENDING", suggestions: [{ retry_after_seconds: 20 }] } } };
+const NUMBER = (dnc = "not_found") => ({ status: 200, body: { webhook_result: { credits_consumed: 8, people: [{ id: MATCH_MARIA.person.id,
+  phone_numbers: [{ sanitized_number: "+15125550177", status_cd: "valid_number", dnc_status_cd: dnc }] }] } } });
+const due = (tenant = t) => db("update integrations.phone_requests set next_check_at = now() - interval '1 second' where tenant_id = $1 and status = 'pending'", [tenant]);
+const phoneRows = (tenant = t) => db<{ credits_charged: number; cost_cents: number; provider_key: string }>(
+  "select credits_charged, cost_cents, provider_key from integrations.lookup_ledger where tenant_id = $1 and operation = 'phone' order by id", [tenant]);
+
+/** A business of its own with a salesperson, credits and one company found through Apollo. */
+async function freshBusiness(label: string) {
+  const id = await makeTenant(`${label} ${randomUUID().slice(0, 4)}`);
+  await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 100, 'seed', 'opening')", [id]);
+  await db("insert into billing.accounts(tenant_id) values ($1)", [id]);
+  const r: Actor = { userId: await makeUser(id, "sales"), tenantId: id, role: "sales" };
+  const co = ok(await S.searchCompanies(r, { industry: "Dental clinics", location: "Austin, TX" })).find((c) => c.name === "Bright Smile Dental")!;
+  const maria = ok(await S.companyDetail(r, co.id))!.people.find((p) => p.name.startsWith("Maria"))!;
+  const balance = async () => (await db<{ b: number }>("select coalesce(sum(delta),0)::int b from billing.credit_ledger where tenant_id = $1", [id]))[0].b;
+  return { id, r, co, maria, balance };
+}
+
+describe("Apollo phone reveals", () => {
+  it("asks for the number in the background, without personal emails, and charges nothing up front", async () => {
+    fail("/people/match", { status: 200, body: PHONE_PENDING });
+    expect(await asRep((q) => P.revealPhone(q, MATCH_MARIA.person.id, { credits: 10 }))).toEqual({ pending: true });
+    expect(calls.at(-1)!.body).toEqual({ id: MATCH_MARIA.person.id, reveal_personal_emails: false, reveal_phone_number: true, poll_only: true });
+    const [req] = await db<{ request_id: string; status: string; provider_key: string }>("select request_id, status, provider_key from integrations.phone_requests where tenant_id = $1 order by created_at desc limit 1", [t]);
+    expect(req).toEqual({ request_id: REQ, status: "pending", provider_key: "Apollo" });
+    expect((await phoneRows()).filter((x) => x.credits_charged > 0)).toHaveLength(0);
+  });
+
+  it("waits as long as Apollo says, bills the number once when it arrives, and never bills a second check", async () => {
+    fail("/people/match", { status: 200, body: PHONE_PENDING });
+    await asRep((q) => P.revealPhone(q, MATCH_MARIA.person.id, { credits: 10 }));
+    expect(await asRep((q) => P.phoneStatus(q, MATCH_MARIA.person.id, { credits: 10 }))).toEqual({ pending: true }); // not due yet: no call
+    expect(hits(`/webhook_result/${REQ}`)).toBe(0);
+    await due();
+    fail(`/webhook_result/${REQ}`, STILL_LOOKING, NUMBER());
+    expect(await asRep((q) => P.phoneStatus(q, MATCH_MARIA.person.id, { credits: 10 }))).toEqual({ pending: true });
+    const [r] = await db<{ s: number }>("select extract(epoch from next_check_at - now())::int s from integrations.phone_requests where tenant_id = $1 and status = 'pending' order by created_at desc limit 1", [t]);
+    expect(r.s).toBeGreaterThanOrEqual(18); // Apollo's retry_after_seconds
+    await due();
+    expect(await asRep((q) => P.phoneStatus(q, MATCH_MARIA.person.id, { credits: 10 }))).toMatchObject({ phone: "+15125550177", dnc: false, source: "apollo" });
+    expect(calls.find((c) => c.path === `/webhook_result/${REQ}`)!.method).toBe("GET");
+    expect(await asRep((q) => P.phoneStatus(q, MATCH_MARIA.person.id, { credits: 10 }))).toBeNull(); // settled: nothing more to bill
+    const rows = await phoneRows();
+    expect(rows.filter((x) => x.credits_charged > 0)).toEqual([expect.objectContaining({ credits_charged: 10, provider_key: "Apollo" })]);
+    expect(rows.at(-1)!.cost_cents).toBeGreaterThan(0); // Apollo's 8 credits for the mobile number are our cost
+  });
+
+  it("charges nothing for a number on a Do Not Call list", async () => {
+    fail("/people/match", { status: 200, body: PHONE_PENDING });
+    await asRep((q) => P.revealPhone(q, MATCH_MARIA.person.id, { credits: 10 }), other, otherRep.userId);
+    await due(other);
+    fail(`/webhook_result/${REQ}`, NUMBER("on_dnc_list"));
+    expect(await asRep((q) => P.phoneStatus(q, MATCH_MARIA.person.id, { credits: 10 }), other, otherRep.userId)).toMatchObject({ dnc: true });
+    expect((await phoneRows(other)).map((x) => x.credits_charged)).toEqual([0]);
+  });
+
+  it("stops without a charge when Apollo has no number, forgets the request or isn't sure who the person is", async () => {
+    const billed = (await phoneRows()).filter((x) => x.credits_charged > 0).length;
+    fail("/people/match", { status: 200, body: PHONE_SKIPPED }, { status: 200, body: { person: { ...MATCH_MARIA.person, match_confidence: "low", phone_enrichment: { status: "pending" } }, request_id_str: REQ } });
+    expect(await asRep((q) => P.revealPhone(q, MATCH_MARIA.person.id, { credits: 10 }))).toBeNull();
+    expect(await asRep((q) => P.revealPhone(q, MATCH_MARIA.person.id, { credits: 10 }))).toBeNull();
+    fail("/people/match", { status: 200, body: PHONE_PENDING });
+    await asRep((q) => P.revealPhone(q, MATCH_MARIA.person.id, { credits: 10 }));
+    await due();
+    fail(`/webhook_result/${REQ}`, { status: 404, body: { error_details: { code: "WEBHOOK_RESULT.NOT_FOUND.REQUEST_ID_UNKNOWN" } } });
+    expect(await asRep((q) => P.phoneStatus(q, MATCH_MARIA.person.id, { credits: 10 }))).toBeNull();
+    expect(await db("select 1 from integrations.phone_requests where tenant_id = $1 and status = 'pending'", [t])).toHaveLength(0);
+    expect((await phoneRows()).filter((x) => x.credits_charged > 0)).toHaveLength(billed);
+  });
+
+  it("refuses an email reveal Apollo isn't sure about, and charges nothing for it", async () => {
+    fail("/people/match", { status: 200, body: { person: { ...MATCH_MARIA.person, id: "64a7ff0cc4dfae00013df1b0", match_confidence: "none" } } });
+    expect(await asRep((q) => P.enrichContact(q, "64a7ff0cc4dfae00013df1b0", { credits: 2 }))).toBeNull();
+    expect((await callLog()).filter((c) => c.operation === "lookup").map((c) => c.credits)).toEqual([0]);
+  });
+
+  it("keeps phone requests inside each business", async () => {
+    fail("/people/match", { status: 200, body: PHONE_PENDING });
+    await asRep((q) => P.revealPhone(q, MATCH_MARIA.person.id, { credits: 10 }));
+    const mine = (await asRep((q) => q.query("select tenant_id from integrations.phone_requests"))).rows;
+    expect(mine.length).toBeGreaterThan(0);
+    expect(mine.every((r) => r.tenant_id === t)).toBe(true);
+    await expect(asRep((q) => q.query("insert into integrations.phone_requests(tenant_id, contact_ref, provider_key, request_id) values ($1, 'x', 'Apollo', '1')", [other]))).rejects.toThrow();
+    expect(JSON.stringify(await db("select * from integrations.phone_requests"))).not.toContain("+1512"); // the number is never kept here
+  });
+
+  it("lets a salesperson reveal a number at its own price, once, with the audit entry, and polls until it arrives", async () => {
+    const b = await freshBusiness("Phone Biz");
+    const before = await b.balance();
+    fail("/people/match", { status: 200, body: PHONE_PENDING });
+    expect(ok(await S.revealPhone(b.r, meta, { contactId: b.maria.id }))).toMatchObject({ state: "pending", charged: 0 });
+    expect(ok(await S.checkPhone(b.r, meta, { contactId: b.maria.id }))).toMatchObject({ state: "pending" }); // not due yet
+    await due(b.id);
+    fail(`/webhook_result/${REQ}`, NUMBER());
+    const [x, y] = await Promise.all([S.checkPhone(b.r, meta, { contactId: b.maria.id }), S.checkPhone(b.r, meta, { contactId: b.maria.id })]); // a double click
+    expect([ok(x).charged, ok(y).charged].sort()).toEqual([0, 10]);
+    expect(await b.balance()).toBe(before - 10);
+    expect(ok(await S.revealPhone(b.r, meta, { contactId: b.maria.id }))).toMatchObject({ state: "ok", phone: "+15125550177", charged: 0 });
+    const d = ok(await S.companyDetail(b.r, b.co.id))!;
+    expect(d.people.find((p) => p.id === b.maria.id)).toMatchObject({ phone: "+15125550177", phoneState: "ok", phoneDnc: false });
+    expect(JSON.stringify(d)).not.toMatch(/apollo/i);
+    const audit = await db<{ action: string }>("select action from platform.audit_log where tenant_id = $1 and action like 'prospect.phone%' order by at", [b.id]);
+    expect(audit.map((a) => a.action)).toEqual(["prospect.phone_requested", "prospect.phone_revealed"]);
+    expect(JSON.stringify(await db("select * from platform.audit_log where tenant_id = $1", [b.id]))).not.toContain("+1512");
+  });
+
+  it("never charges for the number of someone who opted out, and keeps it hidden", async () => {
+    const b = await freshBusiness("Opt Out Biz");
+    const before = await b.balance();
+    await withTenant({ tenantId: b.id, userId: b.r.userId, role: "sales" }, (q) => recordOptOut(q, { phone: "+15125550177", note: "test" }));
+    fail("/people/match", { status: 200, body: PHONE_PENDING });
+    ok(await S.revealPhone(b.r, meta, { contactId: b.maria.id }));
+    await due(b.id);
+    fail(`/webhook_result/${REQ}`, NUMBER());
+    expect(ok(await S.checkPhone(b.r, meta, { contactId: b.maria.id }))).toMatchObject({ state: "none", phone: null, charged: 0 });
+    expect(await b.balance()).toBe(before);
+  });
+
+  it("looks up a company's details the first time it's opened when the search didn't include them, and only once", async () => {
+    const bare = { organizations: [{ id: "5e66b6381e05b4008c8331b8", name: "Bright Smile Dental", primary_domain: "brightsmile.example" }] };
+    const id = await makeTenant(`Bare Search ${randomUUID().slice(0, 4)}`);
+    await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 100, 'seed', 'opening')", [id]);
+    await db("insert into billing.accounts(tenant_id) values ($1)", [id]);
+    const r: Actor = { userId: await makeUser(id, "sales"), tenantId: id, role: "sales" };
+    fail("/mixed_companies/search", { status: 200, body: bare });
+    const co = ok(await S.searchCompanies(r, { industry: "Dental clinics", location: "Austin, TX" }))[0];
+    expect(co).toMatchObject({ staff: 0, city: "" });
+    const d = ok(await S.companyDetail(r, co.id))!;
+    expect(calls.find((c) => c.path === "/organizations/5e66b6381e05b4008c8331b8")!.method).toBe("GET");
+    expect(d.company).toMatchObject({ staff: 34, city: "Austin, TX", industry: "Dental clinics", locations: "3 locations",
+      signals: [expect.objectContaining({ kind: "expanding", text: "Head count up 18% in 6 months" })] });
+    ok(await S.companyDetail(r, co.id));
+    expect(hits("/organizations/5e66b6381e05b4008c8331b8")).toBe(1);
+  });
+
+  it("reports the busiest of Apollo's minute, hourly and daily limits", async () => {
+    fail("/usage_stats/api_usage_stats", { status: 200, body: { '["api/v1/people/match"]': { minute: { limit: 1000, consumed: 10 }, hour: { limit: 6000, consumed: 4800 }, day: { limit: 50000, consumed: 100 } } } });
+    await C.syncProviderNow(admin, meta, { key: "Apollo" });
+    expect((await withPlatform(PLATFORM_ACTOR, (q) => providerHealth(q, "Apollo"))).rateLimitPct).toBe(80);
+  });
+});
+
 describe("Apollo on the super admin console", () => {
   it("keeps the key encrypted, masked and audited, and lets only the super admin set it", async () => {
     const [k] = await db<{ last4: string; vault_ref: string }>("select k.last4, k.vault_ref from integrations.provider_keys k join integrations.providers p on p.id = k.provider_id where p.key = 'Apollo' order by k.created_at desc limit 1");
     expect(k.last4).toBe("W9xZ");
     const [v] = await db<{ ciphertext: string }>("select ciphertext from integrations.vault_secrets where ref = $1", [k.vault_ref]);
     expect(v.ciphertext).not.toContain(KEY.slice(0, 12));
-    const [a] = await db<{ metadata: Record<string, string> }>("select metadata from platform.audit_log where action = 'key.connected' order by at desc limit 1");
+    const [a] = await db<{ metadata: Record<string, string> }>("select metadata from platform.audit_log where action = 'key.connected' and metadata->>'field' = 'Apollo' order by at desc limit 1");
     expect(a.metadata).toMatchObject({ field: "Apollo", after: "••••W9xZ" });
     expect(JSON.stringify(await db("select * from platform.audit_log"))).not.toContain(KEY);
     expect(JSON.stringify(await db("select * from platform.events_outbox"))).not.toContain(KEY);

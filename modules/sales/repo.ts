@@ -28,8 +28,13 @@ export async function upsertCompanies(q: Queryable, tenantId: string, hits: (Com
     select $1, x.ref, x.name, x.industry, x.city, x.staff, x.size_band, x.website, x.founded, x.revenue_band, x.locations, coalesce(x.signals, '[]'::jsonb), x.people_found, now(), x.source, x.retrieved_at
     from jsonb_to_recordset($2::jsonb) as x(ref text, name text, industry text, city text, staff int, size_band text, website text, founded int, revenue_band text, locations text,
       signals jsonb, people_found int, source text, retrieved_at timestamptz)
-    on conflict (tenant_id, ref) do update set name = excluded.name, industry = excluded.industry, city = excluded.city, staff = excluded.staff, size_band = excluded.size_band,
-      website = excluded.website, founded = excluded.founded, revenue_band = excluded.revenue_band, locations = excluded.locations, signals = excluded.signals,
+    on conflict (tenant_id, ref) do update set name = excluded.name, industry = excluded.industry,
+      -- A search may return less than a company lookup did (no head count, city or revenue): keep what we already know.
+      city = coalesce(nullif(excluded.city, ''), sales.companies.city), staff = case when excluded.staff > 0 then excluded.staff else sales.companies.staff end,
+      size_band = case when excluded.staff > 0 or sales.companies.staff = 0 then excluded.size_band else sales.companies.size_band end,
+      website = coalesce(excluded.website, sales.companies.website), founded = coalesce(excluded.founded, sales.companies.founded),
+      revenue_band = coalesce(excluded.revenue_band, sales.companies.revenue_band), locations = coalesce(excluded.locations, sales.companies.locations),
+      signals = case when jsonb_array_length(excluded.signals) > 0 or excluded.source = 'demo' then excluded.signals else sales.companies.signals end,
       people_found = excluded.people_found, refreshed_at = now(), source = excluded.source, retrieved_at = excluded.retrieved_at
     returning *`, [tenantId, JSON.stringify(rows)]);
   const got = new Map(r.rows.map((x) => [x.ref, toCompany(x)]));
@@ -55,12 +60,15 @@ export async function companyFlags(q: Queryable, tenantId: string, ids: string[]
   return { listed: new Set(l.rows.map((x) => x.company_id)), leads: new Set(d.rows.map((x) => x.company_id)) };
 }
 
+/** phoneState: null until a phone reveal is asked for; "pending" while the number is being found; "ok" or "none" after. */
+export type PhoneState = "pending" | "ok" | "none" | null;
 export type ContactRow = { id: string; ref: string; companyId: string; name: string; title: string; emailMasked: string | null; phoneMasked: string | null;
-  email: string | null; phone: string | null; verified: boolean | null; revealedAt: Date | null; isLead: boolean };
+  email: string | null; phone: string | null; verified: boolean | null; revealedAt: Date | null; isLead: boolean; phoneState: PhoneState; phoneDnc: boolean };
 type ContactDb = { id: string; ref: string; company_id: string; name: string; title: string; email_masked: string | null; phone_masked: string | null; email: string | null;
-  phone: string | null; verified: boolean | null; revealed_at: Date | null; is_lead?: boolean };
+  phone: string | null; verified: boolean | null; revealed_at: Date | null; is_lead?: boolean; phone_state: PhoneState; phone_dnc: boolean | null };
 const toContact = (r: ContactDb): ContactRow => ({ id: r.id, ref: r.ref, companyId: r.company_id, name: r.name, title: r.title, emailMasked: r.email_masked, phoneMasked: r.phone_masked,
-  email: r.email, phone: r.phone, verified: r.verified, revealedAt: r.revealed_at, isLead: !!r.is_lead });
+  email: r.email, phone: r.phone, verified: r.verified, revealedAt: r.revealed_at, isLead: !!r.is_lead, phoneState: r.phone_state ?? null,
+  phoneDnc: !!r.phone_dnc });
 
 /** A revealed person keeps the full name the lookup returned; searches may only give a shortened one. */
 export async function upsertContact(q: Queryable, tenantId: string, companyId: string, h: ContactHit & Partial<Provenance>) {
@@ -74,8 +82,8 @@ export async function contactsFor(q: Queryable, tenantId: string, companyId: str
     from sales.contacts c where c.tenant_id = $1 and c.company_id = $2 order by length(c.ref), c.ref`, [tenantId, companyId])).rows.map(toContact);
 }
 /** One person, with where their details came from and when they were last verified (server use only, never sent to a page). */
-export async function getContact(q: Queryable, tenantId: string, id: string): Promise<(ContactRow & { source: string; verifiedAt: Date | null }) | null> {
-  const r = await q.query<ContactDb & { source: string; verified_at: Date | null }>("select * from sales.contacts where tenant_id = $1 and id = $2", [tenantId, id]);
+export async function getContact(q: Queryable, tenantId: string, id: string, opts: { lock?: boolean } = {}): Promise<(ContactRow & { source: string; verifiedAt: Date | null }) | null> {
+  const r = await q.query<ContactDb & { source: string; verified_at: Date | null }>(`select * from sales.contacts where tenant_id = $1 and id = $2${opts.lock ? " for update" : ""}`, [tenantId, id]);
   return r.rows[0] ? { ...toContact(r.rows[0]), source: r.rows[0].source, verifiedAt: r.rows[0].verified_at } : null;
 }
 export async function saveReveal(q: Queryable, tenantId: string, id: string, v: { email: string | null; phone: string | null; verified: boolean; by: string; name?: string | null;
@@ -83,6 +91,13 @@ export async function saveReveal(q: Queryable, tenantId: string, id: string, v: 
   await q.query(`update sales.contacts set email = $3, phone = $4, verified = $5, revealed_at = now(), revealed_by = $6, name = coalesce($7, name),
     source = coalesce($8, source), retrieved_at = coalesce($9::timestamptz, retrieved_at), verified_at = $10 where tenant_id = $1 and id = $2`,
     [tenantId, id, v.email, v.phone, v.verified, v.by, v.name ? v.name.slice(0, 300) : null, v.source ?? null, v.retrievedAt ?? null, v.verifiedAt ?? null]);
+}
+
+/** Records where a phone reveal stands for one person. The number is only kept once found (state "ok"). */
+export async function savePhone(q: Queryable, tenantId: string, id: string, v: { state: Exclude<PhoneState, null>; phone?: string | null; dnc?: boolean }) {
+  await q.query(`update sales.contacts set phone_state = $3, phone = case when $3 = 'ok' then $4 else phone end, phone_dnc = $5,
+    phone_revealed_at = case when $3 = 'ok' then now() else phone_revealed_at end where tenant_id = $1 and id = $2`,
+    [tenantId, id, v.state, v.phone ?? null, v.dnc ?? null]);
 }
 
 // ---------- Suppression ----------
@@ -146,14 +161,14 @@ export const OUTCOMES = ["interested", "too_expensive", "not_now", "wrong_fit"] 
 export type Outcome = (typeof OUTCOMES)[number];
 
 export type LeadRow = { id: string; contactId: string; companyId: string; ownerId: string; name: string; title: string; company: string; city: string; email: string | null;
-  phone: string | null; stage: Stage; valueCents: number; nextStep: string; nextAt: Date | null; lastOutcome: Outcome | null; lostReason: string | null; source: string;
+  phone: string | null; phoneDnc: boolean; stage: Stage; valueCents: number; nextStep: string; nextAt: Date | null; lastOutcome: Outcome | null; lostReason: string | null; source: string;
   createdAt: Date; updatedAt: Date; why: string };
-type LeadDb = { id: string; contact_id: string; company_id: string; owner_id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null;
+type LeadDb = { id: string; contact_id: string; company_id: string; owner_id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; phone_dnc: boolean | null;
   stage: Stage; value_cents: string; next_step: string; next_at: Date | null; last_outcome: Outcome | null; lost_reason: string | null; source: string; created_at: Date; updated_at: Date; signals: Signal[] };
 const toLead = (r: LeadDb): LeadRow => ({ id: r.id, contactId: r.contact_id, companyId: r.company_id, ownerId: r.owner_id, name: r.name, title: r.title, company: r.company, city: r.city,
-  email: r.email, phone: r.phone, stage: r.stage, valueCents: Number(r.value_cents), nextStep: r.next_step, nextAt: r.next_at, lastOutcome: r.last_outcome, lostReason: r.lost_reason,
+  email: r.email, phone: r.phone, phoneDnc: !!r.phone_dnc, stage: r.stage, valueCents: Number(r.value_cents), nextStep: r.next_step, nextAt: r.next_at, lastOutcome: r.last_outcome, lostReason: r.lost_reason,
   source: r.source, createdAt: r.created_at, updatedAt: r.updated_at, why: r.signals?.[0]?.text ?? "" });
-const LEAD_SELECT = `select l.*, ct.name, ct.title, ct.email, ct.phone, co.name company, co.city, co.signals
+const LEAD_SELECT = `select l.*, ct.name, ct.title, ct.email, ct.phone, ct.phone_dnc, co.name company, co.city, co.signals
   from sales.leads l join sales.contacts ct on ct.id = l.contact_id join sales.companies co on co.id = l.company_id`;
 
 export async function leadForContact(q: Queryable, tenantId: string, contactId: string): Promise<string | null> {
