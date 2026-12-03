@@ -74,3 +74,49 @@ alter table integrations.external_refs force row level security;
 create policy tenant_isolation on integrations.external_refs
   using (app.is_platform() or tenant_id = app.current_tenant()) with check (app.is_platform() or tenant_id = app.current_tenant());
 grant select, insert, update, delete on integrations.external_refs to proveandlaunch_app;
+
+-- ---------- Normalised provider records, per business (never shared: no provider allows it) ----------
+create table integrations.records (
+  tenant_id uuid not null references identity.tenants(id),
+  kind text not null check (kind in ('company','contact')),
+  source text not null check (length(source) <= 60),
+  external_id text not null check (length(external_id) <= 200),
+  data jsonb not null,
+  email_hash text,                -- privacy fingerprint sha256('email:<address>'), for deletion requests
+  phone_hash text,                -- sha256('phone:<last 10 digits>')
+  retrieved_at timestamptz not null default now(),
+  last_verified_at timestamptz,
+  primary key (tenant_id, kind, source, external_id)
+);
+create index on integrations.records(tenant_id, kind, external_id);
+create index on integrations.records(email_hash) where email_hash is not null;
+create index on integrations.records(phone_hash) where phone_hash is not null;
+
+-- ---------- One row per billable lookup (append-only) ----------
+create table integrations.lookup_ledger (
+  id bigserial primary key,
+  tenant_id uuid not null references identity.tenants(id),
+  user_id uuid,
+  operation text not null check (length(operation) <= 40),
+  subject_ref text not null check (length(subject_ref) <= 200),
+  provider_key text not null check (length(provider_key) <= 60),
+  served_from text not null check (served_from in ('provider','store','mock')),
+  cost_cents int not null check (cost_cents >= 0),
+  credits_charged int not null check (credits_charged >= 0),
+  job_id bigint,
+  at timestamptz not null default now()
+);
+create index on integrations.lookup_ledger(tenant_id, at desc);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['integrations.records','integrations.lookup_ledger'] loop
+    execute format('alter table %s enable row level security', t);
+    execute format('alter table %s force row level security', t);
+    execute format('create policy tenant_isolation on %s using (app.is_platform() or tenant_id = app.current_tenant()) with check (app.is_platform() or tenant_id = app.current_tenant())', t);
+  end loop;
+end $$;
+grant select, insert, update, delete on integrations.records to proveandlaunch_app;
+grant select, insert on integrations.lookup_ledger to proveandlaunch_app;
+grant usage on sequence integrations.lookup_ledger_id_seq to proveandlaunch_app;

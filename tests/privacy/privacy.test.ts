@@ -226,6 +226,11 @@ describe("deleting someone's data on request", () => {
     expect(r.matches).toEqual({ businesses: 2, people: 2 });
   });
 
+  it("deletes the person's stored provider records too", async () => {
+    await db(`insert into integrations.records(tenant_id, kind, source, external_id, data, email_hash) values ($1, 'contact', 'apollo', 'erase-1', '{}', $2)`, [a, hashSubject("email", PAT)]);
+    await db(`insert into integrations.records(tenant_id, kind, source, external_id, data, email_hash) values ($1, 'contact', 'apollo', 'keep-1', '{}', $2)`, [c, hashSubject("email", "keep.me@erase.example")]);
+  });
+
   it("won't delete until the email is typed exactly", async () => {
     expect(await P.completeDeletion(admin, meta, { id: reqId, typed: "pat@erase.example" })).toMatchObject({ ok: false, error: expect.stringContaining("Type") });
     expect((await db("select 1 from sales.contacts where id = $1", [inA.ct])).length).toBe(1);
@@ -244,6 +249,8 @@ describe("deleting someone's data on request", () => {
     expect(await db("select 1 from sales.suppressions where tenant_id = $1 and lower(value::text) = $2", [a, PAT])).toEqual([]);
     expect((await db("select 1 from sales.contacts where id = $1", [keep.ct])).length).toBe(1);
     expect((await db("select 1 from sales.leads where id = $1", [keep.lead])).length).toBe(1);
+    expect(await db("select 1 from integrations.records where external_id = 'erase-1'")).toEqual([]);
+    expect((await db("select 1 from integrations.records where external_id = 'keep-1'")).length).toBe(1);
     const blocked = await db<{ source: string }>("select source from privacy.opt_outs where hash = any($1)", [[hashSubject("email", PAT), hashSubject("phone", "415-555-0123")]]);
     expect(blocked.map((x) => x.source).sort()).toEqual(["deletion", "deletion"]);
   });

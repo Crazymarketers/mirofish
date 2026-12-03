@@ -3,6 +3,7 @@ import { z } from "zod";
 import { assertCan, type Actor, type Permission } from "@/modules/identity/permissions";
 import { tenantNames } from "@/modules/identity/directory";
 import { countPeople, erasePeople } from "@/modules/sales/erase";
+import { eraseSubjects } from "@/modules/integrations";
 import { raiseAlert } from "@/modules/admin/alerts";
 import { SYSTEM_USER_ID, withAnonymous, withPlatform, withTenant } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
@@ -142,6 +143,7 @@ export function completeDeletion(actor: Actor, meta: Meta, input: { id: string; 
     const match = typed && ((isEmail(typed) && r.hashes.includes(hashSubject("email", typed))) || (!isEmail(typed) && isPhone(typed) && r.hashes.includes(hashSubject("phone", typed))));
     if (!match) refuse(`Type “${target}” exactly to confirm.`, "typed");
     const hit = await erasePeople(q, r.hashes);
+    await eraseSubjects(q, r.hashes); // provider records kept in the integrations store
     const total = { businesses: hit.length, people: hit.reduce((n, x) => n + x.people, 0), leads: hit.reduce((n, x) => n + x.leads, 0) };
     // Keep them blocked so their details can't come back in from a data source.
     const s = subjects({ email: r.email, phone: r.phone });

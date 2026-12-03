@@ -317,6 +317,8 @@ describe("Apollo in the sales workspace", () => {
     expect(ok(await S.revealContact(rep, meta, { contactId: maria.id }))).toMatchObject({ charged: 0 }); // reused within 90 days, no call
     expect(hits("/people/match")).toBe(0);
     await db("update sales.contacts set verified_at = now() - interval '91 days' where id = $1", [maria.id]);
+    // The integrations store keeps its own copy (cache-first); age it too, as 91 days would.
+    await db("update integrations.records set retrieved_at = now() - interval '91 days', last_verified_at = now() - interval '91 days' where tenant_id = $1 and kind = 'contact'", [t]);
     expect(ok(await S.revealContact(rep, meta, { contactId: maria.id }))).toMatchObject({ verified: true });
     expect(hits("/people/match")).toBe(1); // re-checked after 90 days
   });

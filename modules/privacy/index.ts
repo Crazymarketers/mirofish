@@ -4,3 +4,4 @@ export {
   type Meta, type Result, type OptOut, type DeletionRequest, type OwnRequest,
 } from "./commands";
 export { isOptedOut, recordOptOut } from "./optouts";
+export { hashSubject } from "./subject";
