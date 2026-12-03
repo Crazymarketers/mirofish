@@ -45,6 +45,8 @@ export type EventPayloads = {
   "support_access.ended": { requestId: string };
   // Phase 3
   "prospect_list.created": { listId: string; size: number };
+  /** A saved signal search found companies it hadn't found before. */
+  "signal_search.matched": { searchId: string; matches: number };
   "lead.created": { leadId: string; source: string };
   "call.logged": { leadId: string; outcome: string };
   "email.replied": { leadId: string; threadId: string };

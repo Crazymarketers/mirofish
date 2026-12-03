@@ -59,6 +59,9 @@ export async function twoTenants() {
       await q.query("insert into ai.suggestions(tenant_id, lead_id, user_id, kind, content, engine) values ($1, $2, $3, 'brief', '{}', 'demo')", [t, ld, u]);
       await q.query("insert into sales.suppressions(tenant_id, value) values ($1, $2)", [t, `no-${tag}@example.test`]);
       await q.query("insert into sales.setup(tenant_id) values ($1)", [t]);
+      const ss = (await q.query<{ id: string }>("insert into sales.saved_searches(tenant_id, name, filters, created_by) values ($1, 'Test search', '{\"industry\":\"Software\"}', $2) returning id", [t, u])).rows[0].id;
+      await q.query("insert into sales.saved_search_matches(tenant_id, search_id, company_id) values ($1, $2, $3)", [t, ss, co]);
+      await q.query("insert into sales.notifications(tenant_id, user_id, kind, search_id, count, title) values ($1, $2, 'signal_matches', $3, 1, 'Test')", [t, u, ss]);
       await q.query("insert into sales.transfers(tenant_id, from_user, to_user, reason, created_by) values ($1, $2, $3, 'resigned', $2)", [t, u, repOf[t]]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
     }

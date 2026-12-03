@@ -75,8 +75,13 @@ export const data = {
     return { ...v, retrievedAt: now, lastVerifiedAt: now };
   },
 
+  /** A company's buying signals. Every provider call that costs us credits goes in the lookup ledger (no business credits). */
   async getSignals(q: Queryable, companyRef: string): Promise<Signal[]> {
-    return (await invoke(q, "data", "getSignals", [companyRef], { payload: { companyRef }, fallback: async () => ({ value: [], units: 0 }) })).value.value;
+    const r = await invoke(q, "data", "getSignals", [companyRef], { payload: { companyRef }, bill: (x, cents) => ({ credits: 0, costCents: x.units * cents }),
+      fallback: async () => ({ value: [], units: 0 }) });
+    const cost = r.value.units * (getAdapter(r.providerKey)?.creditCents ?? 0);
+    if (r.servedFrom === "provider" && cost > 0) await recordLookup(q, { operation: "signals", subjectRef: companyRef, providerKey: r.providerKey, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
+    return r.value.value;
   },
 };
 

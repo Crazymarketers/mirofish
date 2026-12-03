@@ -24,6 +24,9 @@ const TENANT_TABLES = [
   "sales.activities",
   "sales.setup",
   "sales.transfers",
+  "sales.saved_searches",
+  "sales.saved_search_matches",
+  "sales.notifications",
   "ai.suggestions",
   "privacy.deletion_requests",
 ];

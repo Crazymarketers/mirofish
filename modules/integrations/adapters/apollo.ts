@@ -155,7 +155,8 @@ export function apolloAdapter(o: { apiKey: () => Promise<string>; http?: Http })
 
   return {
     async findCompanies(f, { signal }) {
-      if (f.signals?.length) return { value: [], units: 0 }; // buying signals come from the signals provider, not Apollo
+      // Buying signals (hiring, technologies, recent postings) come from the signals provider, not Apollo.
+      if (f.signals?.length || f.hiringFor?.length || f.technologies?.length || f.postedWithinDays) return { value: [], units: 0 };
       const tags = [...INDUSTRY_TAGS[f.industry], ...(f.keywords ? [f.keywords] : [])];
       const body: Record<string, unknown> = { q_organization_keyword_tags: tags, page: 1, per_page: 25 };
       if (f.location) body.organization_locations = [apolloLocation(f.location)];

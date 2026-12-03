@@ -6,6 +6,7 @@ import type { Limits, Port, PortImpl } from "./ports";
 import { workingCiphertext } from "./registry";
 import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
 import { LUSHA_CREDIT_CENTS, lushaAdapter } from "./adapters/lusha";
+import { THEIRSTACK_CREDIT_CENTS, theirstackAdapter } from "./adapters/theirstack";
 import { mockData } from "./adapters/mock-data";
 import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
@@ -41,6 +42,12 @@ export type AdapterDef = {
   creditCents: number;
   /** Business-owned accounts: how to swap a refresh token for a new access token. */
   webhook?: WebhookSpec;
+  /**
+   * Env var listing the only businesses (tenant ids, comma-separated) this provider may serve, for providers whose
+   * terms or our own decision limit them to some businesses. Unset or empty = it serves no business at all.
+   * Leave out for providers that may serve every business.
+   */
+  tenantsEnv?: string;
   oauth?: { refresh(refreshToken: string, signal: AbortSignal): Promise<{ accessToken: string; refreshToken?: string; expiresAt: Date }> };
 };
 
@@ -80,6 +87,14 @@ export function resolve<P extends Port>(port: P, key: string): PortImpl<P> | nul
   return instances.get(id) as PortImpl<P>;
 }
 
+/** Whether this provider may serve this business (see AdapterDef.tenantsEnv). */
+export function servesTenant(key: string, tenantId: string | null): boolean {
+  const def = defs.get(key);
+  if (!def?.tenantsEnv) return true;
+  if (!tenantId) return false;
+  return (process.env[def.tenantsEnv] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(tenantId.toLowerCase());
+}
+
 export function supports(key: string, port: Port, op: string): boolean {
   const def = defs.get(key);
   return !!def?.ports[port] && !(def.unsupported ?? []).includes(op);
@@ -110,6 +125,19 @@ registerAdapter({
   ports: { data: (d) => lushaAdapter(d) }, unsupported: ["findCompanies", "findContacts", "enrichCompany", "getSignals"],
   limits: { perMinute: 40, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
   creditCents: LUSHA_CREDIT_CENTS,
+});
+/**
+ * TheirStack: buying signals (hiring for a role, technologies in use, new job postings) and signal searches (route "sig").
+ * Paid accounts may make 4 calls a second; 120 a minute keeps well under that. Company searches can take several
+ * seconds, so the timeout is longer than for contact data. Off until THEIRSTACK_ADAPTER=live, and then it serves only the
+ * businesses in THEIRSTACK_TENANTS (decision 2026-12-03: the owner's own business until TheirStack waives its
+ * "Data from TheirStack" credit line in writing; see terms.ts).
+ */
+registerAdapter({
+  key: "TheirStack", version: "1.0.0", flag: "THEIRSTACK_ADAPTER", ownership: "platform", tenantsEnv: "THEIRSTACK_TENANTS",
+  ports: { data: (d) => theirstackAdapter(d) }, unsupported: ["findContacts", "enrichContact", "revealPhone", "pollPhone"],
+  limits: { perMinute: 120, timeoutMs: 12_000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 25_000 },
+  creditCents: THEIRSTACK_CREDIT_CENTS,
 });
 registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",

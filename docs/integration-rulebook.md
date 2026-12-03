@@ -96,15 +96,15 @@ Adapter built, switched off (LUSHA_ADAPTER=off). Blocked on Lusha's written cons
 
 TheirStack
 
-Tech stack, jobs
+Company signals: hiring for named roles, technologies used, new job posts. Serves signal searches and saved searches (route "TheirStack", also the fallback after Apollo → Lusha for plain company searches)
 
-Company signals
+Companies and signals only, no people (company id, name, domain, industry, size, city, the job titles and tools behind each signal)
 
-To confirm
+Not confirmed. Terms read 2026-12-03 (theirstack.com/en/docs/legal/terms-and-conditions): reselling through our product is allowed (4.12) if each business is bound by terms that bar reselling the data as a dataset, feed or API or building a competing product (4.11); one request's results are never shown to another business (4.12); data from a free plan or trial is never shown to customers (4.12); TheirStack is named as the source where businesses see the data (4.5); erasure notices handled within 30 days (4.10); no AI training on it. Decision 2026-12-03: owner's own business only (THEIRSTACK_TENANTS) until TheirStack waives the credit line in writing, because provider names are never shown to businesses. Searches reused for 1 day, companies for 30 days, never across businesses (modules/integrations/terms.ts)
 
-Privacy
+Privacy, suppression (do-not-contact companies are left out of saved-search matches), erasure notices not yet wired
 
-Planned
+Adapter built, switched off (THEIRSTACK_ADAPTER=off, THEIRSTACK_TENANTS empty). Blocked on the waiver, a paid plan, the customer-terms clause and super admin sign-off. Go-live report: theirstack/go-live-checklist.md in the project files
 
 Treg
 

@@ -492,7 +492,7 @@ describe("Apollo on the super admin console", () => {
     await expect(C.setProviderKey(owner, meta, { key: "Apollo", secret: KEY, reason: "x" })).rejects.toBeInstanceOf(ForbiddenError);
     await expect(C.syncProviderNow(owner, meta, { key: "Apollo" })).rejects.toBeInstanceOf(ForbiddenError);
     expect(await C.setProviderKey(admin, meta, { key: "Apollo", secret: "short", reason: "x" })).toEqual({ ok: false, error: "That doesn’t look like a full key. Paste the whole key." });
-    expect(await C.setProviderKey(admin, meta, { key: "TheirStack", secret: KEY, reason: "x" })).toMatchObject({ ok: false });
+    expect(await C.setProviderKey(admin, meta, { key: "Trigify", secret: KEY, reason: "x" })).toMatchObject({ ok: false });
     expect(await C.rotateKey(admin, meta, { key: "Apollo", reason: "x" })).toMatchObject({ ok: false });
   });
 
