@@ -28,6 +28,8 @@ export type InvokeOpts<T> = {
   bill?: (r: T, creditCents: number) => Bill;
   /** What to record on the job row. Never personal data. */
   payload?: Record<string, unknown>;
+  /** Use only this provider (the one that holds the record, e.g. the prospect we pushed). "mock" = the demo adapter. */
+  only?: string;
 };
 
 /** Which routing choice serves each contract (and data operation). */
@@ -55,7 +57,8 @@ export async function invoke<P extends Port, O extends OpsOf<P>>(q: Queryable, p
   opts: InvokeOpts<Result<P, O>> = {}): Promise<Invoked<Result<P, O>>> {
   type T = Result<P, O>;
   const call = (impl: PortImpl<P>, o: CallOpts) => (impl[op] as unknown as (...a: unknown[]) => Promise<T>)(...(args as unknown[]), o);
-  const keys = (await routeFor(q, port, op)).filter((k) => k !== "mock" && supports(k, port, op) && resolve(port, k));
+  const route = opts.only ? [opts.only] : await routeFor(q, port, op);
+  const keys = route.filter((k) => k !== "mock" && supports(k, port, op) && resolve(port, k));
   if (!keys.length) return { value: await call(mockFor(port), { signal: new AbortController().signal }), providerKey: "mock", servedFrom: "mock" };
 
   const ctx = await callerOf(q);
