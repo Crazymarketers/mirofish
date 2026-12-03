@@ -322,7 +322,7 @@ test.describe("Each role is blocked from the others' screens", () => {
     for (const path of ["/app", "/app/team", "/sales", `/sales/leads/${ids.acmeLead}`]) {
       const res = await page.goto(path);
       expect(res?.status(), path).toBe(403);
-      await expect(page.getByRole("heading", { name: "These pages are for the business’s own team." }), path).toBeVisible();
+      await expect(page.getByRole("heading", { name: "This page belongs to a business account." }), path).toBeVisible();
       await expect(page.getByText("Dr. Maria Lopez")).toHaveCount(0);
     }
   });
