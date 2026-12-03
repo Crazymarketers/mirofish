@@ -17,5 +17,18 @@
   // Plain settings only. Secrets (CONTEXT_SIGNING_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, DATABASE_URL,
   // VAULT_ENCRYPTION_KEY, JOBS_SECRET)
   // go in with `npx wrangler secret put NAME`, never in this file.
-  "vars": { "APP_ENV": "production", "APP_URL": "https://proveandlaunch.ajibola-2bb.workers.dev", "BREACHED_PASSWORD_CHECK": "true" }
+  "vars": { "APP_ENV": "production", "APP_URL": "https://proveandlaunch.ajibola-2bb.workers.dev", "BREACHED_PASSWORD_CHECK": "true" },
+  // Everything above is production. Staging is a second Worker with its own database and secrets, deployed with
+  // `--env staging` (see docs/deploy.md). Wrangler does not copy bindings into an env, so each one is repeated here:
+  // anything added above (bindings, vars, crons) must be added below too.
+  "env": {
+    "staging": {
+      "name": "proveandlaunch-staging",
+      "services": [{ "binding": "WORKER_SELF_REFERENCE", "service": "proveandlaunch-staging" }],
+      "triggers": { "crons": ["*/5 * * * *"] },
+      // Hyperdrive in front of the staging Supabase project. Create it (docs/deploy.md, step 4) and put its id here.
+      "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "STAGING_HYPERDRIVE_ID", "localConnectionString": "postgres://proveandlaunch_app:app-test-pw@localhost:54329/proveandlaunch_dev" }],
+      "vars": { "APP_ENV": "staging", "APP_URL": "https://proveandlaunch-staging.ajibola-2bb.workers.dev", "BREACHED_PASSWORD_CHECK": "true" }
+    }
+  }
 }

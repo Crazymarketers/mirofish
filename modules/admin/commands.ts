@@ -13,6 +13,7 @@ import { CAPABILITIES, DEFAULT_ROUTE, LABELS, PRESETS, isValidChoice, withDefaul
 import { num } from "@/shared/format";
 import { auditRows, priceBook } from "./console";
 import * as Dir from "@/modules/identity/directory";
+import { mailInvitation } from "@/modules/identity/invitations";
 import * as Ledger from "@/modules/billing/ledger";
 import * as Reg from "@/modules/integrations/registry";
 import { matchAudit, type AuditFilter } from "./audit-filter";
@@ -218,6 +219,7 @@ const NewBusiness = z.object({
 }).refine((x) => x.ideas || x.sales, { message: "Turn on at least one product." });
 
 export function createBusiness(actor: Actor, meta: Meta, input: z.input<typeof NewBusiness>) {
+  let mailOut: (() => Promise<void>) | null = null;
   return run(actor, "business.manage_all", async (q) => {
     const p = NewBusiness.parse(input);
     const pb = await priceBook(q);
@@ -235,9 +237,11 @@ export function createBusiness(actor: Actor, meta: Meta, input: z.input<typeof N
     await log(q, meta, { action: "business.created", tenantId: t, reason: `${plan.name} plan`, field: "Status", before: "—", after: "Invited" });
     await publish(q, { type: "business.created", tenantId: t, payload: { businessId: t, name: p.name, planId: plan.key } });
     await publish(q, { type: "user.invited", tenantId: t, payload: { email: p.ownerEmail, role: "owner" } });
-    // The invitation link is emailed by the notifications worker (Phase 2). The token never goes back to the browser.
+    // The link is emailed once the transaction commits. The token never goes back to the browser.
+    const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "ProveAndLaunch";
+    mailOut = () => mailInvitation({ to: p.ownerEmail, business: p.name, inviter, token });
     return ok(`${p.name} created`, { tenantId: t, name: p.name, owner: p.ownerName, credits: p.credits });
-  });
+  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
 }
 
 // ---------- Pricing ----------

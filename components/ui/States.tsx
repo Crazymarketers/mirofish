@@ -46,3 +46,4 @@ export function PermissionDenied({ signedInAs = "a business user" }: { signedInA
     </div>
   );
 }
+

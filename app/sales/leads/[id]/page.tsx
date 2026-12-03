@@ -11,7 +11,8 @@ export const metadata: Metadata = { title: "Lead" };
 
 /** Design: Lead-z369. Contact, why now, next step, history, and logging calls with outcome tags. */
 export default async function Lead({ params }: { params: Promise<{ id: string }> }) {
-  const actor = (await salesPage())!;
+  const actor = await salesPage();
+  if (!actor) return null; // the layout shows the "not for your role" state
   const { id } = await params;
   const d = data(await S.leadDetail(actor, id));
   if (!d) notFound();

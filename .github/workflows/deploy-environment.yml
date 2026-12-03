@@ -1,0 +1,112 @@
+# One environment's deploy, called by deploy.yml: migrate the database, deploy the Worker, check it answers.
+# Migrations run first and must keep the previous release working (add, don't rename or drop in one step),
+# because the old Worker keeps serving until the new one is live. See docs/deploy.md, "Safe migrations".
+name: Deploy one environment
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      wrangler-env:
+        description: The env block in wrangler.jsonc ("" means the top level, which is production)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Protection rules on the GitHub environment (for production: a required reviewer) pause the run here.
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ steps.url.outputs.app_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check this environment is set up
+        id: ready
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_DB: ${{ secrets.MIGRATION_DATABASE_URL != '' }}
+          HAS_CA: ${{ secrets.MIGRATION_DATABASE_CA != '' }}
+        run: |
+          missing=""
+          [ "$HAS_TOKEN" = true ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ "$HAS_ACCOUNT" = true ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ "$HAS_DB" = true ] || missing="$missing MIGRATION_DATABASE_URL"
+          [ "$HAS_CA" = true ] || missing="$missing MIGRATION_DATABASE_CA"
+          if [ -n "${{ inputs.wrangler-env }}" ] && grep -q 'STAGING_HYPERDRIVE_ID' wrangler.jsonc; then
+            missing="$missing (staging Hyperdrive id in wrangler.jsonc)"
+          fi
+          if [ -n "$missing" ]; then
+            echo "::notice title=${{ inputs.environment }} not deployed::Not set up yet. Missing:$missing. See docs/deploy.md."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read the app URL
+        id: url
+        run: |
+          node -e '
+            const fs = require("fs");
+            const txt = fs.readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, "");
+            const cfg = JSON.parse(txt);
+            const env = process.argv[1];
+            const vars = env ? cfg.env[env].vars : cfg.vars;
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "app_url=" + vars.APP_URL + "\n");
+          ' "${{ inputs.wrangler-env }}"
+
+      - if: steps.ready.outputs.go == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.ready.outputs.go == 'true'
+        run: npm ci
+
+      - name: Migrate the database
+        if: steps.ready.outputs.go == 'true'
+        env:
+          MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+          MIGRATION_DATABASE_CA: ${{ secrets.MIGRATION_DATABASE_CA }}
+          CONTEXT_SIGNING_KEY: ${{ secrets.CONTEXT_SIGNING_KEY }}
+        run: npm run db:migrate
+
+      - if: steps.ready.outputs.go == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: open-next
+          path: .open-next/
+
+      - name: Deploy the Worker
+        if: steps.ready.outputs.go == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "${{ inputs.wrangler-env }}" ]; then
+            npx opennextjs-cloudflare deploy --env "${{ inputs.wrangler-env }}"
+          else
+            npx opennextjs-cloudflare deploy
+          fi
+
+      - name: Check the site answers
+        if: steps.ready.outputs.go == 'true'
+        env:
+          APP_URL: ${{ steps.url.outputs.app_url }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$APP_URL/sign-in" || true)
+            [ "$code" = 200 ] && { echo "Sign-in page answered 200"; exit 0; }
+            echo "Got $code, retrying in 10s"; sleep 10
+          done
+          echo "::error::$APP_URL/sign-in did not answer 200 after deploy"
+          exit 1

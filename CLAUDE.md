@@ -29,6 +29,7 @@ npm run db:up        # create the database and roles on a local Postgres you run
 npm run db:migrate   # apply shared/db/migrations/*.sql
 npm run db:seed      # demo data (fictional)
 npm test             # vitest: RLS, permissions, auth, audit
+npm run e2e          # Playwright: every role end to end on a throwaway local database (proveandlaunch_e2e)
 npm run dev
 ```
 
