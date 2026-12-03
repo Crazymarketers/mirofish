@@ -16,6 +16,7 @@ const RULES = {
   "billing.manage": ["owner"],
   "team.manage": ["owner"],
   "audit.read_own": ["owner"],
+  "integrations.connect": ["owner"],
   "sales.workspace": ["owner", "sales"],
   "research.workspace": ["owner", "cmo"],
 } as const satisfies Record<string, readonly Role[]>;

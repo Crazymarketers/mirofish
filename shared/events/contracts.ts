@@ -31,6 +31,9 @@ export type EventPayloads = {
   "billing.payment_failed": { businessId: string; amountCents: number };
   "integration.status_changed": { providerKey: string; from: string; to: string };
   "integration.key_rotated": { providerKey: string; last4: string };
+  "integration.connected": { providerKey: string };
+  "integration.disconnected": { providerKey: string };
+  "integration.connection_expired": { providerKey: string };
   "routing.changed": { capability: string; providers: string[] };
   "security.alert_raised": { alertId: string; kind: string; severity: string };
   "security.alert_resolved": { alertId: string };

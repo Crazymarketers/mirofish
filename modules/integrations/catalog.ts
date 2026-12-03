@@ -30,6 +30,8 @@ export type AdapterDef = {
   limits: Limits;
   /** What one of the provider's own credits costs us, in cents. */
   creditCents: number;
+  /** Business-owned accounts: how to swap a refresh token for a new access token. */
+  oauth?: { refresh(refreshToken: string, signal: AbortSignal): Promise<{ accessToken: string; refreshToken?: string; expiresAt: Date }> };
 };
 
 export const DEFAULT_LIMITS: Limits = { perMinute: 60, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 };
