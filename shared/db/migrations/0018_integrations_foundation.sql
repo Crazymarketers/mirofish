@@ -25,3 +25,52 @@ alter table integrations.tenant_connections force row level security;
 create policy tenant_isolation on integrations.tenant_connections
   using (app.is_platform() or tenant_id = app.current_tenant()) with check (app.is_platform() or tenant_id = app.current_tenant());
 grant select, insert, update, delete on integrations.tenant_connections to proveandlaunch_app;
+
+-- ---------- Webhooks: one receipt per provider event (idempotency), platform only ----------
+create table integrations.webhook_receipts (
+  provider_key text not null check (length(provider_key) <= 60),
+  event_id text not null check (length(event_id) <= 200),
+  tenant_id uuid references identity.tenants(id),
+  kind text not null check (length(kind) <= 40),
+  outcome text not null check (outcome in ('published','ignored','failed')),
+  received_at timestamptz not null default now(),
+  primary key (provider_key, event_id)
+);
+alter table integrations.webhook_receipts enable row level security;
+alter table integrations.webhook_receipts force row level security;
+create policy platform_only on integrations.webhook_receipts using (app.is_platform()) with check (app.is_platform());
+grant select, insert on integrations.webhook_receipts to proveandlaunch_app;
+
+-- Claims an event once. Callable from the business's own context (verified webhook work runs as that business)
+-- without letting a business read or write any other receipt.
+create or replace function integrations.claim_webhook(p_provider text, p_event text, p_tenant uuid, p_kind text, p_outcome text)
+returns boolean language plpgsql volatile security definer set search_path = pg_catalog, public, extensions as $$
+declare n int;
+begin
+  if not app.is_platform() and (app.current_tenant() is null or p_tenant is distinct from app.current_tenant()) then
+    raise exception 'claim_webhook: wrong business';
+  end if;
+  insert into integrations.webhook_receipts(provider_key, event_id, tenant_id, kind, outcome)
+  values (left(p_provider, 60), left(p_event, 200), p_tenant, left(p_kind, 40), p_outcome) on conflict do nothing;
+  get diagnostics n = row_count;
+  return n = 1;
+end $$;
+revoke all on function integrations.claim_webhook(text, text, uuid, text, text) from public;
+grant execute on function integrations.claim_webhook(text, text, uuid, text, text) to proveandlaunch_app;
+
+-- ---------- Which of our records a provider's id stands for (per business) ----------
+create table integrations.external_refs (
+  tenant_id uuid not null references identity.tenants(id),
+  provider_key text not null check (length(provider_key) <= 60),
+  external_id text not null check (length(external_id) <= 200),
+  entity text not null check (entity in ('lead','call','event')),
+  our_id uuid not null,
+  created_at timestamptz not null default now(),
+  primary key (tenant_id, provider_key, external_id)
+);
+create index on integrations.external_refs(provider_key, external_id);
+alter table integrations.external_refs enable row level security;
+alter table integrations.external_refs force row level security;
+create policy tenant_isolation on integrations.external_refs
+  using (app.is_platform() or tenant_id = app.current_tenant()) with check (app.is_platform() or tenant_id = app.current_tenant());
+grant select, insert, update, delete on integrations.external_refs to proveandlaunch_app;

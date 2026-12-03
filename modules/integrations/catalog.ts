@@ -6,7 +6,7 @@ import type { Limits, Port, PortImpl } from "./ports";
 import { workingCiphertext } from "./registry";
 import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
 import { mockData } from "./adapters/mock-data";
-import { mockOutreach } from "./adapters/mock-outreach";
+import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
 import { mockCalendar } from "./adapters/mock-calendar";
 
@@ -17,6 +17,14 @@ import { mockCalendar } from "./adapters/mock-calendar";
  */
 
 export type Deps = { apiKey: () => Promise<string>; http?: Http };
+
+/** A provider event in our own terms. `externalId` is the provider's id for the prospect or call. */
+export type NormalizedWebhook = {
+  eventId: string; kind: "call.completed" | "email.replied" | "prospect.unsubscribed" | "other"; externalId: string; at: string;
+  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; channel?: "email" | "sms" | "call" };
+};
+/** How a provider signs its webhooks and what its events mean. verify() runs on the raw body before anything is parsed. */
+export type WebhookSpec = { verify(raw: string, headers: Headers, secret: string): boolean; parse(raw: string): NormalizedWebhook[] };
 export type AdapterDef = {
   key: string;                       // matches integrations.providers.key
   version: string;
@@ -31,6 +39,7 @@ export type AdapterDef = {
   /** What one of the provider's own credits costs us, in cents. */
   creditCents: number;
   /** Business-owned accounts: how to swap a refresh token for a new access token. */
+  webhook?: WebhookSpec;
   oauth?: { refresh(refreshToken: string, signal: AbortSignal): Promise<{ accessToken: string; refreshToken?: string; expiresAt: Date }> };
 };
 
@@ -90,5 +99,5 @@ registerAdapter({
 registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",
   ports: { data: () => mockData, outreach: () => mockOutreach, calling: () => mockCalling, calendar: () => mockCalendar },
-  limits: DEFAULT_LIMITS, creditCents: 0,
+  limits: DEFAULT_LIMITS, creditCents: 0, webhook: mockWebhook,
 });

@@ -48,6 +48,9 @@ export type EventPayloads = {
   "lead.created": { leadId: string; source: string };
   "call.logged": { leadId: string; outcome: string };
   "email.replied": { leadId: string; threadId: string };
+  "call.completed": { leadId: string; callId: string; durationSec: number; outcome: string };
+  /** Never the person's address: the opt-out list holds that, hashed. */
+  "prospect.unsubscribed": { leadId: string | null; channel: "email" | "sms" | "call" };
   "meeting.booked": { leadId: string; meetingId: string; at: string };
   "outcome.tagged": { leadId: string; tag: string };
   "deal.won": { dealId: string; value: number };
