@@ -154,6 +154,8 @@ Platform ad policies
 
 Later
 
+Shared foundation (2026-12-03, modules/integrations): contracts for data, outreach, calling and calendar; an adapter registry (`catalog.ts`); per-business OAuth tokens, encrypted and refreshed server-side; a signed, once-only webhook receiver per provider (`/api/webhooks/<provider>`); a normalised per-business store checked first; a lookup ledger. A new provider = one adapter registered in `catalog.ts` plus its entry in `terms.ts` and this register. No provider's status above changes until it passes the checklist below.
+
 ### 7. Go-live checklist (every integration)
 - ☐ Terms reviewed; caching and resale rights confirmed in writing
 - ☐ Entry added to the integration register
