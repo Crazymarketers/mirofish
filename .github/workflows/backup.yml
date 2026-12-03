@@ -17,6 +17,8 @@ on:
   schedule:
     - cron: "17 7 * * *" # daily, 07:17 UTC
   workflow_dispatch:
+  # deploy.yml calls this before a production migration (with `secrets: inherit`); a failed backup stops the deploy.
+  workflow_call:
 
 permissions:
   contents: read
