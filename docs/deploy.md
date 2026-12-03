@@ -228,7 +228,7 @@ Click **Review deployments → Approve and deploy**. The production box turns gr
 - **Make a change:** open a pull request. CI runs, then you merge when it's green.
 - **After the merge:** staging updates by itself within about 10 minutes. Try the change on the staging
   address.
-- **Ship it:** in GitHub → Actions → the Deploy run → **Review deployments → Approve and deploy**. If you
+- **Ship it:** if the change includes a new file in `shared/db/migrations/`, first run **Actions → Backup → Run workflow** and wait for it to go green. Then go to GitHub → Actions → the Deploy run → **Review deployments → Approve and deploy**. If you
   don't approve, production stays as it is. A newer merge replaces the waiting run.
 - **Database changes** ride along. Each deploy applies any new files in `shared/db/migrations/` before the new
   code goes live, staging first. Files that were already applied are skipped. Two deploys never migrate at the
