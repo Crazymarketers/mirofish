@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
+import pg from "pg";
 import { randomUUID } from "node:crypto";
 import * as S from "@/modules/sales";
 import { setMockProspectsDown } from "@/modules/integrations/adapters/mock-prospects";
@@ -55,6 +56,18 @@ describe("prospect search and company detail", () => {
     const again = ok(await S.searchCompanies(rep, { industry: "Dental clinics", location: "TX" }));
     expect(again.map((r) => r.id)).toEqual(rows.map((r) => r.id));
     expect(JSON.stringify(rows)).not.toMatch(/TheirStack|Apollo|Lusha/);
+  });
+
+  it("costs the same few database calls however many companies come back", async () => {
+    const count = async (f: Parameters<typeof S.searchCompanies>[1]) => {
+      const spy = vi.spyOn(pg.Client.prototype, "query");
+      try { const rows = ok(await S.searchCompanies(rep, f)); return { rows: rows.length, calls: spy.mock.calls.length }; } finally { spy.mockRestore(); }
+    };
+    const few = await count({ industry: "Dental clinics", location: "Austin, TX" });
+    const many = await count({ industry: "Dental clinics" });
+    expect(many.rows).toBeGreaterThan(few.rows);
+    expect(many.calls).toBe(few.calls);
+    expect(many.calls).toBeLessThanOrEqual(12);
   });
 
   it("says try again when the data source is down", async () => {
@@ -116,6 +129,23 @@ describe("revealing contact details", () => {
 
   it("can't reveal another business's contact", async () => {
     expect(await S.revealContact(outsider, meta, { contactId: maria })).toEqual({ ok: false, error: "That person isn’t in your prospects." });
+  });
+
+  it("tells the salesperson what a reveal costs before they click, without showing the balance", async () => {
+    const cost = ok(await S.revealCost(rep));
+    expect(cost).toEqual({ credits: 2, blocked: null });
+    expect(JSON.stringify(cost)).not.toMatch(/balance|TheirStack|Apollo|Lusha/i);
+    await expect(S.revealCost(cmo)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("says up front when reveals are paused", async () => {
+    const poor = await business("Empty Wallet", 1);
+    const r: Actor = { userId: await makeUser(poor, "sales"), tenantId: poor, role: "sales" };
+    expect(ok(await S.revealCost(r))).toEqual({ credits: 2, blocked: "Your business is out of credits. Ask your owner to top up." });
+    await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 50, 'seed', 'opening')", [poor]);
+    expect(ok(await S.revealCost(r)).blocked).toBeNull();
+    await db("update billing.accounts set payment_failed_at = now() - interval '8 days' where tenant_id = $1", [poor]);
+    expect(ok(await S.revealCost(r)).blocked).toBe("A payment is overdue, so new lookups are paused. Ask your owner to update the card.");
   });
 
   it("stops when the business is out of credits or a payment is overdue", async () => {

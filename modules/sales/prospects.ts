@@ -23,8 +23,7 @@ export function searchCompanies(actor: Actor, filters: CompanyFilters): Promise<
     const hits = await Data.findCompanies(c.q, filters);
     const blocked = await R.suppressedValues(c.q, c.tenantId);
     const keep = hits.filter((h) => !h.website || !blocked.has(h.website.toLowerCase()));
-    const rows: R.CompanyRow[] = [];
-    for (const h of keep) rows.push(await R.upsertCompany(c.q, c.tenantId, h)); // one connection: one query at a time
+    const rows = await R.upsertCompanies(c.q, c.tenantId, keep);
     const flags = await R.companyFlags(c.q, c.tenantId, rows.map((r) => r.id));
     return ok(rows.map((r) => ({ ...r, inList: flags.listed.has(r.id), isLead: flags.leads.has(r.id) })));
   });
@@ -52,13 +51,28 @@ export function companyDetail(actor: Actor, companyId: string, opts: { refresh?:
   });
 }
 
-/** Spending stops when the business is out of credits, or a payment has been overdue past the grace period. */
-async function assertCanSpend(c: Ctx, credits: number) {
+/** Why spending is paused, or null: out of credits, or a payment overdue past the grace period. */
+async function spendBlocked(c: Ctx, credits: number): Promise<string | null> {
   const acct = await getAccount(c.q, c.tenantId);
   if (acct.paymentFailedAt && acct.paymentFailedAt < new Date(Date.now() - PAYMENT_GRACE_DAYS * 86400000))
-    refuse("A payment is overdue, so new lookups are paused. Ask your owner to update the card.");
-  if ((await Ledger.balance(c.q, c.tenantId)) < credits) refuse("Your business is out of credits. Ask your owner to top up.");
+    return "A payment is overdue, so new lookups are paused. Ask your owner to update the card.";
+  if ((await Ledger.balance(c.q, c.tenantId)) < credits) return "Your business is out of credits. Ask your owner to top up.";
+  return null;
 }
+async function assertCanSpend(c: Ctx, credits: number) {
+  const why = await spendBlocked(c, credits);
+  if (why) refuse(why);
+}
+const lookupPrice = async (c: Ctx) => (await priceBook(c.q)).ops.find((o) => o.key === "lookup")?.credits ?? 1;
+
+/**
+ * What one reveal costs in credits, shown before the salesperson clicks, and why reveals are paused if they are.
+ * The balance itself stays with the owner: salespeople don't see the wallet.
+ */
+export const revealCost = (actor: Actor) => read(actor, async (c) => {
+  const credits = await lookupPrice(c);
+  return { credits, blocked: await spendBlocked(c, credits) };
+});
 
 export type Revealed = { id: string; email: string | null; phone: string | null; verified: boolean; charged: number };
 
@@ -71,7 +85,7 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     // Cache-first: details this business already has are reused until the source's terms say to check them again.
     const fresh = p.verified !== null && (!p.verifiedAt || p.verifiedAt > new Date(Date.now() - Data.contactReuseDays(p.source) * 86400000));
     if (fresh) return ok({ id: p.id, email: p.email, phone: p.phone, verified: p.verified!, charged: 0 }, "Already revealed");
-    const price = (await priceBook(c.q)).ops.find((o) => o.key === "lookup")?.credits ?? 1;
+    const price = await lookupPrice(c);
     await assertCanSpend(c, price);
     // What the business may see of a result: suppressed addresses are hidden, and someone on the shared opt-out list
     // (Rulebook 2) stays hidden from every business and costs nothing. The lookup ledger is told the same final charge.

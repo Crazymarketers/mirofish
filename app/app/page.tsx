@@ -17,7 +17,7 @@ export default async function Dashboard() {
   const first = d.me.split(" ")[0] || "there";
   const chk: [string, string, boolean, string, string][] = [
     ["Create your business", "Done", true, "", ""],
-    ["Invite a salesperson", d.invitedCount ? `${d.invitedCount} invited` : "They find buyers and make the calls", d.invitedCount > 0, "/app/team", "Invite someone"],
+    ["Invite a salesperson", d.invitedCount ? `${d.invitedCount} invited` : "They find buyers and make the calls", d.invitedCount > 0, "/app/team?invite=1", "Send an invite"],
     ["Add your logo and colour", "Emails and proposals look like you", d.hasLogo, "/app/settings", "Open settings"],
     ["Choose a plan", d.trialEndsAt && d.trialEndsAt > new Date() ? `You’re on a 14-day trial of ${d.planName}` : `You’re on ${d.planName}`, d.planChosen, "/app/billing/plan", "Compare plans"],
   ];
@@ -34,7 +34,7 @@ export default async function Dashboard() {
     <>
       <div className="ph">
         <div className="ph-l"><span className="eyebrow">{dayLong(new Date())}</span><h1 className="display d-m">{fresh ? `Welcome, ${first}.` : `Good ${greeting()}, ${first}.`}</h1><p className="lede">{lede}</p></div>
-        <div className="ph-r"><Link className="btn lime" href="/app/team?invite=1">Invite someone</Link></div>
+        <div className="ph-r"><Link className="btn lime" href="/app/team?invite=1">Invite a salesperson</Link></div>
       </div>
       {graceEnds && (
         <div className="notice alert" role="status"><span className="grow"><b>Your last payment didn’t go through.</b> Selling continues until {dayMonth(graceEnds)}. Update the card to keep it going.</span><Link className="btn sm" href="/app/billing">Update payment</Link></div>
@@ -87,7 +87,7 @@ export default async function Dashboard() {
 function NoDeals() {
   return (
     <section className="panel"><div className="panel-h"><h2 className="h2">Pipeline</h2></div>
-      <div className="empty"><h3 className="h2">No deals yet</h3><span className="small" style={{ maxWidth: 420 }}>When your team finds a buyer, deals and their value appear here.</span><Link className="btn ghost sm" href="/app/team">Invite a salesperson</Link></div>
+      <div className="empty"><h3 className="h2">No deals yet</h3><span className="small" style={{ maxWidth: 420 }}>When your team finds a buyer, deals and their value appear here.</span><Link className="btn ghost sm" href="/app/team?invite=1">Invite a salesperson</Link></div>
     </section>
   );
 }

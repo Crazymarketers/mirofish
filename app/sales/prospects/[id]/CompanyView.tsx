@@ -8,13 +8,14 @@ import { createLead, findMorePeople, revealContact } from "../../actions";
 type Person = { id: string; name: string; title: string; email: string | null; phone: string; state: "hidden" | "ok" | "none"; isLead: boolean };
 type Company = { id: string; name: string; industry: string; city: string; staff: string; refreshed: string; facts: string[][]; signals: string[][] };
 
-export function CompanyView({ company, people, lists }: { company: Company; people: Person[]; lists: { id: string; name: string }[] }) {
+export function CompanyView({ company, people, lists, cost }: { company: Company; people: Person[]; lists: { id: string; name: string }[]; cost: { credits: number; blocked: string | null } }) {
   const { fire, pending } = useRun();
   const [busy, setBusy] = useState<string | null>(null);
   const [sel, setSel] = useState<Record<string, boolean>>({});
   const add = useAddToList(lists);
   const picked = people.filter((p) => sel[p.id]).map((p) => p.id);
   const revealed = people.filter((p) => p.state === "ok").length;
+  const price = `${cost.credits} ${cost.credits === 1 ? "credit" : "credits"}`;
 
   async function reveal(p: Person) { setBusy(p.id); await fire(revealContact({ contactId: p.id })); setBusy(null); }
 
@@ -41,7 +42,8 @@ export function CompanyView({ company, people, lists }: { company: Company; peop
           </section>
         </div>
         <section className="panel">
-          <div className="panel-h"><div className="stack s4"><h2 className="h2">People at {company.name}</h2><span className="small muted">{people.length} people found · {revealed} revealed</span></div></div>
+          <div className="panel-h"><div className="stack s4"><h2 className="h2">People at {company.name}</h2><span className="small muted">{people.length} people found · {revealed} revealed · {price} per reveal</span></div></div>
+          {cost.blocked && people.some((p) => p.state === "hidden") && <div className="notice alert" role="status" style={{ margin: 16 }}><span className="grow">{cost.blocked}</span></div>}
           {people.length ? (
             <div className="tbl-wrap" style={{ border: 0 }}>
               <table className="tbl">
@@ -53,7 +55,7 @@ export function CompanyView({ company, people, lists }: { company: Company; peop
                     <td className="small mono">{p.email ?? "—"}</td>
                     <td className="small mono">{p.phone}</td>
                     <td><span className="row" style={{ gap: 6, flexWrap: "nowrap" }}>
-                      {p.state === "hidden" && <button type="button" className="btn sm" disabled={busy === p.id} onClick={() => reveal(p)} aria-label={`Reveal contact details for ${p.name}`}>{busy === p.id ? "Revealing…" : "Reveal"}</button>}
+                      {p.state === "hidden" && <button type="button" className="btn sm" disabled={busy === p.id || !!cost.blocked} onClick={() => reveal(p)} aria-label={`Reveal contact details for ${p.name}, costs ${price}`}>{busy === p.id ? "Revealing…" : `Reveal · ${price}`}</button>}
                       {p.state === "ok" && <span className="tag ok">Verified</span>}
                       {p.state === "none" && <span className="tag alert">No verified email · not charged</span>}
                       {p.isLead ? <span className="tag lime">Lead</span> : p.state === "ok" && <button type="button" className="btn sm ghost" onClick={() => fire(createLead({ contactId: p.id }))}>Make my lead</button>}
@@ -65,7 +67,7 @@ export function CompanyView({ company, people, lists }: { company: Company; peop
           ) : (
             <div className="panel empty" style={{ border: 0 }}><span className="eyebrow">No people yet</span><h3 className="h3">We haven’t found anyone at this company.</h3><span className="small muted">Look for more people, or add the company to a list and check back after the next refresh.</span></div>
           )}
-          <span className="tiny muted" style={{ display: "block", padding: "12px 16px" }}>Email and phone stay hidden until you reveal them. Nothing is charged when no verified detail is found. People who opted out never appear.</span>
+          <span className="tiny muted" style={{ display: "block", padding: "12px 16px" }}>Email and phone stay hidden until you reveal them. Each reveal costs {price}, and nothing is charged when no verified detail is found. People who opted out never appear.</span>
         </section>
       </div>
       {add.drawer}

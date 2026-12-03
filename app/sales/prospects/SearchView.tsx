@@ -8,7 +8,7 @@ type Row = { id: string; name: string; industry: string; city: string; staff: nu
 const LOCATIONS = ["TX", "Austin, TX", "Dallas, TX", "Houston, TX", "San Antonio, TX", "Fort Worth, TX", ""];
 const SIGNALS: [string, string][] = [["hiring", "Hiring now"], ["expanding", "Opened a new location"], ["website", "New or updated website"]];
 
-export function SearchView({ lists, industries, sizes }: { lists: { id: string; name: string }[]; industries: string[]; sizes: string[] }) {
+export function SearchView({ lists, industries, sizes, revealCredits }: { lists: { id: string; name: string }[]; industries: string[]; sizes: string[]; revealCredits: number }) {
   const [ind, setInd] = useState(industries[0]);
   const [loc, setLoc] = useState("TX");
   const [size, setSize] = useState("");
@@ -56,7 +56,7 @@ export function SearchView({ lists, industries, sizes }: { lists: { id: string; 
               {SIGNALS.map(([k, l]) => <label key={k} className="row" style={{ gap: 8 }}><input type="checkbox" checked={!!sig[k]} onChange={() => setSig({ ...sig, [k]: !sig[k] })} style={{ width: 18, height: 18, accentColor: "#111" }} /><span className="small">{l}</span></label>)}
             </fieldset>
             <button type="submit" className="btn" disabled={loading}>{loading ? "Searching…" : "Search"}</button>
-            <span className="tiny muted">Searching is free. Contact details are revealed one person at a time on the company page.</span>
+            <span className="tiny muted">Searching is free. Contact details are revealed one person at a time on the company page, for {revealCredits} {revealCredits === 1 ? "credit" : "credits"} each.</span>
           </div>
         </form>
         <section className="panel" aria-live="polite">
