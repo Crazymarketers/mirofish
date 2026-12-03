@@ -152,6 +152,12 @@ export async function onTeam(q: Queryable, tenantId: string, email: string): Pro
 export async function userEmail(q: Queryable, id: string): Promise<string | null> {
   return (await q.query<{ email: string }>("select email::text from identity.users where id = $1", [id])).rows[0]?.email ?? null;
 }
+/** Emails for many people in one query (no query per person). */
+export async function userEmails(q: Queryable, ids: string[]): Promise<Map<string, string>> {
+  if (!ids.length) return new Map();
+  const r = await q.query<{ id: string; email: string }>("select id, email::text from identity.users where id = any($1::uuid[])", [ids]);
+  return new Map(r.rows.map((x) => [x.id, x.email]));
+}
 export async function setUserStatus(q: Queryable, id: string, status: "active" | "disabled"): Promise<void> {
   await q.query("update identity.users set status = $2 where id = $1", [id, status]);
 }

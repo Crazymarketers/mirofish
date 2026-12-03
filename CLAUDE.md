@@ -25,7 +25,7 @@ Read these before changing anything:
 ## Commands
 
 ```bash
-npm run db:up        # start the local Postgres (Docker), or set DATABASE_URL yourself
+npm run db:up        # create the database and roles on a local Postgres you run (reads .env.local)
 npm run db:migrate   # apply shared/db/migrations/*.sql
 npm run db:seed      # demo data (fictional)
 npm test             # vitest: RLS, permissions, auth, audit

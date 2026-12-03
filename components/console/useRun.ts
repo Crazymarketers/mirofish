@@ -19,7 +19,13 @@ export function useRun() {
     if (!r.ok) { opts.onFail?.(r); return r.error; }
     const okR = r;
     opts.onOk?.(okR);
-    toast(okR.message, opts.undo ? async () => { const u = await opts.undo!(okR); if (!u.ok) toast(u.error); start(() => router.refresh()); } : undefined);
+    toast(okR.message, opts.undo ? async () => {
+      let u: Result;
+      try { u = await opts.undo!(okR); } catch { u = { ok: false, error: "We couldn’t undo that. Nothing else changed. Try again from the page." }; }
+      start(() => router.refresh());
+      if (!u.ok) { toast(u.error); return false; } // keep the error on screen instead of “Undone”
+      return true;
+    } : undefined);
     start(() => router.refresh());
   }
   /** For actions without a dialog: shows errors as a toast. */

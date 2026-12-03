@@ -87,3 +87,19 @@ export async function asOwner<T = Record<string, unknown>>(sql: string, args: un
   await c.connect();
   try { return (await c.query(sql, args)).rows as T[]; } finally { await c.end(); }
 }
+
+/**
+ * Wraps a transaction's connection so a test fails if two queries overlap on it. One connection runs
+ * one query at a time; overlapping calls are deprecated in pg and removed in pg@9.
+ */
+export function oneAtATime<Q extends { query: (...a: never[]) => Promise<unknown> }>(q: Q): Q & { overlaps: number } {
+  let busy = false;
+  const out = Object.create(q) as Q & { overlaps: number };
+  out.overlaps = 0;
+  out.query = (async (...a: never[]) => {
+    if (busy) out.overlaps++;
+    busy = true;
+    try { return await q.query(...a); } finally { busy = false; }
+  }) as Q["query"];
+  return out;
+}

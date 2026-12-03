@@ -53,11 +53,11 @@ export type TeamRow = { id: string; kind: "user" | "invite"; name: string; email
 
 export async function team(q: Queryable, tenantId: string) {
   const users = (await Dir.listPeople(q, tenantId)).filter((u) => u.status === "active");
-  const emails = new Map(await Promise.all(users.map(async (u) => [u.id, (await Dir.userEmail(q, u.id)) ?? ""] as const)));
+  const emails = await Dir.userEmails(q, users.map((u) => u.id));
   const invites = await Dir.pendingInvitations(q, tenantId);
   const now = new Date();
   const rows: TeamRow[] = [
-    ...users.map((u): TeamRow => ({ id: u.id, kind: "user", name: u.name, email: emails.get(u.id)!, role: roleName(u.role), mfa: u.mfa, seen: u.lastLoginAt, status: "Active" })),
+    ...users.map((u): TeamRow => ({ id: u.id, kind: "user", name: u.name, email: emails.get(u.id) ?? "", role: roleName(u.role), mfa: u.mfa, seen: u.lastLoginAt, status: "Active" })),
     ...invites.map((i): TeamRow => ({ id: i.id, kind: "invite", name: i.name, email: i.email, role: roleName(i.role), mfa: null, seen: null, status: i.expiresAt > now ? "Invited" : "Expired" })),
   ];
   const seats = (await Dir.getTenant(q, tenantId))!.seats;

@@ -1,3 +1,10 @@
 import { redirect } from "next/navigation";
-// Phase 1 ships the platform console. Business and sales home pages come in Phases 2 and 3.
-export default function Home() { redirect("/console"); }
+import { getSession } from "@/modules/identity/sessions";
+import { sessionToken } from "@/shared/security/request-context";
+import { homeFor } from "@/shared/security/home";
+
+/** The site root sends each person to their own workspace, so business users never land on the staff console. */
+export default async function Home() {
+  const me = await getSession(await sessionToken());
+  redirect(homeFor(me?.role ?? null));
+}

@@ -114,7 +114,7 @@ export default async function SetupSection({ params }: P) {
           <section className="panel"><div className="panel-h"><h2 className="h2">Unclear opt-outs</h2></div>
             <div className="panel empty" style={{ border: 0 }}><span className="eyebrow">Queue empty</span><b>No unclear opt-outs to review.</b><span className="small">Replies that might mean “stop” will wait here once email replies are read in.</span></div></section>
           <section className="panel"><div className="panel-h"><h2 className="h2">Rules by region</h2></div>
-            <div className="tbl-wrap" style={{ border: 0 }}><table className="tbl"><thead><tr><th>Region</th><th>Law</th><th>Email rule</th><th>Calling rule</th></tr></thead><tbody>
+            <div className="tbl-wrap" style={{ border: 0 }} role="region" aria-label="Rules by region" tabIndex={0}><table className="tbl"><thead><tr><th>Region</th><th>Law</th><th>Email rule</th><th>Calling rule</th></tr></thead><tbody>
               <tr><td>United States</td><td>CAN-SPAM, TCPA</td><td className="small">Postal address and a working opt-out in every email</td><td className="small">Respect the do-not-call list</td></tr>
               <tr><td>Canada</td><td>CASL</td><td className="small">Consent or an existing business relationship</td><td className="small">National do-not-call list</td></tr>
               <tr><td>UK and EU</td><td>GDPR, PECR</td><td className="small">Legitimate interest for business contacts, easy opt-out</td><td className="small">Check the national opt-out registers</td></tr>
@@ -143,7 +143,7 @@ export default async function SetupSection({ params }: P) {
       return (
         <>
           <section className="panel"><div className="panel-h"><h2 className="h2">Representatives · last 30 days</h2></div>
-            {t.team.length ? <div className="tbl-wrap" style={{ border: 0 }}><table className="tbl"><thead><tr><th>Representative</th><th className="r">Accounts</th><th className="r">Calls</th><th className="r">Meetings</th><th className="r">Interested</th><th className="r">Open deals</th><th className="r">Won</th></tr></thead>
+            {t.team.length ? <div className="tbl-wrap" style={{ border: 0 }} role="region" aria-label="Team report" tabIndex={0}><table className="tbl"><thead><tr><th>Representative</th><th className="r">Accounts</th><th className="r">Calls</th><th className="r">Meetings</th><th className="r">Interested</th><th className="r">Open deals</th><th className="r">Won</th></tr></thead>
               <tbody>{t.team.map((r) => { const a = by.get(r.id); return <tr key={r.id}><td className="nm">{r.name}</td><td className="r num">{r.accounts}</td><td className="r num">{a?.calls ?? 0}</td><td className="r num">{a?.meetings ?? 0}</td><td className="r num">{a?.interested ?? 0}</td><td className="r num">{r.open}</td><td className="r num">{r.won}</td></tr>; })}</tbody></table></div>
               : <div className="panel empty" style={{ border: 0 }}><b>No one on the sales team yet</b><Link className="btn ghost sm" href="/app/team?invite=1">Invite someone</Link></div>}
           </section>
