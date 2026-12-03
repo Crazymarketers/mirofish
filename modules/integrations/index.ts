@@ -1,8 +1,9 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
-import { isOptedOut } from "@/modules/privacy";
+import { isOptedOut, isOptedOutHashed } from "@/modules/privacy";
 import { invoke } from "./call";
 import { findStored, storeRecord } from "./store";
+import { termsFor } from "./terms";
 import { getAdapter } from "./catalog";
 import { recordLookup } from "./ledger";
 import type { CalendarEventInput, OutreachActivity, ProspectInput, Signal } from "./ports";
@@ -28,9 +29,13 @@ export class OptedOut extends Error {
   constructor() { super("This person has asked not to be contacted."); this.name = "OptedOut"; }
 }
 
+/** Company details with their dates, never their source's name. */
+export type DatedCompany = CompanyHit & { retrievedAt: string; lastVerifiedAt: string | null };
+const dated = (c: Company): DatedCompany => ({ ...hitOf(c), retrievedAt: c.retrievedAt, lastVerifiedAt: c.lastVerifiedAt });
+
 /** The provider and id that hold one of our records, from the links written when it was pushed. */
 async function refFor(q: Queryable, entity: "lead" | "call", ourId: string | null, externalId?: string) {
-  const r = (await q.query<{ provider_key: string; external_id: string }>(`select provider_key, external_id from integrations.external_refs
+  const r = (await q.query<{ provider_key: string; external_id: string; subject_hashes: string[] }>(`select provider_key, external_id, subject_hashes from integrations.external_refs
     where entity = $1 and ($2::uuid is null or our_id = $2) and ($3::text is null or external_id = $3) order by created_at desc limit 1`, [entity, ourId, externalId ?? null])).rows[0];
   if (!r) throw new Error(entity === "lead" ? "That lead hasn't been added to a sequence yet" : "Unknown call");
   return r;
@@ -41,22 +46,29 @@ export const data = {
   findContacts: Prospects.findContacts,
   enrichContact: Prospects.enrichContact,
 
-  /** Full company details. Our store first; a provider when it's missing; the stored copy of any age if providers are down. */
-  async enrichCompany(q: Queryable, companyRef: string): Promise<CompanyHit | null> {
-    const fresh = (await findStored(q, "company", companyRef, 30)) as Company | null;
-    if (fresh) return hitOf(fresh);
+  /**
+   * Full company details, with when they were retrieved and last verified. Our store first (within the source's terms);
+   * a provider when it's missing or old; the stored copy of any age, with its real dates, if providers are down.
+   */
+  async enrichCompany(q: Queryable, companyRef: string): Promise<DatedCompany | null> {
+    const stored = (await findStored(q, "company", companyRef, null)) as Company | null;
+    if (stored && +new Date(stored.retrievedAt) > Date.now() - termsFor(stored.source).companyReuseDays * 86400000) return dated(stored);
     const r = await invoke(q, "data", "enrichCompany", [companyRef], {
       payload: { companyRef }, bill: (x, cents) => ({ credits: 0, costCents: x.units * cents }),
-      fallback: async () => { const s = (await findStored(q, "company", companyRef, null)) as Company | null; return s ? { value: hitOf(s), units: 0 } : null; },
+      fallback: async () => (stored ? { value: dated(stored), units: 0 } : null),
     });
     const cost = r.value.units * (getAdapter(r.providerKey)?.creditCents ?? 0);
     if (r.servedFrom === "provider" && cost > 0) await recordLookup(q, { operation: "enrichCompany", subjectRef: companyRef, providerKey: r.providerKey, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
     if (r.servedFrom === "provider" && r.value.value) {
       const c = normaliseCompanies([r.value.value], r.providerKey.toLowerCase())[0];
-      if (c) { await storeRecord(q, "company", c); return hitOf(c); }
+      if (c) { await storeRecord(q, "company", c); return dated(c); }
       return null;
     }
-    return r.value.value;
+    const v = r.value.value;
+    if (!v) return null;
+    if (r.servedFrom === "store") return v as DatedCompany;
+    const now = new Date().toISOString();
+    return { ...v, retrievedAt: now, lastVerifiedAt: now };
   },
 
   async getSignals(q: Queryable, companyRef: string): Promise<Signal[]> {
@@ -69,10 +81,12 @@ export const outreach = {
   async upsertProspect(q: Queryable, p: { leadId: string; prospect: ProspectInput }): Promise<void> {
     if (await isOptedOut(q, { email: p.prospect.email })) throw new OptedOut();
     const r = await invoke(q, "outreach", "upsertProspect", [p.prospect], { payload: { leadId: p.leadId } });
-    await linkExternal(q, { providerKey: r.providerKey, externalId: r.value.externalId, entity: "lead", ourId: p.leadId });
+    await linkExternal(q, { providerKey: r.providerKey, externalId: r.value.externalId, entity: "lead", ourId: p.leadId, subject: { email: p.prospect.email } });
   },
+  /** Starts the emails. Checks the opt-out list again: the person may have opted out since they were pushed. */
   async addToSequence(q: Queryable, p: { leadId: string; sequenceId: string }): Promise<void> {
     const ref = await refFor(q, "lead", p.leadId);
+    if (await isOptedOutHashed(q, ref.subject_hashes)) throw new OptedOut();
     await invoke(q, "outreach", "addToSequence", [ref.external_id, p.sequenceId], { only: ref.provider_key, payload: { leadId: p.leadId } });
   },
   async pauseProspect(q: Queryable, p: { leadId: string }): Promise<void> {
@@ -90,7 +104,7 @@ export const calling = {
   async startCall(q: Queryable, p: { leadId: string; to: string; from: string; record: boolean }): Promise<{ callId: string }> {
     if (await isOptedOut(q, { phone: p.to })) throw new OptedOut();
     const r = await invoke(q, "calling", "startCall", [{ to: p.to, from: p.from, record: p.record }], { payload: { leadId: p.leadId } });
-    await linkExternal(q, { providerKey: r.providerKey, externalId: r.value.callId, entity: "call", ourId: p.leadId });
+    await linkExternal(q, { providerKey: r.providerKey, externalId: r.value.callId, entity: "call", ourId: p.leadId, subject: { phone: p.to } });
     return { callId: r.value.callId };
   },
   async endCall(q: Queryable, p: { callId: string }): Promise<void> {

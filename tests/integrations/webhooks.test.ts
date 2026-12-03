@@ -4,7 +4,8 @@ import * as W from "@/modules/integrations/webhooks";
 import { DEFAULT_LIMITS, registerAdapter, unregisterAdapter } from "@/modules/integrations/catalog";
 import { saveConnection } from "@/modules/integrations/connections";
 import { mockOutreach, mockWebhook } from "@/modules/integrations/adapters/mock-outreach";
-import { isOptedOut } from "@/modules/privacy";
+import { hashSubject, isOptedOut } from "@/modules/privacy";
+import { eraseSubjects } from "@/modules/integrations/store";
 import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
 import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
@@ -114,6 +115,31 @@ describe("webhook receiver", () => {
 
   it("rejects a signed body it can't read", async () => {
     expect((await post("not json", PLATFORM_SECRET)).status).toBe(400);
+  });
+
+  it("sends a shared-account event to every business that holds the record, and never one business's reply to another", async () => {
+    await as(ownerA, (q) => W.linkExternal(q, { providerKey: "mock", externalId: "p-shared", entity: "lead", ourId: leadA }));
+    await as(ownerB, (q) => W.linkExternal(q, { providerKey: "mock", externalId: "p-shared", entity: "lead", ourId: leadB }));
+    const repliesA = (await outbox("email.replied", a)).length, repliesB = (await outbox("email.replied", b)).length;
+    expect((await post(ev({ type: "email.replied", externalId: "p-shared", threadId: "th-s" }), PLATFORM_SECRET)).status).toBe(200);
+    expect((await outbox("email.replied", a)).length).toBe(repliesA);
+    expect((await outbox("email.replied", b)).length).toBe(repliesB);
+    expect((await post(ev({ type: "prospect.unsubscribed", externalId: "p-shared", channel: "email" }), PLATFORM_SECRET)).status).toBe(200);
+    expect((await outbox("prospect.unsubscribed", a)).at(-1)!.payload).toEqual({ leadId: leadA, channel: "email" });
+    expect((await outbox("prospect.unsubscribed", b)).at(-1)!.payload).toEqual({ leadId: leadB, channel: "email" });
+  });
+
+  it("adds someone who texted STOP to the opt-out list by phone", async () => {
+    const phone = "+1512555" + String(Math.floor(1000 + Math.random() * 8999));
+    expect((await post(ev({ type: "prospect.unsubscribed", externalId: `p-${leadA}`, phone, channel: "sms" }), hookA.secret, hookA.token)).outcome).toBe("published");
+    expect(await as(ownerA, (q) => isOptedOut(q, { phone }))).toBe(true);
+  });
+
+  it("forgets a person's links when they are erased, so later events about them are ignored", async () => {
+    const email = `erased-${randomUUID().slice(0, 6)}@example.test`, lead = randomUUID();
+    await as(ownerA, (q) => W.linkExternal(q, { providerKey: "HookSeq", externalId: "p-erased", entity: "lead", ourId: lead, subject: { email } }));
+    await withPlatform(PLATFORM_ACTOR, (q) => eraseSubjects(q, [hashSubject("email", email)]));
+    expect((await post(ev({ type: "email.replied", externalId: "p-erased" }), hookA.secret, hookA.token)).outcome).toBe("ignored");
   });
 
   it("keeps webhook secrets and receipts out of every business's reach", async () => {

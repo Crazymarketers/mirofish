@@ -50,7 +50,7 @@ afterAll(() => { unregisterAdapter("StoreData"); TERMS.storedata = termsBefore; 
 beforeEach(async () => {
   lookups = 0; down = false; nextEmail = email();
   setRuntimeClock({ sleep: async () => {} });
-  TERMS.storedata = { confirmed: true, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90, note: "test" };
+  TERMS.storedata = { confirmed: true, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90, companyReuseDays: 30, note: "test" };
   await db("delete from integrations.records where tenant_id = any($1)", [[t, other]]);
   await db("update integrations.provider_state set breaker = 'closed', failures = 0, opened_at = null, window_count = 0 where provider_id = (select id from integrations.providers where key = 'StoreData')");
 });

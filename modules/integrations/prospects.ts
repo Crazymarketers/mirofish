@@ -145,15 +145,21 @@ export async function findContacts(q: Queryable, companyRef: string): Promise<So
 
 export type Enriched = EnrichedContact & Provenance & { verifiedAt: string | null; name?: string | null };
 
-/** Reveals one person's contact details. `credits` is the price of a lookup, charged only when something verified came back. */
-export async function enrichContact(q: Queryable, contactRef: string, opts: { credits: number }): Promise<Enriched | null> {
+/**
+ * Reveals one person's contact details. `credits` is the price of a lookup, charged only when something verified came back.
+ * `charge` lets the caller say what the business is finally charged (it may hide a suppressed or opted-out person and
+ * charge nothing), so the lookup ledger always matches billing.
+ */
+export async function enrichContact(q: Queryable, contactRef: string, opts: { credits: number; charge?: (r: Enriched) => Promise<number> }): Promise<Enriched | null> {
   const ref = Ref.parse(contactRef);
+  const charged = async (r: Enriched | null) => (!r ? 0 : opts.charge ? opts.charge(r) : r.verified ? opts.credits : 0);
   const chain = await liveChain(q);
   const now = new Date().toISOString();
   if (!chain.length || /^mk-/.test(ref)) {
     const r = await demo(q, "con", "lookup", () => adapter.enrichContact(ref), (x) => (x?.verified ? opts.credits : 0));
-    if (r?.verified) await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: "demo", servedFrom: "mock", costCents: await costCents(q, "con"), creditsCharged: opts.credits });
-    return r && { ...r, source: "demo", retrievedAt: now, verifiedAt: r.verified ? now : null };
+    const out: Enriched | null = r && { ...r, source: "demo", retrievedAt: now, verifiedAt: r.verified ? now : null };
+    if (out?.verified) await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: "demo", servedFrom: "mock", costCents: await costCents(q, "con"), creditsCharged: await charged(out) });
+    return out;
   }
   const ctx = await caller(q);
   // Our store first (Rule 3): a verified record within its source's freshness window is reused, at the same credit price.
@@ -162,8 +168,9 @@ export async function enrichContact(q: Queryable, contactRef: string, opts: { cr
     if (!s || !(s.email || s.phone)) return null;
     if (maxAgeDays !== null && +new Date(s.retrievedAt) < Date.now() - termsFor(s.source).contactReuseDays * 86400000) return null;
     const verified = !!s.lastVerifiedAt && !!s.email;
-    await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: s.source, servedFrom: "store", costCents: 0, creditsCharged: verified ? opts.credits : 0 });
-    return { ref, email: s.email, phone: s.phone, verified, name: s.name || null, source: s.source, retrievedAt: s.retrievedAt, verifiedAt: s.lastVerifiedAt };
+    const out: Enriched = { ref, email: s.email, phone: s.phone, verified, name: s.name || null, source: s.source, retrievedAt: s.retrievedAt, verifiedAt: s.lastVerifiedAt };
+    await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: s.source, servedFrom: "store", costCents: 0, creditsCharged: await charged(out) });
+    return out;
   };
   const fresh = await fromStore(Math.max(...chain.map(({ a }) => termsFor(a.source).contactReuseDays), 0));
   if (fresh) return fresh;
@@ -173,12 +180,12 @@ export async function enrichContact(q: Queryable, contactRef: string, opts: { cr
         (x) => ({ credits: x.value?.verified ? opts.credits : 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
       const h = r.value;
       const cost = r.units * (CREDIT_CENTS[key] ?? 0);
-      if (cost > 0 || h?.verified) await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: h?.verified ? opts.credits : 0 });
-      if (!h) return null;
       let rec: Contact | null = null;
-      try { rec = normaliseContact({ ref, name: h.name ?? "Name hidden", email: h.email, phone: h.phone }, a.source, { retrievedAt: now, lastVerifiedAt: h.verified ? now : null }); } catch { /* unusable: not stored */ }
+      if (h) try { rec = normaliseContact({ ref, name: h.name ?? "Name hidden", email: h.email, phone: h.phone }, a.source, { retrievedAt: now, lastVerifiedAt: h.verified ? now : null }); } catch { /* unusable: not stored */ }
       if (rec) await storeRecord(q, "contact", rec);
-      return { ref: h.ref, email: rec ? rec.email : null, phone: rec ? rec.phone : null, verified: h.verified && !!rec?.email, name: h.name, source: a.source, retrievedAt: now, verifiedAt: h.verified ? now : null };
+      const out: Enriched | null = h && { ref: h.ref, email: rec ? rec.email : null, phone: rec ? rec.phone : null, verified: h.verified && !!rec?.email, name: h.name, source: a.source, retrievedAt: now, verifiedAt: h.verified ? now : null };
+      if (cost > 0 || out?.verified) await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: await charged(out) });
+      return out;
     } catch (e) { if (!(e instanceof ProviderError)) throw e; }
   }
   // Every provider failed: the business's own stored record, whatever its age, with its real last-verified date.

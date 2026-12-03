@@ -21,7 +21,7 @@ export type Deps = { apiKey: () => Promise<string>; http?: Http };
 /** A provider event in our own terms. `externalId` is the provider's id for the prospect or call. */
 export type NormalizedWebhook = {
   eventId: string; kind: "call.completed" | "email.replied" | "prospect.unsubscribed" | "other"; externalId: string; at: string;
-  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; channel?: "email" | "sms" | "call" };
+  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; phone?: string; channel?: "email" | "sms" | "call" };
 };
 /** How a provider signs its webhooks and what its events mean. verify() runs on the raw body before anything is parsed. */
 export type WebhookSpec = { verify(raw: string, headers: Headers, secret: string): boolean; parse(raw: string): NormalizedWebhook[] };

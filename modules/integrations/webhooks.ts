@@ -5,7 +5,7 @@ import { audit } from "@/shared/security/audit";
 import { decryptConnection, decryptVault, encryptConnection, encryptVault, hashToken, newToken } from "@/shared/security/crypto";
 import { publish } from "@/shared/events/outbox";
 import { assertCan, type Actor } from "@/modules/identity/permissions";
-import { recordOptOut } from "@/modules/privacy";
+import { hashSubject, recordOptOut } from "@/modules/privacy";
 import { getAdapter, type NormalizedWebhook } from "./catalog";
 import { asPlatform } from "./runtime";
 
@@ -50,10 +50,17 @@ export async function setupWebhook(q: Queryable, actor: Actor, providerKey: stri
   return { path: `/api/webhooks/${providerKey}/${token}`, secret };
 }
 
-/** Records which of our records a provider id stands for, so its webhooks can find it. In the business's transaction. */
-export async function linkExternal(q: Queryable, r: { providerKey: string; externalId: string; entity: "lead" | "call" | "event"; ourId: string }): Promise<void> {
-  await q.query(`insert into integrations.external_refs(tenant_id, provider_key, external_id, entity, our_id) values (app.current_tenant(), $1, $2, $3, $4)
-    on conflict (tenant_id, provider_key, external_id) do update set entity = excluded.entity, our_id = excluded.our_id`, [r.providerKey, r.externalId.slice(0, 200), r.entity, r.ourId]);
+/**
+ * Records which of our records a provider id stands for, so its webhooks can find it. In the business's transaction.
+ * `subject` is the person it's about: only their privacy fingerprints are kept, so erasure removes the link and later
+ * sends can check the opt-out list.
+ */
+export async function linkExternal(q: Queryable, r: { providerKey: string; externalId: string; entity: "lead" | "call" | "event"; ourId: string;
+  subject?: { email?: string | null; phone?: string | null } }): Promise<void> {
+  const hashes = [r.subject?.email ? hashSubject("email", r.subject.email) : null, r.subject?.phone ? hashSubject("phone", r.subject.phone) : null].filter((h): h is string => !!h);
+  await q.query(`insert into integrations.external_refs(tenant_id, provider_key, external_id, entity, our_id, subject_hashes) values (app.current_tenant(), $1, $2, $3, $4, $5)
+    on conflict (tenant_id, provider_key, external_id) do update set entity = excluded.entity, our_id = excluded.our_id, subject_hashes = excluded.subject_hashes`,
+    [r.providerKey, r.externalId.slice(0, 200), r.entity, r.ourId, hashes]);
 }
 
 const refused = (providerKey: string, why: string): WebhookResult => {
@@ -61,23 +68,28 @@ const refused = (providerKey: string, why: string): WebhookResult => {
   return { status: 401 };
 };
 
-/** Runs as the business: looks the event up in that business's links only, claims it once, then publishes. */
-async function processEvent(q: Queryable, providerKey: string, tenantId: string, e: NormalizedWebhook): Promise<"published" | "ignored" | "duplicate"> {
+/**
+ * Runs as the business: looks the event up in that business's links only, claims it once, then publishes. `shared` is set
+ * when several businesses hold the same provider record on our own account: a reply or call result can't be told apart
+ * then, so it is only recorded, while an unsubscribe still reaches every one of them.
+ */
+async function processEvent(q: Queryable, providerKey: string, tenantId: string, e: NormalizedWebhook, claimKey = e.eventId, shared = false): Promise<"published" | "ignored" | "duplicate"> {
   const ref = (await q.query<{ entity: string; our_id: string }>("select entity, our_id from integrations.external_refs where provider_key = $1 and external_id = $2",
     [providerKey, e.externalId])).rows[0];
   const leadId = ref?.entity === "lead" ? ref.our_id : null;
   const callId = ref?.entity === "call" ? ref.our_id : null;
   // An unsubscribe is honoured even for someone we can't match: the opt-out list is what keeps them from being contacted.
-  const publishable = e.kind === "prospect.unsubscribed" || (e.kind === "email.replied" && leadId) || (e.kind === "call.completed" && callId);
+  const publishable = e.kind === "prospect.unsubscribed" || (!shared && ((e.kind === "email.replied" && leadId) || (e.kind === "call.completed" && callId)));
   const outcome = publishable ? "published" : "ignored";
-  const claimed = (await q.query<{ ok: boolean }>("select integrations.claim_webhook($1, $2, $3, $4, $5) ok", [providerKey, e.eventId, tenantId, e.kind, outcome])).rows[0].ok;
+  const claimed = (await q.query<{ ok: boolean }>("select integrations.claim_webhook($1, $2, $3, $4, $5) ok", [providerKey, claimKey, tenantId, e.kind, outcome])).rows[0].ok;
   if (!claimed) return "duplicate";
   if (!publishable) return "ignored";
   if (e.kind === "email.replied") await publish(q, { type: "email.replied", payload: { leadId: leadId!, threadId: (e.detail.threadId ?? e.eventId).slice(0, 200) } });
   if (e.kind === "call.completed")
     await publish(q, { type: "call.completed", payload: { leadId: callId!, callId: e.externalId, durationSec: e.detail.durationSec ?? 0, outcome: (e.detail.outcome ?? "unknown").slice(0, 40) } });
   if (e.kind === "prospect.unsubscribed") {
-    if (e.detail.email) await recordOptOut(q, { email: e.detail.email, note: "Unsubscribed via an email sequence" });
+    if (e.detail.email || e.detail.phone)
+      await recordOptOut(q, { email: e.detail.email, phone: e.detail.phone, note: e.detail.channel === "email" || !e.detail.channel ? "Unsubscribed via an email sequence" : `Opted out by ${e.detail.channel}` });
     await publish(q, { type: "prospect.unsubscribed", payload: { leadId, channel: e.detail.channel ?? "email" } });
   }
   return "published";
@@ -113,18 +125,19 @@ export async function receiveWebhook(input: { providerKey: string; connectionTok
 
   const outcomes: string[] = [];
   for (const e of events) {
-    let tenant = tenantId;
-    if (!tenant) {
-      // Our own account serves many businesses: the link says whose record this is.
-      tenant = await asPlatform(async (q) => (await q.query<{ tenant_id: string }>("select tenant_id from integrations.external_refs where provider_key = $1 and external_id = $2 limit 1",
-        [providerKey, e.externalId])).rows[0]?.tenant_id ?? null);
-    }
-    if (!tenant) {
+    if (tenantId) { outcomes.push(await withSystem(tenantId, (q) => processEvent(q, providerKey, tenantId!, e))); continue; }
+    // Our own account serves many businesses, and several may hold the same provider record: each is told separately,
+    // with its own claim, so one business's event never lands in another's records.
+    const tenants = await asPlatform(async (q) => (await q.query<{ tenant_id: string }>("select distinct tenant_id from integrations.external_refs where provider_key = $1 and external_id = $2",
+      [providerKey, e.externalId])).rows.map((r) => r.tenant_id));
+    if (!tenants.length) {
       const ok = await asPlatform(async (q) => (await q.query<{ ok: boolean }>("select integrations.claim_webhook($1, $2, null, $3, 'ignored') ok", [providerKey, e.eventId, e.kind])).rows[0].ok);
       outcomes.push(ok ? "ignored" : "duplicate");
       continue;
     }
-    outcomes.push(await withSystem(tenant, (q) => processEvent(q, providerKey, tenant!, e)));
+    const each: string[] = [];
+    for (const t of tenants) each.push(await withSystem(t, (q) => processEvent(q, providerKey, t, e, tenants.length > 1 ? `${e.eventId.slice(0, 160)}:${t}` : e.eventId, tenants.length > 1)));
+    outcomes.push(each.includes("published") ? "published" : each.every((o) => o === "duplicate") ? "duplicate" : "ignored");
   }
   return { status: 200, outcome: (outcomes.length === 1 ? outcomes[0] : "processed") as WebhookResult["outcome"] };
 }

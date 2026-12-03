@@ -73,14 +73,22 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     if (fresh) return ok({ id: p.id, email: p.email, phone: p.phone, verified: p.verified!, charged: 0 }, "Already revealed");
     const price = (await priceBook(c.q)).ops.find((o) => o.key === "lookup")?.credits ?? 1;
     await assertCanSpend(c, price);
-    const r = await Data.enrichContact(c.q, p.ref, { credits: price });
-    let verified = !!r?.verified;
-    let email = r?.email ?? null;
+    // What the business may see of a result: suppressed addresses are hidden, and someone on the shared opt-out list
+    // (Rulebook 2) stays hidden from every business and costs nothing. The lookup ledger is told the same final charge.
     const blocked = await R.suppressedValues(c.q, c.tenantId);
-    if (email && (blocked.has(email.toLowerCase()) || blocked.has(email.split("@")[1]?.toLowerCase() ?? ""))) { email = null; verified = false; }
-    // The shared opt-out list (Rulebook 2): someone who opted out with any business stays hidden from every business, and costs nothing.
-    const optedOut = !!r && await isOptedOut(c.q, { email: r.email, phone: r.phone });
-    if (optedOut) { email = null; verified = false; }
+    const screen = async (x: Data.Enriched) => {
+      let email = x.email ?? null, verified = !!x.verified;
+      if (email && (blocked.has(email.toLowerCase()) || blocked.has(email.split("@")[1]?.toLowerCase() ?? ""))) { email = null; verified = false; }
+      const optedOut = await isOptedOut(c.q, { email: x.email, phone: x.phone });
+      if (optedOut) { email = null; verified = false; }
+      return { email, verified, optedOut };
+    };
+    const memo: { seen?: Awaited<ReturnType<typeof screen>> } = {};
+    const r = await Data.enrichContact(c.q, p.ref, { credits: price, charge: async (x) => { memo.seen = await screen(x); return memo.seen.verified ? price : 0; } });
+    const s = r ? (memo.seen ?? await screen(r)) : { email: null, verified: false, optedOut: false };
+    const verified = s.verified;
+    const email = s.email;
+    const optedOut = s.optedOut;
     const charged = verified ? price : 0;
     await R.saveReveal(c.q, c.tenantId, p.id, { email, phone: verified ? r?.phone ?? null : null, verified, by: c.userId,
       name: r?.name ?? null, source: r?.source, retrievedAt: r?.retrievedAt, verifiedAt: verified ? r?.verifiedAt ?? new Date().toISOString() : null });

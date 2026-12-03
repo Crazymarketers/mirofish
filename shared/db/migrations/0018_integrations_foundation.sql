@@ -65,10 +65,13 @@ create table integrations.external_refs (
   external_id text not null check (length(external_id) <= 200),
   entity text not null check (entity in ('lead','call','event')),
   our_id uuid not null,
+  -- privacy fingerprints (hashSubject) of the person the link is about: erasure deletes the link, opt-out checks read it
+  subject_hashes text[] not null default '{}' check (cardinality(subject_hashes) <= 4),
   created_at timestamptz not null default now(),
   primary key (tenant_id, provider_key, external_id)
 );
 create index on integrations.external_refs(provider_key, external_id);
+create index on integrations.external_refs using gin (subject_hashes);
 alter table integrations.external_refs enable row level security;
 alter table integrations.external_refs force row level security;
 create policy tenant_isolation on integrations.external_refs

@@ -13,7 +13,7 @@ import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
 /** Each business's own accounts (calendar, phone system, sequencer): OAuth tokens encrypted per business, refreshed server-side. */
 const KEY = "TestCalendar";
 let refreshes = 0;
-let refreshFails = false;
+let refreshFails: false | "auth" | "server" = false;
 const db = <T = Record<string, unknown>>(sql: string, args: unknown[] = []) => withPlatform(PLATFORM_ACTOR, async (q) => (await q.query(sql, args)).rows as T[]);
 let a: string, b: string, ownerA: Actor, ownerB: Actor, salesA: Actor, cmoA: Actor;
 const as = <T>(actor: Actor, fn: Parameters<typeof withTenant<T>>[1]) => withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, fn);
@@ -27,7 +27,7 @@ beforeAll(async () => {
       async refresh(refreshToken) {
         refreshes++;
         await new Promise((r) => setTimeout(r, 50));
-        if (refreshFails) throw new ProviderError("auth", "invalid_grant");
+        if (refreshFails) throw new ProviderError(refreshFails, refreshFails === "auth" ? "invalid_grant" : "provider down");
         return { accessToken: "fresh-" + refreshToken, refreshToken, expiresAt: new Date(Date.now() + 3600_000) };
       },
     },
@@ -83,13 +83,23 @@ describe("per-business account tokens", () => {
 
   it("marks the account for reconnect, audits and tells the console when refresh fails", async () => {
     await save(ownerA, "token-dying", 60_000);
-    refreshFails = true;
+    refreshFails = "auth";
     const err = await as(ownerA, (q) => Conn.accessToken(q, KEY)).catch((e) => e);
     expect(err).toBeInstanceOf(ProviderError);
     expect((err as ProviderError).kind).toBe("auth");
     expect((await as(ownerA, (q) => Conn.listConnections(q)))[0].status).toBe("needs_reconnect");
     expect((await db("select 1 from platform.audit_log where tenant_id = $1 and action = 'integration.connection_expired'", [a])).length).toBe(1);
     expect((await db("select payload from platform.events_outbox where tenant_id = $1 and type = 'integration.connection_expired'", [a]))[0].payload).toEqual({ providerKey: KEY });
+  });
+
+  it("keeps the account connected when a refresh fails for a passing reason", async () => {
+    await save(ownerB, "token-blip", 60_000);
+    refreshFails = "server";
+    const err = await as(ownerB, (q) => Conn.accessToken(q, KEY)).catch((e) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as ProviderError).kind).not.toBe("auth");
+    expect((await as(ownerB, (q) => Conn.listConnections(q)))[0].status).toBe("active");
+    expect((await db("select 1 from platform.audit_log where tenant_id = $1 and action = 'integration.connection_expired'", [b])).length).toBe(0);
   });
 
   it("lets only an owner connect or disconnect an account, and audits both", async () => {

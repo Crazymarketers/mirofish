@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
 import * as I from "@/modules/integrations";
 import { DEFAULT_LIMITS, listAdapters, registerAdapter, unregisterAdapter } from "@/modules/integrations/catalog";
+import { ProviderError } from "@/modules/integrations/errors";
+import { mockData } from "@/modules/integrations/adapters/mock-data";
 import { mockOutreach } from "@/modules/integrations/adapters/mock-outreach";
 import { recordOptOut } from "@/modules/privacy";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
@@ -57,6 +59,28 @@ describe("integrations facade", () => {
     await expect(as((q) => I.outreach.upsertProspect(q, { leadId: randomUUID(), prospect: p }))).rejects.toBeInstanceOf(I.OptedOut);
     await expect(as((q) => I.calling.startCall(q, { leadId: randomUUID(), to: "+1 512 555 0177", from: "+15125550100", record: false }))).rejects.toBeInstanceOf(I.OptedOut);
     await expect(as((q) => I.calling.sendText(q, { to: "+15125550177", from: "+15125550100", body: "Hi" }))).rejects.toBeInstanceOf(I.OptedOut);
+  });
+
+  it("won't enrol someone in a sequence after they opt out", async () => {
+    const leadId = randomUUID(), p = prospect();
+    await as((q) => I.outreach.upsertProspect(q, { leadId, prospect: p }));
+    await as((q) => recordOptOut(q, { email: p.email }));
+    await expect(as((q) => I.outreach.addToSequence(q, { leadId, sequenceId: "seq-1" }))).rejects.toBeInstanceOf(I.OptedOut);
+  });
+
+  it("says how old a stored company record is when it's served because providers are down", async () => {
+    registerAdapter({ key: "DownData", version: "1.0.0", flag: null, ownership: "platform", limits: { ...DEFAULT_LIMITS, maxAttempts: 1 }, creditCents: 0,
+      ports: { data: () => ({ ...mockData, enrichCompany: async () => { throw new ProviderError("server", "down"); } }) } });
+    try {
+      const down = await makeTenant(), u = await makeUser(down, "sales");
+      await db("insert into integrations.providers(key, display_name, category) values ('DownData','DownData','contacts') on conflict do nothing");
+      await db("insert into integrations.routing(tenant_id, choices) values ($1, $2)", [down, { con: "DownData" }]);
+      const old = new Date(Date.now() - 400 * 86400000);
+      await db(`insert into integrations.records(tenant_id, kind, source, external_id, data, retrieved_at, last_verified_at) values ($1,'company','demo','dc-old',$2,$3,$3)`,
+        [down, { ref: "dc-old", name: "Old Co", industry: "Dental clinics", city: "Austin, TX", staff: 10, sizeBand: "1-10", website: null, founded: null, revenueBand: null, locations: 1, signals: [], peopleFound: 0 }, old]);
+      const r = await as((q) => I.data.enrichCompany(q, "dc-old"), down, u);
+      expect(r).toMatchObject({ name: "Old Co", retrievedAt: old.toISOString(), lastVerifiedAt: old.toISOString() });
+    } finally { unregisterAdapter("DownData"); }
   });
 
   it("links pushed prospects so a later webhook finds the lead", async () => {

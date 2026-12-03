@@ -6,7 +6,7 @@ import { decryptConnection, encryptConnection } from "@/shared/security/crypto";
 import { publish } from "@/shared/events/outbox";
 import { assertCan, type Actor } from "@/modules/identity/permissions";
 import { getAdapter } from "./catalog";
-import { ProviderError } from "./errors";
+import { ProviderError, type FailureKind } from "./errors";
 
 /**
  * Accounts a business connects itself (their calendar, phone system or email sequencer): OAuth tokens stored per
@@ -79,11 +79,13 @@ async function contextOf(q: Queryable): Promise<TenantContext> {
 /**
  * The business's access token for a provider, refreshed first when it expires within five minutes. Runs in its own
  * transaction holding the row lock, so two requests at once refresh only once, and a failed refresh is recorded
- * (needs reconnect, audit, console event) even though the caller's own work then fails.
+ * (needs reconnect, audit, console event) even though the caller's own work then fails. Only a refresh the provider
+ * refuses (or one we can't attempt) needs the owner to reconnect; a timeout or provider outage leaves the account
+ * connected and fails this call with a retryable error.
  */
 export async function accessToken(q: Queryable, providerKey: string): Promise<string> {
   const ctx = await contextOf(q);
-  const out = await withTenant(ctx, async (tq): Promise<{ token: string } | { error: string }> => {
+  const out = await withTenant(ctx, async (tq): Promise<{ token: string } | { error: string; kind?: FailureKind }> => {
     const row = (await tq.query<Row>(`select ${COLS} from integrations.tenant_connections where provider_key = $1 for update`, [providerKey])).rows[0];
     if (!row || row.status === "disconnected" || !row.access_ct) return { error: "No connected account" };
     if (row.status === "needs_reconnect") return { error: "The account needs to be connected again" };
@@ -101,13 +103,15 @@ export async function accessToken(q: Queryable, providerKey: string): Promise<st
         [row.id, encryptConnection(next.accessToken, aad(row.tenant_id, providerKey, "access")),
           next.refreshToken ? encryptConnection(next.refreshToken, aad(row.tenant_id, providerKey, "refresh")) : null, next.expiresAt]);
       return { token: next.accessToken };
-    } catch {
+    } catch (e) {
+      const refused = !(e instanceof ProviderError) || e.kind === "auth" || e.kind === "bad_request";
+      if (!refused) return { error: "The account's provider didn't answer. Try again shortly.", kind: e.kind };
       await tq.query("update integrations.tenant_connections set status = 'needs_reconnect' where id = $1", [row.id]);
       await audit(tq, { action: "integration.connection_expired", targetType: "connection", targetId: row.id, metadata: { providerKey } });
       await publish(tq, { type: "integration.connection_expired", payload: { providerKey } });
       return { error: "The account's sign-in expired. Connect it again." };
     }
   });
-  if ("error" in out) throw new ProviderError("auth", out.error);
+  if ("error" in out) throw new ProviderError(out.kind ?? "auth", out.error);
   return out.token;
 }
