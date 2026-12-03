@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { backup, type Manifest } from "@/scripts/backup/backup";
@@ -15,16 +15,23 @@ const SU = process.env.TEST_SUPERUSER_URL ?? "postgres://postgres@localhost:5432
 const host = new URL(SU).host;
 const OWNER_URL = `postgres://proveandlaunch_owner:owner-test-pw@${host}/proveandlaunch_test`;
 
-// pg_dump must be at least the server's major version; skip (and say so) where the machine's client is older.
+// pg_dump output only restores into a server of at least its own major version (v17 writes SET transaction_timeout,
+// which v16 rejects), so use client tools matching the test server's major version, or skip and say so.
 function clientOk(): boolean {
   try {
-    const v = Number(/(\d+)/.exec(execFileSync("pg_dump", ["--version"]).toString())?.[1]);
-    const s = Number(execFileSync("psql", [SU, "-tAc", "show server_version_num"]).toString().trim()) / 10000;
-    return v >= Math.floor(s);
+    const server = Math.floor(Number(execFileSync("psql", [SU, "-tAc", "show server_version_num"]).toString().trim()) / 10000);
+    const dir = `/usr/lib/postgresql/${server}/bin`;
+    const dump = existsSync(`${dir}/pg_dump`) ? `${dir}/pg_dump` : "pg_dump";
+    const restore = existsSync(`${dir}/pg_restore`) ? `${dir}/pg_restore` : "pg_restore";
+    const v = Number(/(\d+)/.exec(execFileSync(dump, ["--version"]).toString())?.[1]);
+    if (v !== server) return false;
+    process.env.PG_DUMP = dump;
+    process.env.PG_RESTORE = restore;
+    return true;
   } catch { return false; }
 }
 const ok = clientOk();
-if (!ok) console.warn("backup tests skipped: pg_dump missing or older than the server");
+if (!ok) console.warn("backup tests skipped: no pg_dump/pg_restore matching the test server's major version");
 
 describe.skipIf(!ok)("daily backup and restore check", () => {
   let dir: string;
