@@ -14,14 +14,16 @@ export type DataTerms = {
   searchReuseDays: number;
   /** Contact details are re-checked after this long (Rule 3: 90 days for contact details). */
   contactReuseDays: number;
+  /** Full company details are re-fetched after this long. */
+  companyReuseDays: number;
   note: string;
 };
 
 export const TERMS: Record<string, DataTerms> = {
-  demo: { confirmed: true, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 7, contactReuseDays: 90, note: "Built-in fictional demo data." },
+  demo: { confirmed: true, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 7, contactReuseDays: 90, companyReuseDays: 30, note: "Built-in fictional demo data." },
   // Apollo terms read 2026-12-02 (apollo.io/terms, apollo.io/terms/api): internal business use only; no sharing, sublicensing or
   // integrating the API into a product without Apollo's authorisation; no caching or retention clause. Not confirmed for resale.
-  apollo: { confirmed: false, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90,
+  apollo: { confirmed: false, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90, companyReuseDays: 30,
     // Decision 2026-12-02: the platform owner uses Apollo for their own business only, which the standard terms allow.
     // A partner or reseller agreement is needed before any other business is routed to Apollo.
     note: "Owner's own internal use only. Needs an Apollo partner or reseller agreement before other businesses use it. Data stays with the business that requested it." },
@@ -29,4 +31,4 @@ export const TERMS: Record<string, DataTerms> = {
 
 /** Unknown providers get the strictest reading: nothing is reused. */
 export const termsFor = (source: string): DataTerms =>
-  TERMS[source] ?? { confirmed: false, cacheAllowed: false, shareAcrossBusinesses: false, searchReuseDays: 0, contactReuseDays: 0, note: "No terms recorded." };
+  TERMS[source] ?? { confirmed: false, cacheAllowed: false, shareAcrossBusinesses: false, searchReuseDays: 0, contactReuseDays: 0, companyReuseDays: 0, note: "No terms recorded." };

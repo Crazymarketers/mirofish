@@ -12,6 +12,13 @@ export async function isOptedOut(q: Queryable, p: { email?: string | null; phone
   return (await q.query("select privacy.opted_out($1::text[])", [hashes])).rows.length > 0;
 }
 
+/** The same check for a module that kept only the person's fingerprints (hashSubject), never their address. */
+export async function isOptedOutHashed(q: Queryable, hashes: string[]): Promise<boolean> {
+  const hs = hashes.filter((h) => /^[0-9a-f]{64}$/.test(h));
+  if (!hs.length) return false;
+  return (await q.query("select privacy.opted_out($1::text[])", [hs])).rows.length > 0;
+}
+
 /** Records an opt-out from a business. Returns how many new entries were added (0 when already opted out). */
 export async function recordOptOut(q: Queryable, p: { email?: string | null; phone?: string | null; note?: string }): Promise<number> {
   let added = 0;

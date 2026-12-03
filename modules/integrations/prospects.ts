@@ -6,9 +6,12 @@ import { INDUSTRIES, SIGNALS, SIZE_BANDS, ProviderUnavailable, type CompanyFilte
 import { mockProspects } from "./adapters/mock-prospects";
 import { COST } from "./routing";
 import { CREDIT_CENTS, liveAdapter } from "./live";
-import type { LiveAdapter } from "./live-contract";
+import type { DataProvider } from "./ports";
 import { ProviderError, asPlatform, runProviderJob, type CallCtx } from "./runtime";
 import { termsFor } from "./terms";
+import { hitOf, normaliseCompanies, normaliseContact, type Contact } from "./models";
+import { findStored, storeRecord } from "./store";
+import { recordLookup } from "./ledger";
 
 export { ProviderUnavailable } from "./contract";
 export type { CompanyFilters, CompanyHit, ContactHit, EnrichedContact } from "./contract";
@@ -49,9 +52,9 @@ async function route(q: Queryable, cap: Cap): Promise<string> {
   return (await q.query<{ c: string | null }>("select integrations.route_for($1) c", [cap])).rows[0]?.c ?? "";
 }
 /** "Apollo → Lusha" → the live adapters in that order. Empty means demo data. */
-async function liveChain(q: Queryable): Promise<{ key: string; a: LiveAdapter }[]> {
+async function liveChain(q: Queryable): Promise<{ key: string; a: DataProvider & { source: string } }[]> {
   const keys = (await route(q, "con")).split("→").map((s) => s.replace(/ only$/, "").trim()).filter(Boolean);
-  return keys.flatMap((key) => { const a = liveAdapter(key); return a ? [{ key, a }] : []; });
+  return keys.flatMap((key) => { const a = liveAdapter(key); return a ? [{ key, a: Object.assign(Object.create(a), { source: key.toLowerCase() }) }] : []; });
 }
 async function caller(q: Queryable): Promise<CallCtx & { tenantId: string }> {
   const r = (await q.query<{ t: string | null; u: string | null }>("select app.current_tenant() t, app.current_user_id() u")).rows[0];
@@ -107,7 +110,12 @@ export async function findCompanies(q: Queryable, filters: CompanyFilters): Prom
   }
   for (const { key, a } of chain) {
     try {
-      const r = await runProviderJob(key, ctx, "search", f, (sig) => a.findCompanies(f, sig), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const m = await runProviderJob(key, ctx, "search", f, (signal) => a.findCompanies(f, { signal }), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const companies = normaliseCompanies(m.value, a.source);
+      for (const c of companies) await storeRecord(q, "company", c);
+      const cost = m.units * (CREDIT_CENTS[key] ?? 0);
+      if (cost > 0) await recordLookup(q, { operation: "search", subjectRef: hash.slice(0, 32), providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
+      const r = { hits: companies.map(hitOf) };
       let at = new Date();
       if (termsFor(a.source).cacheAllowed)
         at = await asPlatform(async (pq) => (await pq.query<{ at: Date }>(`insert into integrations.query_cache(tenant_id, operation, key_hash, provider_key, result) values ($1,'search',$2,$3,$4)
@@ -128,8 +136,8 @@ export async function findContacts(q: Queryable, companyRef: string): Promise<So
   const ctx = await caller(q);
   for (const { key, a } of chain) {
     try {
-      const r = await runProviderJob(key, ctx, "people", { companyRef: ref }, (sig) => a.findContacts(ref, sig), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
-      return stamp(r.hits, a.source);
+      const r = await runProviderJob(key, ctx, "people", { companyRef: ref }, (signal) => a.findContacts(ref, { signal }), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      return stamp(r.value, a.source);
     } catch (e) { if (!(e instanceof ProviderError)) throw e; }
   }
   throw new ProviderUnavailable("people"); // the caller keeps showing the people it already has
@@ -137,23 +145,51 @@ export async function findContacts(q: Queryable, companyRef: string): Promise<So
 
 export type Enriched = EnrichedContact & Provenance & { verifiedAt: string | null; name?: string | null };
 
-/** Reveals one person's contact details. `credits` is the price of a lookup, charged only when something verified came back. */
-export async function enrichContact(q: Queryable, contactRef: string, opts: { credits: number }): Promise<Enriched | null> {
+/**
+ * Reveals one person's contact details. `credits` is the price of a lookup, charged only when something verified came back.
+ * `charge` lets the caller say what the business is finally charged (it may hide a suppressed or opted-out person and
+ * charge nothing), so the lookup ledger always matches billing.
+ */
+export async function enrichContact(q: Queryable, contactRef: string, opts: { credits: number; charge?: (r: Enriched) => Promise<number> }): Promise<Enriched | null> {
   const ref = Ref.parse(contactRef);
+  const charged = async (r: Enriched | null) => (!r ? 0 : opts.charge ? opts.charge(r) : r.verified ? opts.credits : 0);
   const chain = await liveChain(q);
   const now = new Date().toISOString();
   if (!chain.length || /^mk-/.test(ref)) {
     const r = await demo(q, "con", "lookup", () => adapter.enrichContact(ref), (x) => (x?.verified ? opts.credits : 0));
-    return r && { ...r, source: "demo", retrievedAt: now, verifiedAt: r.verified ? now : null };
+    const out: Enriched | null = r && { ...r, source: "demo", retrievedAt: now, verifiedAt: r.verified ? now : null };
+    if (out?.verified) await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: "demo", servedFrom: "mock", costCents: await costCents(q, "con"), creditsCharged: await charged(out) });
+    return out;
   }
   const ctx = await caller(q);
+  // Our store first (Rule 3): a verified record within its source's freshness window is reused, at the same credit price.
+  const fromStore = async (maxAgeDays: number | null): Promise<Enriched | null> => {
+    const s = (await findStored(q, "contact", ref, maxAgeDays)) as Contact | null;
+    if (!s || !(s.email || s.phone)) return null;
+    if (maxAgeDays !== null && +new Date(s.retrievedAt) < Date.now() - termsFor(s.source).contactReuseDays * 86400000) return null;
+    const verified = !!s.lastVerifiedAt && !!s.email;
+    const out: Enriched = { ref, email: s.email, phone: s.phone, verified, name: s.name || null, source: s.source, retrievedAt: s.retrievedAt, verifiedAt: s.lastVerifiedAt };
+    await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: s.source, servedFrom: "store", costCents: 0, creditsCharged: await charged(out) });
+    return out;
+  };
+  const fresh = await fromStore(Math.max(...chain.map(({ a }) => termsFor(a.source).contactReuseDays), 0));
+  if (fresh) return fresh;
   for (const { key, a } of chain) {
     try {
-      const r = await runProviderJob(key, ctx, "lookup", { contactRef: ref }, (sig) => a.enrichContact(ref, sig),
-        (x) => ({ credits: x.hit?.verified ? opts.credits : 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
-      const h = r.hit;
-      return h && { ref: h.ref, email: h.email, phone: h.phone, verified: h.verified, name: h.name, source: a.source, retrievedAt: now, verifiedAt: h.verified ? now : null };
+      const r = await runProviderJob(key, ctx, "lookup", { contactRef: ref }, (signal) => a.enrichContact(ref, { signal }),
+        (x) => ({ credits: x.value?.verified ? opts.credits : 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const h = r.value;
+      const cost = r.units * (CREDIT_CENTS[key] ?? 0);
+      let rec: Contact | null = null;
+      if (h) try { rec = normaliseContact({ ref, name: h.name ?? "Name hidden", email: h.email, phone: h.phone }, a.source, { retrievedAt: now, lastVerifiedAt: h.verified ? now : null }); } catch { /* unusable: not stored */ }
+      if (rec) await storeRecord(q, "contact", rec);
+      const out: Enriched | null = h && { ref: h.ref, email: rec ? rec.email : null, phone: rec ? rec.phone : null, verified: h.verified && !!rec?.email, name: h.name, source: a.source, retrievedAt: now, verifiedAt: h.verified ? now : null };
+      if (cost > 0 || out?.verified) await recordLookup(q, { operation: "lookup", subjectRef: ref, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: await charged(out) });
+      return out;
     } catch (e) { if (!(e instanceof ProviderError)) throw e; }
   }
+  // Every provider failed: the business's own stored record, whatever its age, with its real last-verified date.
+  const stale = await fromStore(null);
+  if (stale) return stale;
   throw new ProviderUnavailable("lookup");
 }

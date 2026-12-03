@@ -1,12 +1,11 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
-import { decryptVault } from "@/shared/security/crypto";
 import { ago } from "@/shared/format";
 import type { ProviderHealth } from "./contract";
 import { mockAdapter } from "./adapters/mock";
-import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
-import type { LiveAdapter } from "./live-contract";
-import * as Reg from "./registry";
+import type { Http } from "./adapters/apollo";
+import { getAdapter, isSwitchedOn, listAdapters, resolve, setCatalogHttp } from "./catalog";
+import type { DataProvider } from "./ports";
 import { ProviderError, asPlatform, drain, enqueue, runProviderJob } from "./runtime";
 import { TERMS } from "./terms";
 
@@ -14,41 +13,32 @@ import { TERMS } from "./terms";
  * Which providers are live. Each live adapter is behind its own feature flag (APOLLO_ADAPTER=live) and also needs a
  * working key in the vault; otherwise the built-in demo data is used, so turning the flag off is the rollback.
  */
-export const ADAPTER_VERSION: Record<string, string> = { Apollo: "1.0.0" };
-const FLAGS: Record<string, string> = { Apollo: "APOLLO_ADAPTER" };
-export const CREDIT_CENTS: Record<string, number> = { Apollo: APOLLO_CREDIT_CENTS };
+/** Real (non-demo) adapters with a feature flag, from the registry. The mock adapter is never "live". */
+const realAdapters = () => listAdapters().filter((d) => d.key !== "mock" && d.flag !== null);
+const creditCents = (key: string) => getAdapter(key)?.creditCents ?? 0;
+export const CREDIT_CENTS: Record<string, number> = new Proxy({} as Record<string, number>, { get: (_, k) => (typeof k === "string" ? creditCents(k) : undefined) });
 
-let http: Http | undefined;
 /** Tests and recorded fixtures replace the network here. */
-export function setLiveHttp(h?: Http) { http = h; adapters.clear(); }
+export function setLiveHttp(h?: Http) { setCatalogHttp(h); }
 
-const adapters = new Map<string, LiveAdapter>();
-const secret = (key: string) => async () => {
-  const c = await asPlatform((q) => Reg.workingCiphertext(q, key));
-  if (!c) throw new ProviderError("auth", "No key in the vault");
-  return decryptVault(c);
-};
-
-/** The live adapter for a provider when its flag is on, else null. The key is read from the vault per call. */
-export function liveAdapter(key: string): LiveAdapter | null {
-  const flag = FLAGS[key];
-  if (!flag || process.env[flag] !== "live") return null;
-  if (!adapters.has(key) && key === "Apollo") adapters.set(key, apolloAdapter({ apiKey: secret(key), http }));
-  return adapters.get(key) ?? null;
+/** The live data adapter for a provider when its flag is on, else null. The key is read from the vault per call. */
+export function liveAdapter(key: string): DataProvider | null {
+  return key === "mock" ? null : resolve("data", key);
 }
-export const isLive = (key: string) => liveAdapter(key) !== null;
+/** Switched on by its flag (any contract). */
+export const isLive = (key: string) => { const d = getAdapter(key); return !!d && d.key !== "mock" && d.flag !== null && isSwitchedOn(d); };
 /** Providers with a real adapter: their key is pasted on the console, never generated. */
-export const hasLiveAdapter = (key: string) => key in FLAGS;
+export const hasLiveAdapter = (key: string) => realAdapters().some((d) => d.key === key && d.ownership === "platform");
 
 /** Checks the key and reads the credit balance and rate-limit use, then records them as the last sync. */
 export async function syncProvider(key: string): Promise<{ ok: true; balanceLabel: string } | { ok: false; error: string }> {
   const a = liveAdapter(key);
-  if (!a) return { ok: false, error: `${key} isn’t switched on. Set ${FLAGS[key] ?? "its flag"}=live first.` };
+  if (!a) return { ok: false, error: `${key} isn’t switched on. Set ${getAdapter(key)?.flag ?? "its flag"}=live first.` };
   try {
-    const s = await runProviderJob(key, { tenantId: null, userId: null }, "sync", {}, (sig) => a.sync(sig));
+    const s = await runProviderJob(key, { tenantId: null, userId: null }, "sync", {}, (signal) => a.sync({ signal }));
     await asPlatform(async (q) => {
       await q.query("update integrations.providers set credit_balance = $2, credit_label = $3, last_sync_at = now(), adapter_version = $4 where key = $1",
-        [key, s.balance, s.balanceLabel, ADAPTER_VERSION[key] ?? "1.0.0"]);
+        [key, s.balance, s.balanceLabel, getAdapter(key)?.version ?? "1.0.0"]);
       await q.query("update integrations.provider_state set rate_limit_pct = $2 where provider_id = (select id from integrations.providers where key = $1)", [key, s.rateLimitPct]);
     });
     return { ok: true, balanceLabel: s.balanceLabel };
@@ -60,7 +50,7 @@ export async function syncProvider(key: string): Promise<{ ok: true; balanceLabe
 /** Scheduled work: sync every live provider, retry due jobs, and drop cached searches older than their terms allow. */
 export async function runScheduled(): Promise<{ done: number; failed: number }> {
   await asPlatform(async (q) => {
-    for (const key of Object.keys(FLAGS).filter(isLive)) {
+    for (const key of realAdapters().map((d) => d.key).filter((k) => isLive(k) && !!liveAdapter(k))) {
       const pending = (await q.query<{ n: number }>("select count(*)::int n from integrations.jobs where provider_key = $1 and operation = 'sync' and status = 'queued'", [key])).rows[0].n;
       if (!pending) await enqueue(q, { providerKey: key, operation: "sync" });
     }

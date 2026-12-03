@@ -104,6 +104,16 @@ describe("revealing contact details", () => {
     expect(await credits(t)).toBe(before);
   });
 
+  it("records in the lookup ledger only what the business was actually charged", async () => {
+    const shop = await business("Ledger Check");
+    const r: Actor = { userId: await makeUser(shop, "sales"), tenantId: shop, role: "sales" };
+    await db("insert into sales.suppressions(tenant_id, value) values ($1, 'maria.lopez@brightsmile.example')", [shop]);
+    const co = ok(await S.searchCompanies(r, { industry: "Dental clinics", location: "Austin, TX" })).find((c) => c.name === "Bright Smile Dental")!;
+    const p = ok(await S.companyDetail(r, co.id))!.people.find((x) => x.name === "Dr. Maria Lopez")!;
+    expect(ok(await S.revealContact(r, meta, { contactId: p.id }))).toMatchObject({ charged: 0 });
+    expect((await db<{ c: number }>("select coalesce(sum(credits_charged),0)::int c from integrations.lookup_ledger where tenant_id = $1", [shop]))[0].c).toBe(0);
+  });
+
   it("can't reveal another business's contact", async () => {
     expect(await S.revealContact(outsider, meta, { contactId: maria })).toEqual({ ok: false, error: "That person isn’t in your prospects." });
   });
