@@ -57,6 +57,14 @@ export const data = {
     // A record saved from a search may lack the details a company lookup adds (head count, city): only a full one is reused.
     const full = !!stored && (stored.staff > 0 || !!stored.city);
     if (stored && full && +new Date(stored.retrievedAt) > Date.now() - termsFor(stored.source).companyReuseDays * 86400000) return dated(stored);
+    // Details the first provider left out (head count, city, founded year) are filled by another provider on the route
+    // that offers it, found by the company's website or name. The record keeps its own source and dates.
+    const withExtras = async (c: Company): Promise<Company> => {
+      if (!Prospects.thinCompany(c)) return c;
+      const merged = { ...c, ...(await Prospects.fillCompany(q, hitOf(c), { name: c.name, domain: c.website ?? stored?.website ?? null })) };
+      if (merged.staff !== c.staff || merged.city !== c.city || merged.founded !== c.founded || merged.website !== c.website) await storeRecord(q, "company", merged);
+      return merged;
+    };
     const r = await invoke(q, "data", "enrichCompany", [companyRef], {
       payload: { companyRef }, bill: (x, cents) => ({ credits: 0, costCents: x.units * cents }),
       fallback: async () => (stored ? { value: dated(stored), units: 0 } : null),
@@ -65,15 +73,18 @@ export const data = {
     if (r.servedFrom === "provider" && cost > 0) await recordLookup(q, { operation: "enrichCompany", subjectRef: companyRef, providerKey: r.providerKey, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
     if (r.servedFrom === "provider" && r.value.value) {
       const c = normaliseCompanies([r.value.value], r.providerKey.toLowerCase())[0];
-      if (c) { await storeRecord(q, "company", c); return dated(c); }
+      if (c) { await storeRecord(q, "company", c); return dated(await withExtras(c)); }
       return null;
     }
     const v = r.value.value;
     if (!v) return null;
-    if (r.servedFrom === "store") return v as DatedCompany;
+    if (r.servedFrom === "store") return stored ? dated(await withExtras(stored)) : (v as DatedCompany);
     const now = new Date().toISOString();
     return { ...v, retrievedAt: now, lastVerifiedAt: now };
   },
+
+  /** News, social posts or search trends for a later research workspace. Never names the source; costs the business nothing. */
+  research: Prospects.research,
 
   async getSignals(q: Queryable, companyRef: string): Promise<Signal[]> {
     return (await invoke(q, "data", "getSignals", [companyRef], { payload: { companyRef }, fallback: async () => ({ value: [], units: 0 }) })).value.value;

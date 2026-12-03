@@ -18,6 +18,14 @@ export type ContactWho = { name?: string | null; companyName?: string | null; co
 export type PhoneReveal = { phone: string; dnc: boolean } | { pending: string } | null;
 /** A check on a pending phone reveal: still looking (ask again after retryAfterMs), the number, or nothing found. */
 export type PhonePoll = { pending: true; retryAfterMs: number } | { phone: string; dnc: boolean } | null;
+/** Who a company is, for providers that can't use another provider's id. Built server-side from the business's own rows. */
+export type CompanyHint = { name?: string | null; domain?: string | null; linkedinUrl?: string | null };
+/** Company details a provider can add when the first one left them out. 0, "" and null mean "not known". */
+export type CompanyExtra = { staff: number; city: string; founded: number | null; website: string | null };
+/** Research a later workspace can ask for: a company's news, its social posts, or search interest in some keywords. */
+export type ResearchAsk = { kind: "news"; domain: string } | { kind: "social"; linkedinUrl: string } | { kind: "trends"; keywords: string[] };
+/** One plain row of research: an article or post (title, link, date) or a point of a trends series (date, value). */
+export type ResearchItem = { kind: ResearchAsk["kind"]; title: string; url: string | null; at: string | null; value: number | null };
 export type Sync = { balance: number | null; balanceLabel: string; rateLimitPct: number | null };
 
 /** Company and contact data: search, people at a company, reveals, and buying signals. */
@@ -31,6 +39,10 @@ export interface DataProvider {
   pollPhone?(requestId: string, o: CallOpts): Promise<Metered<PhonePoll>>;
   enrichCompany(companyRef: string, o: CallOpts): Promise<Metered<CompanyHit | null>>;
   getSignals(companyRef: string, o: CallOpts): Promise<Metered<Signal[]>>;
+  /** Fills company details the first provider left out, by who the company is. Providers without it leave it out. */
+  fillCompany?(hint: CompanyHint, o: CallOpts): Promise<Metered<CompanyExtra | null>>;
+  /** News, social posts or search trends. Providers without research leave it out. */
+  research?(ask: ResearchAsk, o: CallOpts): Promise<Metered<ResearchItem[]>>;
   /** Checks the key and reads the credit balance and rate-limit use. */
   sync(o: CallOpts): Promise<Sync>;
 }

@@ -115,7 +115,7 @@ const USES: Record<string, (r: RouteChoices) => "First choice" | "Backup" | null
   TheirStack: (r) => (r.sig.startsWith("TheirStack") ? "First choice" : null),
   Apollo: (r) => (r.con.startsWith("Apollo") ? "First choice" : r.con.includes("→ Apollo") ? "Backup" : null),
   Lusha: (r) => (r.con.startsWith("Lusha") ? "First choice" : r.con.includes("→ Lusha") ? "Backup" : null),
-  treg: (r) => (r.ver === "treg" ? "First choice" : null),
+  treg: (r) => (r.ver === "treg" ? "First choice" : r.con.includes("→ treg") ? "Backup" : null),
   Telnyx: (r) => (r.voice === "Telnyx" ? "First choice" : null),
   RingCentral: (r) => (r.voice === "Customer RingCentral" ? "First choice" : null),
   OpenAI: (r) => (r.ai === "OpenAI" ? "First choice" : null),

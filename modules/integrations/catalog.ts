@@ -6,6 +6,7 @@ import type { Limits, Port, PortImpl } from "./ports";
 import { workingCiphertext } from "./registry";
 import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
 import { LUSHA_CREDIT_CENTS, lushaAdapter } from "./adapters/lusha";
+import { TREG_CREDIT_CENTS, tregAdapter } from "./adapters/treg";
 import { mockData } from "./adapters/mock-data";
 import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
@@ -110,6 +111,18 @@ registerAdapter({
   ports: { data: (d) => lushaAdapter(d) }, unsupported: ["findCompanies", "findContacts", "enrichCompany", "getSignals"],
   limits: { perMinute: 40, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
   creditCents: LUSHA_CREDIT_CENTS,
+});
+/**
+ * Treg: a marketplace that routes each question to the cheapest of many vendors. The last contact source (route
+ * "Apollo → Lusha → treg"), the filler for company details Apollo leaves out, and research (news, social, trends).
+ * A routed call can walk several vendors and async ones are polled by Treg for up to 60 s, so the timeout is longer;
+ * an idempotency key makes the runtime's retry free. Off until TREG_ADAPTER=live. Key = a Treg team API key, on the console.
+ */
+registerAdapter({
+  key: "treg", version: "1.0.0", flag: "TREG_ADAPTER", ownership: "platform",
+  ports: { data: (d) => tregAdapter(d) }, unsupported: ["findCompanies", "findContacts", "enrichCompany", "getSignals"],
+  limits: { perMinute: 60, timeoutMs: 20_000, maxAttempts: 2, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 30_000 },
+  creditCents: TREG_CREDIT_CENTS,
 });
 registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",

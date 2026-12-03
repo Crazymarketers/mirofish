@@ -58,7 +58,7 @@ const PROVIDERS: [string, string, string, string, string, string, string, string
   ["TheirStack", "TheirStack", "signals", "Sales data", "Signals", "Platform key", "Buying signals and job data", "None", 0.31, "ts_live_", "9c1e", 44],
   ["Apollo", "Apollo", "contacts", "Sales data", "Contact Network", "Platform key", "Decision-makers and contact data", "Lusha", 0.27, "ap_live_", "41b2", 63],
   ["Lusha", "Lusha", "contacts", "Sales data", "Backup Network", "Platform key", "Backup contact data", "Apollo", 0.09, "lu_live_", "77ad", 19],
-  ["treg", "treg", "verification", "Sales data", "Verify", "Platform key", "Email and phone verification", "ZeroBounce", 0.08, "tr_live_", "0f3a", 35],
+  ["treg", "treg", "verification", "Sales data", "Verify", "Platform key", "Verification, backup contacts and company details", "ZeroBounce", 0.08, "tr_live_", "0f3a", 35],
   ["Telnyx", "Telnyx", "voice", "Voice", "Voice", "Platform key", "Calls and text messages", "Customer RingCentral", 0.15, "KEY01", "0A9F", 27],
   ["OpenAI", "OpenAI", "ai", "AI", "Assistant", "Platform key", "Summaries, openers and replies", "Claude", 0.06, "sk-", "kQm2", 40],
   ["Claude", "Claude", "ai", "AI", "Assistant", "Platform key", "Summaries and research reasoning", "OpenAI", 0.04, "sk-ant-", "01r8", 40],

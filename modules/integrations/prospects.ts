@@ -6,7 +6,7 @@ import { INDUSTRIES, SIGNALS, SIZE_BANDS, ProviderUnavailable, type CompanyFilte
 import { mockProspects } from "./adapters/mock-prospects";
 import { COST } from "./routing";
 import { CREDIT_CENTS, liveAdapter } from "./live";
-import type { ContactWho, DataProvider } from "./ports";
+import type { CompanyHint, ContactWho, DataProvider, ResearchAsk, ResearchItem } from "./ports";
 import { ProviderError, asPlatform, runProviderJob, type CallCtx } from "./runtime";
 import { termsFor } from "./terms";
 import { hitOf, normaliseCompanies, normaliseContact, type Contact } from "./models";
@@ -337,4 +337,59 @@ export async function phoneStatus(q: Queryable, contactRef: string, opts: { cred
   await recordLookup(q, { operation: "phone", subjectRef: ref, providerKey: req.provider_key, servedFrom: "provider", costCents: cost, creditsCharged: credits });
   await close("found", out.dnc);
   return { ...out, source: req.provider_key.toLowerCase(), retrievedAt: new Date().toISOString() };
+}
+
+// ---------- Extra company details and research (providers that offer them, in route order) ----------
+
+const bandOf = (staff: number): CompanyHit["sizeBand"] => (staff <= 10 ? "1–10" : staff <= 50 ? "11–50" : staff <= 200 ? "51–200" : "201–1,000");
+/** The company's details are thin: no head count or no city (what the company page needs). A missing founded year alone isn't worth a call. */
+export const thinCompany = (c: Pick<CompanyHit, "staff" | "city">) => !c.staff || !c.city;
+
+/**
+ * Fills the details a company record is missing (head count, city, founded year, website) from a provider on the business's
+ * contact route that offers it, found by the company's domain or name. Only empty fields are filled; what the first
+ * provider said is kept. Our cost goes in the lookup ledger under the company's id; the business is charged nothing
+ * (company details are part of the search it already paid for). If no provider can help, the record comes back unchanged.
+ */
+export async function fillCompany<T extends CompanyHit>(q: Queryable, company: T, hint: CompanyHint): Promise<T> {
+  if (!thinCompany(company)) return company;
+  const chain = (await liveChain(q)).filter(({ a }) => typeof a.fillCompany === "function");
+  if (!chain.length) return company;
+  const ctx = await caller(q);
+  for (const { key, a } of chain) {
+    try {
+      const r = await runProviderJob(key, ctx, "fillCompany", { companyRef: company.ref }, (signal) => a.fillCompany!(hint, { signal }),
+        (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const cost = r.units * (CREDIT_CENTS[key] ?? 0);
+      if (cost > 0) await recordLookup(q, { operation: "enrichCompany", subjectRef: company.ref, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
+      const x = r.value;
+      if (!x) continue;
+      const staff = company.staff || x.staff;
+      return { ...company, staff, sizeBand: company.staff ? company.sizeBand : staff ? bandOf(staff) : company.sizeBand,
+        city: company.city || x.city, founded: company.founded ?? x.founded, website: company.website ?? x.website };
+    } catch (e) { if (!(e instanceof ProviderError)) throw e; }
+  }
+  return company;
+}
+
+/**
+ * Research for a later workspace: a company's news, its social posts, or search interest in keywords. Asked of the first
+ * provider on the business's contact route that offers research. Our cost is logged under a hash of the subject (never
+ * the domain or keywords themselves); the business is charged nothing here. No provider switched on: an empty list.
+ */
+export async function research(q: Queryable, ask: ResearchAsk): Promise<ResearchItem[]> {
+  const chain = (await liveChain(q)).filter(({ a }) => typeof a.research === "function");
+  if (!chain.length) return [];
+  const ctx = await caller(q);
+  const subject = createHash("sha256").update(JSON.stringify(ask)).digest("hex").slice(0, 32);
+  for (const { key, a } of chain) {
+    try {
+      const r = await runProviderJob(key, ctx, "research", { kind: ask.kind }, (signal) => a.research!(ask, { signal }),
+        (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const cost = r.units * (CREDIT_CENTS[key] ?? 0);
+      if (cost > 0) await recordLookup(q, { operation: "research", subjectRef: subject, providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
+      return r.value;
+    } catch (e) { if (!(e instanceof ProviderError)) throw e; }
+  }
+  throw new ProviderUnavailable("research");
 }

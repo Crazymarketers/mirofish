@@ -108,15 +108,15 @@ Planned
 
 Treg
 
-To define
+Verification (route "treg"), the last contact source after Apollo and Lusha (route "Apollo → Lusha → treg": emails and phones), company details Apollo leaves out (head count, city, founded year, website), and research for later workspaces (company news, LinkedIn company posts, search trends). Treg is a marketplace that sends each question to one of many vendors
 
-To define
+Emails and phones (per business only; source, retrieved and verified dates on every record). Company details merged into the company record. Research isn't stored. Treg's raw vendor payloads are never kept
 
-To confirm
+Not confirmed. Terms read 2026-12-03 (treg.to/terms, last updated 2026-11-20): calling the hosted API from our own product is allowed (sections 07 and 11); Treg doesn't mine or resell what passes through; each underlying vendor's limits on reselling, redistributing or storing its data still apply to us (section 05). The ~35 vendors behind each routed tool are not all reviewed, so until they are (or Treg is pinned to reviewed vendors): owner's own business only, contact details re-checked after 90 days, never shared across businesses (modules/integrations/terms.ts). Apollo and Lusha are excluded from every Treg call. Early-access service, no SLA, prepaid balance
 
-To define
+Privacy, suppression (Treg also answers 451 for people on its opt-out list; nothing is charged). Treg reports no do-not-call status, so DNC checks happen before dialing. Treg needs to learn about our deletion requests for vendors that require it (not yet arranged)
 
-Planned
+Adapter built, switched off (TREG_ADAPTER=off). Blocked on the vendor review, a live check (needs the owner's OK to spend), and super admin sign-off
 
 RingCentral (or other)
 

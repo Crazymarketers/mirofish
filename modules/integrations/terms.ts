@@ -34,6 +34,13 @@ export const TERMS: Record<string, DataTerms> = {
   // outside AI system that may train on it. No caching or retention clause. Not confirmed for resale.
   lusha: { confirmed: false, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90, companyReuseDays: 30,
     note: "Owner's own internal use only, like Apollo. Needs Lusha's written consent (partner agreement) before other businesses use it. Data stays with the business that requested it." },
+  // Treg terms read 2026-12-03 (treg.to/terms, last updated 2026-11-20): calling the hosted API from our own product is
+  // allowed (§07, §11); Treg relays calls and doesn't mine or resell the data, but each underlying vendor's own limits on
+  // reselling, redistributing or storing its data still apply to us (§05). Treg picks among ~35 vendors per call and
+  // those vendors' terms are not all reviewed, so Treg is treated like Apollo and Lusha: per business only, re-checked
+  // at 90 days, never shared. Apollo and Lusha are excluded from every Treg call (adapters/treg.ts).
+  treg: { confirmed: false, cacheAllowed: true, shareAcrossBusinesses: false, searchReuseDays: 1, contactReuseDays: 90, companyReuseDays: 30,
+    note: "Owner's own internal use only until the vendors Treg routes to are reviewed or pinned. Apollo and Lusha are always excluded. Data stays with the business that requested it." },
 };
 
 /** Unknown providers get the strictest reading: nothing is reused. */
