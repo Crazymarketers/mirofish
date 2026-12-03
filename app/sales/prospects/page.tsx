@@ -9,5 +9,6 @@ export const metadata: Metadata = { title: "Find prospects" };
 export default async function FindProspects() {
   const actor = (await salesPage())!;
   const lists = data(await S.lists(actor)).map((l) => ({ id: l.id, name: l.name }));
-  return <SearchView lists={lists} industries={[...S.INDUSTRIES]} sizes={[...S.SIZE_BANDS]} />;
+  const cost = data(await S.revealCost(actor));
+  return <SearchView lists={lists} industries={[...S.INDUSTRIES]} sizes={[...S.SIZE_BANDS]} revealCredits={cost.credits} />;
 }

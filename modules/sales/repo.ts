@@ -12,16 +12,28 @@ type CompanyDb = { id: string; ref: string; name: string; industry: string; city
 const toCompany = (r: CompanyDb): CompanyRow => ({ id: r.id, ref: r.ref, name: r.name, industry: r.industry, city: r.city, staff: r.staff, sizeBand: r.size_band, website: r.website,
   founded: r.founded, revenueBand: r.revenue_band, locations: r.locations, signals: r.signals ?? [], peopleFound: r.people_found, refreshedAt: r.refreshed_at, peopleCheckedAt: r.people_checked_at });
 
-/** Stores a company with where it came from and when (Rulebook 2). */
-export async function upsertCompany(q: Queryable, tenantId: string, h: CompanyHit & Partial<Provenance>): Promise<CompanyRow> {
+/**
+ * Stores the companies a search found, each with where it came from and when (Rulebook 2), in one query.
+ * One round trip however many come back, because every query crosses the network to the database.
+ * Rows come back in the order they were given; a ref repeated in one batch is stored once.
+ */
+export async function upsertCompanies(q: Queryable, tenantId: string, hits: (CompanyHit & Partial<Provenance>)[]): Promise<CompanyRow[]> {
+  const byRef = new Map(hits.map((h) => [h.ref, h]));
+  if (!byRef.size) return [];
+  const now = new Date().toISOString();
+  const rows = [...byRef.values()].map((h) => ({ ref: h.ref, name: h.name.slice(0, 300), industry: h.industry, city: h.city.slice(0, 120), staff: h.staff, size_band: h.sizeBand,
+    website: h.website, founded: h.founded, revenue_band: h.revenueBand, locations: h.locations, signals: h.signals.slice(0, 10), people_found: h.peopleFound,
+    source: h.source ?? "demo", retrieved_at: h.retrievedAt ?? now }));
   const r = await q.query<CompanyDb>(`insert into sales.companies(tenant_id, ref, name, industry, city, staff, size_band, website, founded, revenue_band, locations, signals, people_found, refreshed_at, source, retrieved_at)
-    values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13, now(), $14, $15)
+    select $1, x.ref, x.name, x.industry, x.city, x.staff, x.size_band, x.website, x.founded, x.revenue_band, x.locations, coalesce(x.signals, '[]'::jsonb), x.people_found, now(), x.source, x.retrieved_at
+    from jsonb_to_recordset($2::jsonb) as x(ref text, name text, industry text, city text, staff int, size_band text, website text, founded int, revenue_band text, locations text,
+      signals jsonb, people_found int, source text, retrieved_at timestamptz)
     on conflict (tenant_id, ref) do update set name = excluded.name, industry = excluded.industry, city = excluded.city, staff = excluded.staff, size_band = excluded.size_band,
       website = excluded.website, founded = excluded.founded, revenue_band = excluded.revenue_band, locations = excluded.locations, signals = excluded.signals,
       people_found = excluded.people_found, refreshed_at = now(), source = excluded.source, retrieved_at = excluded.retrieved_at
-    returning *`, [tenantId, h.ref, h.name.slice(0, 300), h.industry, h.city.slice(0, 120), h.staff, h.sizeBand, h.website, h.founded, h.revenueBand, h.locations,
-    JSON.stringify(h.signals.slice(0, 10)), h.peopleFound, h.source ?? "demo", h.retrievedAt ?? new Date().toISOString()]);
-  return toCompany(r.rows[0]);
+    returning *`, [tenantId, JSON.stringify(rows)]);
+  const got = new Map(r.rows.map((x) => [x.ref, toCompany(x)]));
+  return [...byRef.keys()].map((ref) => got.get(ref)!);
 }
 /** Drops server-only provenance before a record goes anywhere near a page. */
 export function publicCompany<T extends CompanyRow & { source?: string }>(c: T): CompanyRow {

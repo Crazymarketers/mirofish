@@ -14,6 +14,7 @@ export default async function Company({ params }: { params: Promise<{ id: string
   const d = data(await S.companyDetail(actor, id));
   if (!d) notFound();
   const lists = data(await S.lists(actor)).map((l) => ({ id: l.id, name: l.name }));
+  const cost = data(await S.revealCost(actor));
   const c = d.company;
   return (
     <CompanyView
@@ -23,6 +24,7 @@ export default async function Company({ params }: { params: Promise<{ id: string
       people={d.people.map((p) => ({ id: p.id, name: p.name, title: p.title, email: p.verified ? p.email : p.emailMasked, phone: p.verified ? (p.phone ?? "—") : (p.phoneMasked ?? "—"),
         state: p.verified === null ? "hidden" : p.verified ? "ok" : "none", isLead: p.isLead }))}
       lists={lists}
+      cost={cost}
     />
   );
 }
