@@ -1,4 +1,5 @@
 import "server-only";
+import { keepConnectionsAlive } from "./user-connections";
 import type { Queryable } from "@/shared/db/client";
 import { ago } from "@/shared/format";
 import type { ProviderHealth } from "./contract";
@@ -56,6 +57,8 @@ export async function runScheduled(): Promise<{ done: number; failed: number }> 
     }
     await enqueue(q, { providerKey: "all", operation: "retention", maxAttempts: 1 });
   });
+  // People's own sign-ins (e.g. a rep's RingCentral) are refreshed before their refresh token lapses.
+  await keepConnectionsAlive().catch((e: Error) => console.error(JSON.stringify({ level: "error", msg: "keep-alive failed", error: e.message.slice(0, 200) })));
   return drain({
     sync: async (j) => { const r = await syncProvider(j.providerKey); if (!r.ok) throw new Error(r.error); },
     retention: async () => { await asPlatform((q) => purgeCache(q)); },

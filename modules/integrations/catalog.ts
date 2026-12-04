@@ -30,17 +30,35 @@ export type AdapterDef = {
   version: string;
   /** Env flag that switches the live adapter on ("live"). null = always on (still needs a key or a connection). */
   flag: string | null;
-  /** platform: our key in the vault. tenant: each business connects its own account (OAuth token per business). */
-  ownership: "platform" | "tenant";
+  /**
+   * platform: our key in the vault. tenant: each business connects its own account (OAuth token per business).
+   * user: each person connects their own account (OAuth token per business and person; see user-connections.ts).
+   */
+  ownership: "platform" | "tenant" | "user";
   ports: { [P in Port]?: (d: Deps) => PortImpl<P> };
   /** Operations the provider doesn't offer; routing skips this adapter for them. */
   unsupported?: string[];
   limits: Limits;
   /** What one of the provider's own credits costs us, in cents. */
   creditCents: number;
-  /** Business-owned accounts: how to swap a refresh token for a new access token. */
   webhook?: WebhookSpec;
-  oauth?: { refresh(refreshToken: string, signal: AbortSignal): Promise<{ accessToken: string; refreshToken?: string; expiresAt: Date }> };
+  /** Accounts a business or a person connects: how to sign in (user accounts) and swap a refresh token for a new access token. */
+  oauth?: OAuthSpec;
+};
+
+/** What a provider hands back after a sign-in or a refresh. External ids let webhooks find the connection. */
+export type OAuthTokens = { accessToken: string; refreshToken?: string; expiresAt: Date; refreshExpiresAt?: Date; scopes?: string[];
+  accountLabel?: string; externalAccountId?: string; externalUserId?: string };
+export type OAuthSpec = {
+  /** The provider's sign-in page (PKCE S256). Only for accounts people connect themselves. */
+  authorizeUrl?(p: { state: string; codeChallenge: string; redirectUri: string }): string;
+  /** Swaps the code from the sign-in redirect for tokens. */
+  exchange?(p: { code: string; verifier: string; redirectUri: string }, signal: AbortSignal): Promise<OAuthTokens & { scopes: string[]; accountLabel: string }>;
+  refresh(refreshToken: string, signal: AbortSignal): Promise<OAuthTokens>;
+  /** Ends the provider-side session when someone disconnects. Best effort. */
+  revoke?(token: string, signal: AbortSignal): Promise<void>;
+  /** Scopes the feature needs; the sign-in is refused when one wasn't granted. */
+  requiredScopes?: string[];
 };
 
 export const DEFAULT_LIMITS: Limits = { perMinute: 60, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 };
@@ -66,6 +84,16 @@ const vaultKey = (key: string) => async () => {
   if (!c) throw new ProviderError("auth", "No key in the vault");
   return decryptVault(c);
 };
+
+/**
+ * An OAuth app's credentials: the client id from the environment (it isn't secret, and is public in the sign-in URL),
+ * the client secret from the vault under the provider's key, so only the super admin can set or rotate it.
+ */
+export async function oauthClient(providerKey: string, clientIdEnv: string): Promise<{ clientId: string; clientSecret: string }> {
+  const clientId = process.env[clientIdEnv] ?? "";
+  if (!clientId) throw new ProviderError("auth", `${clientIdEnv} is not set`);
+  return { clientId, clientSecret: await vaultKey(providerKey)() };
+}
 
 export const isSwitchedOn = (def: AdapterDef) => def.flag === null || process.env[def.flag] === "live";
 

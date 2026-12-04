@@ -138,3 +138,18 @@ export const calendar = {
 };
 
 export { saveConnection, listConnections, disconnect, type ConnectionSummary } from "./connections";
+
+// ---------- Accounts each person connects for themselves (their own phone system or calendar) ----------
+export { listUserConnections, myConnection, disconnectUserConnection, teamConnectionStatus, keepConnectionsAlive, type UserConnectionSummary } from "./user-connections";
+
+/**
+ * Provider-side setup that has to wait until a person's connection is saved (e.g. a webhook subscription the provider
+ * validates straight away). Each provider that needs one registers it here. "pending" = it will be retried later.
+ */
+const AFTER_CONNECT: Record<string, (actor: import("@/modules/identity/permissions").Actor) => Promise<"ok" | "pending">> = {};
+export function registerAfterConnect(providerKey: string, fn: (actor: import("@/modules/identity/permissions").Actor) => Promise<"ok" | "pending">) { AFTER_CONNECT[providerKey] = fn; }
+export async function afterUserConnect(actor: import("@/modules/identity/permissions").Actor, providerKey: string): Promise<"ok" | "pending"> {
+  const fn = AFTER_CONNECT[providerKey];
+  return fn ? fn(actor) : "ok";
+}
+export { startConnect, finishConnect, safeReturnTo, OAUTH_COOKIE, STATE_TTL_MS, type ConnectError } from "./oauth";

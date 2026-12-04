@@ -2,6 +2,7 @@ import "server-only";
 import type { Queryable } from "@/shared/db/client";
 import { getAdapter, mockFor, resolve, supports } from "./catalog";
 import { accessToken } from "./connections";
+import { userAccessToken } from "./user-connections";
 import { ProviderUnavailable } from "./contract";
 import { ProviderError } from "./errors";
 import type { CallOpts, OpsOf, Port, PortImpl } from "./ports";
@@ -66,8 +67,9 @@ export async function invoke<P extends Port, O extends OpsOf<P>>(q: Queryable, p
     const def = getAdapter(key)!;
     const impl = resolve(port, key)!;
     let token: string | undefined;
-    if (def.ownership === "tenant") {
-      try { token = await accessToken(q, key); } catch (e) { if (e instanceof ProviderError) continue; throw e; }
+    if (def.ownership === "tenant" || def.ownership === "user") {
+      // The person's own account (user) or the business's (tenant). Not connected → try the next provider on the route.
+      try { token = def.ownership === "user" ? await userAccessToken(q, key) : await accessToken(q, key); } catch (e) { if (e instanceof ProviderError) continue; throw e; }
     }
     try {
       const value = await runProviderJob(key, ctx, op, opts.payload ?? {}, (signal) => call(impl, { signal, token }),
