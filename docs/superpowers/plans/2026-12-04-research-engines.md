@@ -75,8 +75,10 @@
 **Interfaces:**
 - Produces:
   - `Settings.from_env() -> Settings` (fields mirror Global Constraints env vars; raises `ConfigError`).
-  - `Scenario = Callable[[dict, RunContext], dict]`; `RunContext(run_id: str, tenant_id: str, llm_base_url: str, llm_api_key: str, llm_model: str, embedding_model: str, workdir: Path)`. `llm_base_url`/`llm_api_key` are the loopback gateway and the per-process internal key, never the real ones.
-  - `create_app(engine_id: str, scenarios: dict[str, Scenario], pinned_file: Path, source_url: str, health_checks: Callable[[Settings], list[str]] = lambda s: []) -> FastAPI`. Starts the gateway on `127.0.0.1:8099` in the same process.
+  - `ScenarioSpec(run: Callable[[BaseModel, RunContext], dict], inputs: type[BaseModel])`; `RunContext` exactly as in the spec section "Contract additions for the research adapters" (fields `run_id, tenant_id, llm_base_url, llm_api_key, llm_model, embedding_model, workdir, assets`; methods `report_phase, save_partial, last_partial, should_stop`). `llm_base_url`/`llm_api_key` are the loopback gateway and the per-process internal key, never the real ones.
+  - `engine_service.testing.fake_context(inputs_assets: list[Path] = [], llm: Callable[[list[dict]], str] | None = None) -> RunContext` for scenario unit tests.
+  - Routes: `POST /runs` (with `start`), `PUT /runs/{id}/assets/{n}`, `POST /runs/{id}/start`, `POST /runs/{id}/cancel`, `GET /runs/{id}`; `X-Tenant-Id` header on every `/runs/{id}` route.
+  - `create_app(engine_id: str, scenarios: dict[str, ScenarioSpec], pinned_file: Path, source_url: str, health_checks: Callable[[Settings], list[str]] = lambda s: []) -> FastAPI`. Starts the gateway on `127.0.0.1:8099` in the same process.
   - `UsageTotals(prompt_tokens: int, completion_tokens: int, total_tokens: int, llm_calls: int, estimated: bool)`.
 - Gateway routes: `POST /v1/chat/completions`, `POST /v1/embeddings`, `GET /v1/models`. Forwards to `LLM_BASE_URL` (live/local) or answers via `mock_model` (mock: chat reply `"OK"` with `usage` 10/2, embeddings of dimension 1536 filled with 0.0). Supports `stream: true` by forwarding SSE and adding `stream_options.include_usage`.
 
@@ -95,6 +97,14 @@
   - `test_gateway_rejects_wrong_internal_key` (401)
   - `test_mock_mode_never_calls_upstream` (respx asserts zero calls)
   - `test_results_expire_after_24h` (freeze time with an injectable clock)
+  - `test_created_run_waits_for_start` (`start:false` → `created`, holds no slot: a second `start:false` run is also accepted; `/start` → runs; `/start` twice → 409)
+  - `test_created_run_expires_after_1h`
+  - `test_assets_upload_rules` (png ok 201; 9 MB → 413; `.exe` bytes labelled image/png → 415; 17th asset n=16 → 404; upload after start → 409; scenario sees `ctx.assets` in order)
+  - `test_cancel_running_returns_partial` (scenario saves partial then loops on `should_stop()`; cancel → `cancelled`, `partial: true`, result equals saved partial)
+  - `test_killed_child_keeps_last_partial` (scenario saves partial then hangs ignoring `should_stop`; `max_seconds=1` → `stopped`, partial kept)
+  - `test_phase_reported` (GET shows the last `report_phase` value while running)
+  - `test_scenario_exception_hides_traceback` (`failed`, body `{"error":"scenario_failed"}`, traceback only in logs)
+  - `test_tenant_header_required_on_all_run_routes` (missing or wrong `X-Tenant-Id` on GET/start/cancel/assets → 404)
 - [ ] **Step 2: Run** `cd engines/shared && python -m pytest -q` — expected FAIL (imports missing).
 - [ ] **Step 3: Implement** the modules. Runs use `multiprocessing` `spawn` context; the child gets only `RunContext` (no real key); usage is recorded in the parent because the gateway lives in the parent. Constant-time token compare with `hmac.compare_digest`. tiktoken `cl100k_base` for estimates.
 - [ ] **Step 4: Run** tests — expected PASS. Also `pip-audit -r` on the shared requirements — expected no known vulnerabilities.

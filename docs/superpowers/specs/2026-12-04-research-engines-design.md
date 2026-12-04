@@ -99,9 +99,45 @@ The MiroFish engine's wrapper lives inside `engines/mirofish/service/` and is tr
 
 - `GET /health` (no auth): `{ "status": "ok" | "degraded", "engine": "<id>", "version": "<service version>", "upstream_commit": "<sha>", "llm_mode": "mock" | "live" | "local", "source_url": "<public source link>" }`. Never includes keys, provider names or tenant data. `degraded` when a required setting is missing (for example no Zep key for the MiroFish engine's graph step).
 - `POST /runs` (bearer token `ENGINE_SERVICE_TOKEN`): body `{ "tenant_id": uuid, "scenario": string, "inputs": object, "limits": { "max_tokens": int, "max_seconds": int } }`. Returns `202 { "run_id": uuid }`. Body capped at 256 KB; unknown scenario is `422`; one run at a time per service, so a second gets `429` with `Retry-After`.
-- `GET /runs/{run_id}` (bearer token, and the caller must send the same `tenant_id` as a header, or it gets `404`): `{ "run_id", "status": "queued" | "running" | "succeeded" | "failed" | "stopped", "result", "error", "usage": { "prompt_tokens", "completion_tokens", "total_tokens", "llm_calls", "estimated": bool } }`.
+- `GET /runs/{run_id}` (bearer token, and the caller must send the same `tenant_id` as a header, or it gets `404`): `{ "run_id", "status", "phase", "partial", "result", "error", "usage": { "prompt_tokens", "completion_tokens", "total_tokens", "llm_calls", "estimated": bool } }`.
 - Each run executes in a child process. It stops when it passes `limits.max_tokens` (the gateway refuses further LLM calls) or `limits.max_seconds` (the child process is ended after a 10-second grace), and the run ends as `stopped` with whatever result it had.
 - Results stay in memory for 24 hours and are then dropped. Nothing tenant-related is written to disk except the MiroFish engine's per-run temp folder, which is deleted when the run ends.
+
+### Contract additions for the research adapters (2026-12-04)
+
+Asked for by the Ad test (TinyTroupe) and Idea test (Concordia) threads, and the same for every engine:
+
+- All `/runs/{id}...` routes need the bearer token **and** an `X-Tenant-Id` header equal to the run's `tenant_id`; otherwise `404`.
+- `POST /runs` takes `start: bool` (default `true`). With `start: false` the run is `created`: it holds no run slot, accepts assets, and is dropped after 1 hour if never started. Inputs are still validated at this point (`422`).
+- `PUT /runs/{id}/assets/{n}` (`n` 0 to 15), only while `created`: raw body, `Content-Type` `image/png`, `image/jpeg` or `image/webp`, checked against the file's magic bytes, 8 MB each, 64 MB per run. `201`; `409` if the run isn't `created`; `413` / `415` otherwise. Assets live in the run's temp folder and are deleted with it.
+- `POST /runs/{id}/start` → `202`; `409` unless `created`; `429` + `Retry-After` when the slot is busy.
+- `POST /runs/{id}/cancel` → `202`. `created`/`queued` → `cancelled` at once. `running` → the scenario's `should_stop()` turns true; after a 10-second grace the child process is ended. Final status `cancelled`. Cancelling a finished run is a no-op `200`.
+- Statuses: `created`, `queued`, `running`, `succeeded`, `failed`, `stopped`, `cancelled`.
+- `GET /runs/{id}` adds `phase` (string or null, whatever the scenario last reported) and `partial` (bool). When a run ends `stopped`, `cancelled` or `failed` after the scenario saved a partial result, `result` is that last partial result and `partial` is `true`; otherwise `partial` is `false`.
+
+**Scenario entry point** (the only thing an adapter thread writes in Python):
+
+```python
+from engine_service import ScenarioSpec, RunContext
+from pydantic import BaseModel
+
+class IdeaTestInputs(BaseModel):          # validated at POST /runs, 422 on failure
+    ...
+
+def idea_test(inputs: IdeaTestInputs, ctx: RunContext) -> dict:   # return = final result
+    ctx.report_phase("individual_evaluation")   # free-form string, shown as `phase`
+    ...
+    ctx.save_partial({...})                     # after each stage; JSON, <= 1 MB; last one wins
+    if ctx.should_stop(): return ctx.last_partial()
+    ...
+    return {...}                                # JSON-serialisable, <= 1 MB
+
+SCENARIOS = {"idea_test": ScenarioSpec(run=idea_test, inputs=IdeaTestInputs)}
+```
+
+`RunContext` fields: `run_id`, `tenant_id`, `llm_base_url`, `llm_api_key` (loopback gateway and an internal key, never the real one), `llm_model`, `embedding_model`, `workdir: Path`, `assets: list[Asset]` (`n`, `path`, `content_type`). Methods: `report_phase(name: str) -> None`, `save_partial(result: dict) -> None`, `last_partial() -> dict | None`, `should_stop() -> bool` (true after cancel, or when the token or time budget is spent). The scenario runs in a child process; `report_phase` and `save_partial` send to the parent over a pipe, so the parent still has the latest partial if the child is killed. A scenario that raises ends `failed` (with the partial, if any); the error text is logged, and the response says only `{"error": "scenario_failed"}`.
+
+Scenarios are plain functions, testable without the service: `engine_service.testing.fake_context(inputs_assets=..., llm=...)` gives a `RunContext` backed by a scripted fake model.
 
 First scenarios, one per engine, chosen to be small and to match the research use:
 
