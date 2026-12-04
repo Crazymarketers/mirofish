@@ -172,3 +172,21 @@ describe("routing the Idea test", () => {
     expect(routeFor("buyer_panel", { RESEARCH_CONCORDIA_URL: "http://localhost:8102", ENGINE_SERVICE_TOKEN: "x".repeat(32) })).toBe("mock");
   });
 });
+
+describe("the real scenario's answer", () => {
+  // Written by engines/concordia/service/tests/test_idea_test.py (UPDATE_FIXTURE=1) from a full B2B run on a scripted model.
+  it("maps into a valid ResearchResult with its Idea test section", async () => {
+    const { mapIdeaTestAnswer } = await import("@/modules/research/models/idea-test/map");
+    const fixture = (await import("./fixtures/concordia-idea-test-answer.json")).default;
+    const i = IdeaTestInputsSchema.parse({
+      problem: "Clinics lose bookings when nobody answers the phone during busy hours.", market: "b2b",
+      pricing: { proposedPrice: 99, model: "subscription_monthly", pricePoints: [59, 139, 199] },
+      alternatives: [{ name: "Answering service", kind: "competitor", price: "$250 a month" }], features: ["Calendar booking", "Text replies"], personaCount: 12,
+    });
+    const mapped = mapIdeaTestAnswer(fixture, { inputs: i, allowedContacts: [], usage: { prompt: 1, completion: 1 }, durationMs: 1, engineKey: "concordia", costCents: 0 });
+    const v = ResearchResultSchema.safeParse(mapped);
+    expect(v.success ? [] : v.error.issues.map((x) => `${x.path.join(".")}: ${x.message}`)).toEqual([]);
+    expect(v.data!.ideaTest!.buyingGroup!.accounts).toBe(4);
+    expect(v.data!.ideaTest!.predictions.topObjection).toBe("Price");
+  });
+});
