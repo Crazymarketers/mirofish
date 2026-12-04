@@ -1,0 +1,6 @@
+# Shared kit for the research engine services. Installed into every engine image.
+fastapi==0.165.1
+uvicorn==0.55.0
+httpx==0.29.0
+pydantic==2.14.4
+tiktoken==0.14.0
