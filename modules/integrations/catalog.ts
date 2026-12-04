@@ -206,6 +206,8 @@ registerAdapter({
   ports: { data: (d) => theirstackAdapter(d) }, unsupported: ["findContacts", "enrichContact", "revealPhone", "pollPhone"],
   limits: { perMinute: 120, timeoutMs: 12_000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 25_000 },
   creditCents: THEIRSTACK_CREDIT_CENTS,
+});
+/**
  * Each business connects its own Saleshandy key (Company settings); the super admin may lend the platform account instead.
  * Saleshandy publishes no general rate limit (its enrichment API allows 30 a minute), so we stay well under a cautious cap
  * shared by every business. Imports are asynchronous, so a push gets a longer deadline.

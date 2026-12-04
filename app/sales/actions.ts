@@ -72,6 +72,8 @@ export async function openSignalSearch(i: { searchId: string }) {
   if (!r.data) return { ok: false as const, error: "That saved search no longer exists." };
   return { ok: true as const, name: r.data.search.name, why: r.data.search.why, rows: r.data.matches.map((c) => ({ id: c.id, name: c.name, industry: c.industry, city: c.city, staff: c.staff,
     why: c.why, people: c.peopleFound, inList: c.inList || c.isLead, isNew: c.isNew })) };
+}
+
 // Meetings on the rep's own calendar. Free times are read live; booking, moving and cancelling tell the contact.
 export async function freeTimes(i: { leadId: string; durationMin: number; timeZone: string }) {
   const a = await actor();

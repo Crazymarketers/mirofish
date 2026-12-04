@@ -146,7 +146,7 @@ describe("revealing contact details", () => {
     await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 50, 'seed', 'opening')", [poor]);
     expect(ok(await S.revealCost(r))).toMatchObject({ blocked: null, phoneBlocked: null });
     await db("update billing.accounts set payment_failed_at = now() - interval '8 days' where tenant_id = $1", [poor]);
-    expect(ok(await S.revealCost(r)).blocked).toBe("A payment is overdue, so new lookups are paused. Ask your owner to update the card.");
+    expect(ok(await S.revealCost(r)).blocked).toBe("Your business’s account is read-only because a payment is overdue. Ask your owner to update the card. Your work is safe.");
   });
 
   it("stops when the business is out of credits or a payment is overdue", async () => {

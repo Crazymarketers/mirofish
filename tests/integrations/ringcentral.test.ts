@@ -442,12 +442,12 @@ describe("RingCentral for a business's reps", () => {
   });
 
   it("stops click-to-call and call intake when the owner turns RingCentral off", async () => {
-    const lead = await makeLead(a, repA.userId, "+15125550177");
+    const lead = await makeLead(a, repA.userId, "+15125550461");
     await as(ownerA, (q) => RC.setBusinessUsesRingCentral(q, ownerA, false));
     try {
-      await expect(as(repA, (q) => RC.placeCall(q, repA, { leadId: lead, to: "+15125550177" }))).rejects.toThrow(/turned on/);
+      await expect(as(repA, (q) => RC.placeCall(q, repA, { leadId: lead, to: "+15125550461" }))).rejects.toThrow(/turned on/);
       const addr = await addressOf(repA);
-      await post(addr, event({ session: "s-off", ext: "400100", code: "Answered", from: "+16505550100", to: "+15125550177" }));
+      await post(addr, event({ session: "s-off", ext: "400100", code: "Answered", from: "+16505550100", to: "+15125550461" }));
       expect(of("startCall")).toEqual([]);
       expect(of("recordExternalCall")).toEqual([]);
     } finally { await as(ownerA, (q) => RC.setBusinessUsesRingCentral(q, ownerA, true)); }
