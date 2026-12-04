@@ -83,8 +83,14 @@ async function admit(key: string, ctx: CallCtx, operation: string, payload: unkn
 }
 
 /** Records the outcome on the job, the breaker and the provider's status, and alerts the console when it goes down. */
-async function settle(key: string, providerId_: string, job: number, attempts: number, err: ProviderError | null, lim: Limits) {
+async function settle(key: string, providerId_: string, job: number, attempts: number, err: ProviderError | null, lim: Limits, accountScoped = false) {
   await asPlatform(async (q) => {
+    // A business's own account refused its key: that's this business's connection (marked for reconnect by the caller),
+    // not the provider failing, so it doesn't count against the provider's health or alert the console.
+    if (err?.kind === "auth" && accountScoped) {
+      await q.query("update integrations.jobs set status = 'failed', attempts = $2, finished_at = now(), last_error = $3 where id = $1", [job, attempts, clean(err.message)]);
+      return;
+    }
     if (!err) {
       await q.query("update integrations.jobs set status = 'done', attempts = $2, finished_at = now(), last_error = null where id = $1", [job, attempts]);
       const was = (await q.query<{ status: string }>("select status from integrations.providers where id = $1", [providerId_])).rows[0]?.status;
@@ -118,7 +124,7 @@ async function settle(key: string, providerId_: string, job: number, attempts: n
  * a timeout each, backing off between tries (or waiting as long as the provider asks, within the budget).
  */
 export async function runProviderJob<T>(key: string, ctx: CallCtx, operation: string, payload: unknown,
-  exec: (signal: AbortSignal) => Promise<T>, bill: (r: T) => Bill = () => ({ credits: 0, costCents: 0 })): Promise<T> {
+  exec: (signal: AbortSignal) => Promise<T>, bill: (r: T) => Bill = () => ({ credits: 0, costCents: 0 }), opts: { accountScoped?: boolean } = {}): Promise<T> {
   const lim = limitsFor(key);
   const a = await admit(key, ctx, operation, payload, lim);
   if ("refused" in a) throw a.refused;
@@ -135,7 +141,7 @@ export async function runProviderJob<T>(key: string, ctx: CallCtx, operation: st
       ]);
       const b = bill(value);
       await asPlatform((q) => logCall(q, { providerId: a.id, ctx, jobId: a.job, attempt, operation, result: "ok", ms: now() - t0, bill: b }));
-      await settle(key, a.id, a.job, attempt, null, lim);
+      await settle(key, a.id, a.job, attempt, null, lim, opts.accountScoped);
       return value;
     } catch (e) {
       // Our deadline fired: whatever the adapter threw on abort, it's a timeout.
@@ -156,7 +162,7 @@ export async function runProviderJob<T>(key: string, ctx: CallCtx, operation: st
     await asPlatform((q) => q.query("update integrations.jobs set status = 'failed', finished_at = now(), last_error = $2 where id = $1", [a.job, clean(last!.message)]));
     throw last!;
   }
-  await settle(key, a.id, a.job, lim.maxAttempts, last, lim);
+  await settle(key, a.id, a.job, lim.maxAttempts, last, lim, opts.accountScoped);
   throw last!;
 }
 

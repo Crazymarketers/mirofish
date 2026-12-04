@@ -6,6 +6,7 @@ import { publish } from "@/shared/events/outbox";
 import { isOptedOut, recordOptOut } from "@/modules/privacy/optouts";
 import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
 import * as R from "./repo";
+import { toE164 } from "./phone";
 import { OUTCOMES, STAGES, type LeadRow, type Outcome, type Stage } from "./repo";
 
 export { OUTCOMES, STAGES, type Outcome, type Stage };
@@ -13,7 +14,7 @@ export { OUTCOMES, STAGES, type Outcome, type Stage };
 /** Labels as drawn. Outcome tags are the four from the brief. */
 export const OUTCOME_LABEL: Record<Outcome, string> = { interested: "Interested", too_expensive: "Too expensive", not_now: "Not now", wrong_fit: "Wrong fit" };
 export const STAGE_LABEL: Record<Stage, string> = { new: "New", contacted: "Contacted", meeting: "Meeting booked", proposal: "Proposal sent", won: "Won", lost: "Lost" };
-export const KIND_LABEL: Record<string, string> = { call: "Call", email: "Email", meeting: "Meeting", text: "Text", note: "Note", stage: "Stage change" };
+export const KIND_LABEL: Record<string, string> = { call: "Call", email: "Email", meeting: "Meeting", text: "Text", note: "Note", stage: "Stage change", sequence: "Email sequence" };
 
 /** A salesperson works their own leads; the owner sees and works everyone's. */
 export async function ownLead(c: Ctx, leadId: string, opts: { forWrite?: boolean } = {}): Promise<LeadRow | null> {
@@ -136,11 +137,11 @@ export function leadDetail(actor: Actor, leadId: string) {
     const lead = await ownLead(c, leadId);
     if (!lead) return null;
     const activity = await R.activityFor(c.q, c.tenantId, lead.id);
-    const names = await userNames(c.q, [lead.ownerId, ...activity.map((a) => a.userId)]);
+    const names = await userNames(c.q, [lead.ownerId, ...activity.flatMap((a) => (a.userId ? [a.userId] : []))]);
     const found = await R.getCompany(c.q, c.tenantId, lead.companyId);
     const company = found && R.publicCompany(found);
     const optedOut = await isOptedOut(c.q, { email: lead.email, phone: lead.phone });
-    return { lead, company, optedOut, ownerName: names.get(lead.ownerId) ?? "—", activity: activity.map((a) => ({ ...a, by: names.get(a.userId) ?? "—" })) };
+    return { lead, company, optedOut, ownerName: names.get(lead.ownerId) ?? "—", activity: activity.map((a) => ({ ...a, by: a.userId ? names.get(a.userId) ?? "—" : "Automatic" })) };
   });
 }
 
@@ -204,6 +205,8 @@ export function markOptedOut(actor: Actor, meta: Meta, input: { leadId: string }
     if (await isOptedOut(c.q, { email: l.email, phone: l.phone })) return ok(undefined, `${l.name} is already on the opt-out list.`);
     const added = await recordOptOut(c.q, { email: l.email, phone: l.phone, note: "Marked on a lead" });
     if (l.email) await R.addSuppression(c.q, c.tenantId, l.email.toLowerCase(), "Opted out", c.userId);
+    const phone = toE164(l.phone);
+    if (phone) await R.addSuppression(c.q, c.tenantId, phone, "Opted out", c.userId);
     await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: "note", outcome: null, notes: "Asked not to be contacted. Added to the opt-out list." });
     if (l.stage !== "won") await R.updateLead(c.q, c.tenantId, l.id, { stage: "lost", lostReason: "Opted out", nextStep: "", nextAt: null });
     await publish(c.q, { type: "privacy.opted_out", payload: { source: "business", added } });

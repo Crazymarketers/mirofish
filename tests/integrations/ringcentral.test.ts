@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import * as RCA from "@/modules/integrations/adapters/ringcentral";
 import * as RC from "@/modules/integrations/ringcentral";
 import * as OAuth from "@/modules/integrations/oauth";
-import { receiveWebhook, setCallLedger, type CallLedger } from "@/modules/integrations";
+import { calling, receiveWebhook, setCallLedger, type CallLedger } from "@/modules/integrations";
 import { setLiveHttp } from "@/modules/integrations/live";
 import { setRuntimeClock } from "@/modules/integrations/runtime";
 import type { Http } from "@/modules/integrations/adapters/apollo";
@@ -13,7 +13,7 @@ import { recordOptOut } from "@/modules/privacy";
 import { ForbiddenError } from "@/modules/identity/errors";
 import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
-import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
+import { PLATFORM_ACTOR, asOwner, makeTenant, makeUser } from "../helpers/fixtures";
 
 /**
  * RingCentral, end to end against recorded copies of RingCentral's documented responses (developers.ringcentral.com,
@@ -142,6 +142,9 @@ const jobFor = async (op: string, session: string) => (await db<{ payload: Recor
 
 const before = { flag: process.env.RINGCENTRAL_ADAPTER, client: process.env.RINGCENTRAL_CLIENT_ID, app: process.env.APP_URL };
 beforeAll(async () => {
+  // 1pm in Austin: inside calling hours for the leads' (512) numbers.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-03T19:00:00Z"));
   process.env.RINGCENTRAL_ADAPTER = "live";
   process.env.RINGCENTRAL_CLIENT_ID = "rc-client-id-test";
   process.env.APP_URL = "https://app.example.test";
@@ -159,10 +162,14 @@ beforeAll(async () => {
   await db("update integrations.provider_state set breaker = 'closed', failures = 0, window_count = 0 where provider_id = (select id from integrations.providers where key = 'RingCentral')");
   const r = await C.setProviderKey(admin, meta, { key: "RingCentral", secret: "rc~client~secret~0123456789", reason: "RingCentral app for reps" });
   if (!r.ok) throw new Error(r.error);
+  // A fresh national Do Not Call list for the leads' area code, with one number on it.
+  await withPlatform(PLATFORM_ACTOR, (q) => calling.importDnc(q, admin, { areaCodes: ["512"], numbers: "5125550199", source: "FTC download test" }));
 });
-afterAll(() => {
+afterAll(async () => {
+  // Jobs queued under the test clock look due to the database's real clock; don't leave them for other test files' drains.
+  await asOwner("delete from integrations.jobs where provider_key = 'RingCentral'");
   process.env.RINGCENTRAL_ADAPTER = before.flag; process.env.RINGCENTRAL_CLIENT_ID = before.client; process.env.APP_URL = before.app;
-  setLiveHttp(); setRuntimeClock(); setCallLedger();
+  setLiveHttp(); setRuntimeClock(); setCallLedger(); vi.useRealTimers();
 });
 beforeEach(() => { reqs = []; seen = []; override = null; validationAnswers = []; });
 
@@ -224,10 +231,10 @@ describe("RingCentral adapter (recorded responses)", () => {
 
   it("only accepts audio for recordings and checks the recording id", async () => {
     const c = RCA.ringcentralCalling(deps());
-    expect((await c.fetchRecording("1662272004", o))!.contentType).toBe("audio/mpeg");
-    await expect(c.fetchRecording("../../account", o)).rejects.toMatchObject({ kind: "bad_request" });
+    expect((await c.streamRecording("1662272004", o))!.contentType).toBe("audio/mpeg");
+    await expect(c.streamRecording("../../account", o)).rejects.toMatchObject({ kind: "bad_request" });
     override = (r) => (r.url.includes("media.ringcentral.com") ? { status: 200, body: "<html>", headers: { "content-type": "text/html" } } : undefined);
-    await expect(c.fetchRecording("1662272004", o)).rejects.toMatchObject({ kind: "server" });
+    await expect(c.streamRecording("1662272004", o)).rejects.toMatchObject({ kind: "server" });
   });
 
   it("checks the verification token in constant time and echoes only well-formed validation tokens", () => {
@@ -315,7 +322,7 @@ describe("RingCentral for a business's reps", () => {
     const lead = await makeLead(a, repA.userId, "+15125550188", "Click Lead");
     await makeLead(a, rep2A.userId, "+15125550188", "Same Number Other Rep");
     const r = await as(repA, (q) => RC.placeCall(q, repA, { leadId: lead, to: "+15125550188" }));
-    expect(of("startCall")).toEqual([{ leadId: lead, to: "+15125550188", from: "+16505550100", providerKey: "RingCentral" }]);
+    expect(of("startCall")).toEqual([{ leadId: lead, to: "+15125550188", from: "+16505550100", providerKey: "RingCentral", userId: repA.userId }]);
     const dials = await db<{ to_hash: string }>("select to_hash from integrations.ringcentral_dials where lead_id = $1", [lead]);
     expect(dials).toHaveLength(1);
     expect(JSON.stringify(dials)).not.toContain("5550188");
@@ -325,10 +332,20 @@ describe("RingCentral for a business's reps", () => {
   });
 
   it("refuses to call someone on the opt-out list without contacting RingCentral, and the CMO can't call", async () => {
-    const lead = await makeLead(a, repA.userId, "+15125550166");
-    await as(repA, (q) => recordOptOut(q, { phone: "+15125550166", note: "test" }));
-    await expect(as(repA, (q) => RC.placeCall(q, repA, { leadId: lead, to: "+15125550166" }))).rejects.toBeInstanceOf(RC.OptedOutError);
+    const lead = await makeLead(a, repA.userId, "+15125550766");
+    await as(repA, (q) => recordOptOut(q, { phone: "+15125550766", note: "test" }));
+    await expect(as(repA, (q) => RC.placeCall(q, repA, { leadId: lead, to: "+15125550766" }))).rejects.toBeInstanceOf(RC.OptedOutError);
     await expect(as(cmoA, (q) => RC.placeCall(q, cmoA, { leadId: lead, to: "+15125550142" }))).rejects.toBeInstanceOf(ForbiddenError);
+    expect(of("startCall")).toEqual([]);
+  });
+
+  it("applies the Do Not Call registry and calling hours in the lead's time zone, like every calling provider", async () => {
+    const dnc = await makeLead(a, repA.userId, "+15125550199");
+    await expect(as(repA, (q) => RC.placeCall(q, repA, { leadId: dnc, to: "+15125550199" }))).rejects.toThrow(/Do Not Call/);
+    const late = await makeLead(a, repA.userId, "+15125550144");
+    vi.setSystemTime(new Date("2026-12-04T03:30:00Z")); // 9:30pm in Austin
+    try { await expect(as(repA, (q) => RC.placeCall(q, repA, { leadId: late, to: "+15125550144" }))).rejects.toThrow(/outside 8am/); }
+    finally { vi.setSystemTime(new Date("2026-12-03T19:00:00Z")); }
     expect(of("startCall")).toEqual([]);
   });
 
@@ -401,6 +418,27 @@ describe("RingCentral for a business's reps", () => {
     expect(reqs.some((r) => r.url.endsWith("/restapi/oauth/revoke"))).toBe(true);
     expect(await as(rep2A, (q) => RC.myLine(q))).toEqual({ connected: false, available: true });
     expect(await post(addr, event({ session: "s-after", ext: "400200", code: "Setup", from: "+16505550200", to: "+15125550142" }))).toEqual({ status: 404 });
+  });
+
+  it("puts a click-to-call on the shared call record: one row, the lead, RingCentral's consent, and its recording played back", async () => {
+    setCallLedger(); // the real shared call record
+    try {
+      const lead = await makeLead(a, repA.userId, "+15125550755", "Shared Lead");
+      const { callRef } = await as(repA, (q) => RC.placeCall(q, repA, { leadId: lead, to: "+15125550755" }));
+      const addr = await addressOf(repA);
+      await post(addr, event({ session: "s-shared", ext: "400100", code: "Proceeding", origin: "RingOut", repDir: "Inbound", from: "+15125550755", to: "+16505550100" }));
+      await post(addr, event({ session: "s-shared", ext: "400100", code: "Answered", origin: "RingOut", repDir: "Inbound", from: "+15125550755", to: "+16505550100" }));
+      await post(addr, event({ session: "s-shared", ext: "400100", code: "Disconnected", origin: "RingOut", repDir: "Inbound", from: "+15125550755", to: "+16505550100" }));
+      await RC.rcJobHandlers()["ringcentral.callLog"]({ id: 9, providerKey: "RingCentral", payload: (await jobFor("ringcentral.callLog", "s-shared"))! });
+      const rows = await db<{ id: string; lead_id: string; user_id: string; status: string; external_id: string; consent_source: string; recording_status: string; credits: number }>(
+        "select id, lead_id, user_id, status, external_id, consent_source, recording_status, credits from integrations.calls where lead_id = $1", [lead]);
+      expect(rows).toEqual([expect.objectContaining({ id: callRef, lead_id: lead, user_id: repA.userId, status: "completed", external_id: "s-shared",
+        consent_source: "provider_announcement", recording_status: "provider", credits: 0 })]);
+      expect((await db("select 1 from platform.events_outbox where type = 'call.completed' and payload->>'callId' = $1", [callRef])).length).toBe(1);
+      const audio = await as(ownerA, (q) => calling.recordingFor(q, callRef!));
+      expect(audio?.contentType).toBe("audio/mpeg");
+      expect(await as(repB, (q) => calling.recordingFor(q, callRef!))).toBeNull();
+    } finally { setCallLedger(ledger); }
   });
 
   it("stops click-to-call and call intake when the owner turns RingCentral off", async () => {

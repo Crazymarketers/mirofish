@@ -118,6 +118,30 @@ To define
 
 Planned
 
+Saleshandy
+
+Email sequences (each business's own account; platform account optional)
+
+Enrolment status and event times only; prospects linked by email fingerprint, no message text
+
+Own key: the business's own account and terms. Lending the platform account: not confirmed (public terms updated 2026-05-05 silent on API/resale); get written confirmation first
+
+CAN-SPAM (unsubscribe enforced, address confirmed by rep), SPF/DKIM/DMARC per business domain, sending limits shown, suppression
+
+Adapter built, switched off (SALESHANDY_ADAPTER=off). Checklist: /mnt/project-files/saleshandy/go-live-checklist.md
+
+Telnyx
+
+Calls (browser click-to-call), recordings, transcripts, business numbers, texts (platform account; each business gets its own numbers)
+
+Call and text records per business; recordings, transcripts and text bodies encrypted with a key derived per business; Do Not Call list as fingerprints only
+
+Not confirmed. Platform account, used to carry each business's calls and texts on its own numbers. Confirm the Telnyx terms allow this (resale of voice and messaging to our businesses) and record the 10DLC fees we pass on
+
+TCPA (rep-placed calls only, no autodialer), recording disclosure before every recorded call, national DNC (fresh within 31 days) and suppression list, calling hours 8am to 9pm in the lead's time zone, A2P 10DLC before any text, STOP honoured on every message
+
+Adapter built, switched off (TELNYX_ADAPTER=off). Checklist: /mnt/project-files/telnyx/go-live-checklist.md
+
 RingCentral (or other)
 
 Calls, recording, transcripts

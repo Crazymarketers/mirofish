@@ -2,7 +2,7 @@ import "server-only";
 import { SYSTEM_USER_ID, withPlatform } from "@/shared/db/tenant";
 import { decryptVault } from "@/shared/security/crypto";
 import { ProviderError } from "./errors";
-import type { Limits, Port, PortImpl } from "./ports";
+import type { LegState, Limits, Port, PortImpl } from "./ports";
 import { workingCiphertext } from "./registry";
 import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
 import { mockData } from "./adapters/mock-data";
@@ -10,6 +10,8 @@ import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
 import { mockCalendar } from "./adapters/mock-calendar";
 import { RC_CLIENT_ID_ENV, RC_KEY, RC_SERVER, rcHandshake, rcVerify, ringcentralCalling, ringcentralOAuth, type RcDeps } from "./adapters/ringcentral";
+import { SALESHANDY_KEY, saleshandyAdapter, saleshandyWebhook } from "./adapters/saleshandy";
+import { TELNYX_KEY, telnyxAdapter, telnyxWebhook } from "./adapters/telnyx";
 
 /**
  * The adapter registry. Each provider is one adapter that implements one or more contracts (ports). The rest of
@@ -17,12 +19,19 @@ import { RC_CLIENT_ID_ENV, RC_KEY, RC_SERVER, rcHandshake, rcVerify, ringcentral
  * Adding a provider = write its adapter and register it here. Nothing else changes.
  */
 
-export type Deps = { apiKey: () => Promise<string>; http?: Http };
+export type Deps = { apiKey: () => Promise<string>; http?: Http; sleep?: (ms: number) => Promise<void> };
 
+export type WebhookKind = "call.completed" | "email.replied" | "prospect.unsubscribed" | "email.sent" | "email.opened" | "email.clicked" | "email.bounced"
+  | "sequence.outcome_changed" | "sequence.finished"
+  // Call control and texts on the platform's voice account (handled by telephony.ts, not published as they come).
+  | "call.initiated" | "call.answered" | "call.hangup" | "call.speak_ended" | "call.recording_saved" | "call.transcribed" | "text.received" | "text.finalized"
+  | "other";
 /** A provider event in our own terms. `externalId` is the provider's id for the prospect or call. */
 export type NormalizedWebhook = {
-  eventId: string; kind: "call.completed" | "email.replied" | "prospect.unsubscribed" | "other"; externalId: string; at: string;
-  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; phone?: string; channel?: "email" | "sms" | "call" };
+  eventId: string; kind: WebhookKind; externalId: string; at: string;
+  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; phone?: string; channel?: "email" | "sms" | "call"; step?: number;
+    legId?: string; state?: LegState | null; hangupCause?: string; startedAt?: string; recordingId?: string; recordingUrl?: string; transcript?: string;
+    from?: string; to?: string; text?: string; status?: string; direction?: "inbound" | "outbound" };
 };
 /** How a provider signs its webhooks and what its events mean. verify() runs on the raw body before anything is parsed. */
 export type WebhookSpec = {
@@ -33,6 +42,8 @@ export type WebhookSpec = {
 };
 export type AdapterDef = {
   key: string;                       // matches integrations.providers.key
+  /** The provider's name, shown only where a business connects its own account (Company settings) and in the console. */
+  displayName?: string;
   version: string;
   /** Env flag that switches the live adapter on ("live"). null = always on (still needs a key or a connection). */
   flag: string | null;
@@ -41,6 +52,8 @@ export type AdapterDef = {
    * user: each person connects their own account (OAuth token per business and person; see user-connections.ts).
    */
   ownership: "platform" | "tenant" | "user";
+  /** A business-owned adapter whose provider also lets the super admin lend the platform's own account (key in the vault). */
+  platformAccount?: boolean;
   ports: { [P in Port]?: (d: Deps) => PortImpl<P> };
   /** Operations the provider doesn't offer; routing skips this adapter for them. */
   unsupported?: string[];
@@ -113,6 +126,12 @@ export function resolve<P extends Port>(port: P, key: string): PortImpl<P> | nul
   return instances.get(id) as PortImpl<P>;
 }
 
+/** An instance with no platform key, for calls that carry a business's own key (checking it before it's saved). */
+export function unbound<P extends Port>(port: P, key: string): PortImpl<P> | null {
+  const make = defs.get(key)?.ports[port];
+  return make ? make({ apiKey: async () => { throw new ProviderError("auth", "No platform key here"); }, http }) : null;
+}
+
 export function supports(key: string, port: Port, op: string): boolean {
   const def = defs.get(key);
   return !!def?.ports[port] && !(def.unsupported ?? []).includes(op);
@@ -129,6 +148,28 @@ registerAdapter({
   ports: { data: (d) => apolloAdapter(d) }, unsupported: ["getSignals"],
   limits: { perMinute: 150, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
   creditCents: APOLLO_CREDIT_CENTS,
+});
+/**
+ * Each business connects its own Saleshandy key (Company settings); the super admin may lend the platform account instead.
+ * Saleshandy publishes no general rate limit (its enrichment API allows 30 a minute), so we stay well under a cautious cap
+ * shared by every business. Imports are asynchronous, so a push gets a longer deadline.
+ */
+registerAdapter({
+  key: SALESHANDY_KEY, displayName: "Saleshandy", version: "1.0.0", flag: "SALESHANDY_ADAPTER", ownership: "tenant", platformAccount: true,
+  ports: { outreach: (d) => saleshandyAdapter(d) },
+  limits: { perMinute: 120, timeoutMs: 12_000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 30_000 },
+  creditCents: 0, webhook: saleshandyWebhook,
+});
+/**
+ * Calling and texting on the platform's own voice account. Each business gets its own numbers, messaging profile and
+ * browser phone logins on it; the business never sees the provider's name. Call control commands are small and
+ * idempotent (each carries a command id), so a retry never dials twice.
+ */
+registerAdapter({
+  key: TELNYX_KEY, version: "1.0.0", flag: "TELNYX_ADAPTER", ownership: "platform",
+  ports: { calling: (d) => telnyxAdapter(d) }, unsupported: ["startCall", "endCall", "getRecording", "getTranscript"],
+  limits: { perMinute: 600, timeoutMs: 10_000, maxAttempts: 3, breakerAfter: 8, coolDownMs: 60_000, budgetMs: 20_000 },
+  creditCents: 0, webhook: telnyxWebhook,
 });
 registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",

@@ -4,16 +4,16 @@ import { useRef, useState, type FormEvent } from "react";
 import { useRun } from "@/components/console/useRun";
 import { STAGES, stageLabel, useStageMove } from "@/components/sales/StageMove";
 import { logActivity, markOptedOut, reassignLead } from "../../actions";
-import { callLead } from "../../phone-actions";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { AssistantPanel, type AssistantData } from "./AssistantPanel";
+import { SequencePanel, type SequenceData } from "./SequencePanel";
+import { CallPanel, type CallData, type CallSummaryView } from "./CallPanel";
 
 type Lead = { id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; stage: string; valueCents: number;
   nextStep: string; nextAt: string; overdue: boolean; owner: string; ownerId: string; lastOutcome: string; size: string; signals: string[]; website: string | null; insight: string; hot: string; optedOut: boolean };
 const KINDS: [string, string][] = [["call", "Call"], ["email", "Email"], ["meeting", "Meeting"], ["text", "Text"], ["note", "Note"]];
 
-export function LeadView({ lead, history, outcomes, team, assistant, calling = "off" }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[]; assistant: AssistantData;
-  calling?: "ready" | "reconnect" | "off" }) {
+export function LeadView({ lead, history, outcomes, team, assistant, sequences, calls, callSummary, isOwner }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[]; assistant: AssistantData; sequences: SequenceData; calls: CallData; callSummary: CallSummaryView; isOwner: boolean }) {
   const { run, fire, pending } = useRun();
   const { move, drawer } = useStageMove();
   const { ask, dialog } = useConfirm();
@@ -76,13 +76,6 @@ export function LeadView({ lead, history, outcomes, team, assistant, calling = "
           <h2 id="c-contact">Contact</h2>
           <div className="row-i"><span className="small muted">Email</span><b className="small">{lead.optedOut ? "Opted out" : lead.email ? <a href={`mailto:${lead.email}`}>{lead.email}</a> : "Not revealed"}</b></div>
           <div className="row-i"><span className="small muted">Phone</span><b className="small">{lead.optedOut ? "Opted out" : lead.phone ? <a href={`tel:${lead.phone.replace(/\s/g, "")}`}>{lead.phone}</a> : "—"}</b></div>
-          {!lead.optedOut && lead.phone && calling === "ready" && (
-            <button type="button" className="btn sm lime" style={{ alignSelf: "flex-start" }} disabled={pending} aria-busy={pending}
-              onClick={() => fire(callLead({ leadId: lead.id }))}>{pending ? "Calling…" : `Call ${lead.name.split(" ")[0] || "lead"}`}</button>
-          )}
-          {!lead.optedOut && lead.phone && calling === "reconnect" && (
-            <Link className="small" href="/sales/settings">Sign in to RingCentral again to call from here</Link>
-          )}
           <div className="row-i"><span className="small muted">Email status</span><b className="small">{lead.email ? "Verified" : "Not checked"}</b></div>
           <div className="row-i"><span className="small muted">Company size</span><b className="small">{lead.size}</b></div>
         </section>
@@ -101,7 +94,9 @@ export function LeadView({ lead, history, outcomes, team, assistant, calling = "
         </section>
       </div>
 
+      {!lead.optedOut && <CallPanel leadId={lead.id} name={lead.name} data={calls} summary={callSummary} outcomes={outcomes} />}
       {!lead.optedOut && <AssistantPanel leadId={lead.id} data={assistant} outcomes={outcomes} />}
+      {!lead.optedOut && <SequencePanel leadId={lead.id} name={lead.name} data={sequences} isOwner={isOwner} />}
 
       <form ref={form} className="card" onSubmit={submit} noValidate aria-labelledby="c-log" style={{ scrollMarginTop: 80 }}>
         <h2 id="c-log">Log what happened</h2>

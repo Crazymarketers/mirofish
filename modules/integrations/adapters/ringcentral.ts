@@ -11,7 +11,7 @@ import type { Http } from "./apollo";
  *  - startCall      → POST /restapi/v1.0/account/~/extension/~/ring-out   (RingOut: rings the rep's own RingCentral number first,
  *                     i.e. their desk phone and app, then connects the lead). App scope RingOut.
  *  - endCall        → DELETE …/ring-out/{id}   (only cancels before the lead answers; RingCentral has no hang-up for RingOut)
- *  - getRecording   → call log (view=Detailed) for the telephony session → recording id; audio streamed server-side by fetchRecording
+ *  - getRecording   → call log (view=Detailed) for the telephony session → recording id; audio streamed server-side by streamRecording
  *  - getTranscript  → RingSense (AI Conversation Expert) insights for the session. Only when the business has that licence;
  *                     RingCentral's older speech-to-text API is deprecated, so without RingSense there is no transcript.
  *  - sendText       → not offered here (texting needs SMS registration; out of scope for this adapter)
@@ -144,7 +144,7 @@ export function ringcentralOAuth(d: RcDeps, clientId: () => string) {
 export const ringOutId = (id: string) => `ro:${id}`;
 
 export function ringcentralCalling(d: RcDeps): CallingProvider & {
-  fetchRecording(recordingId: string, o: CallOpts): Promise<{ body: ArrayBuffer; contentType: string } | null>;
+  streamRecording(recordingId: string, o: CallOpts): Promise<{ body: ArrayBuffer; contentType: string } | null>;
   callLog(telephonySessionId: string, o: CallOpts): Promise<CallLogEntry[]>;
   insights(telephonySessionId: string, o: CallOpts): Promise<Insight | null>;
   ringNumbers(o: CallOpts): Promise<string[]>;
@@ -167,7 +167,7 @@ export function ringcentralCalling(d: RcDeps): CallingProvider & {
     },
     async getRecording(telephonySessionId, o) {
       const rec = (await this.callLog(telephonySessionId, o)).find((r) => r.recording)?.recording;
-      // Not a link a browser may follow: the audio needs the rep's token, so it is streamed by our server (fetchRecording).
+      // Not a link a browser may follow: the audio needs the rep's token, so it is streamed by our server (streamRecording).
       return rec ? { url: `ringcentral-recording:${rec.id}`, expiresAt: new Date(Date.now() + 3600_000).toISOString() } : null;
     },
     async getTranscript(telephonySessionId, o) {
@@ -176,7 +176,7 @@ export function ringcentralCalling(d: RcDeps): CallingProvider & {
     },
     async sendText() { throw new Unsupported("sendText"); },
 
-    async fetchRecording(recordingId, o) {
+    async streamRecording(recordingId, o) {
       if (!/^\d{1,30}$/.test(recordingId)) throw new ProviderError("bad_request", "Unknown recording");
       const res = await d.http(`https://media.ringcentral.com/restapi/v1.0/account/~/recording/${recordingId}/content`, { method: "GET", headers: { authorization: `Bearer ${need(o)}` }, signal: o.signal })
         .catch((e: Error) => { throw new ProviderError(o.signal.aborted ? "timeout" : "network", e.message.slice(0, 120)); });

@@ -1,11 +1,11 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
-import { getAdapter, mockFor, resolve, supports } from "./catalog";
-import { accessToken } from "./connections";
+import { getAdapter, isSwitchedOn, listAdapters, mockFor, resolve, supports } from "./catalog";
+import { accessToken, accountRejected, hasActiveConnection, platformAccess } from "./connections";
 import { userAccessToken } from "./user-connections";
 import { ProviderUnavailable } from "./contract";
 import { ProviderError } from "./errors";
-import type { CallOpts, OpsOf, Port, PortImpl } from "./ports";
+import { Unsupported, type CallOpts, type OpsOf, type Port, type PortImpl, type PlatformAccount } from "./ports";
 import { asPlatform, runProviderJob, type Bill, type CallCtx } from "./runtime";
 
 /**
@@ -15,7 +15,7 @@ import { asPlatform, runProviderJob, type Bill, type CallCtx } from "./runtime";
  * With no live provider on the route, the demo adapter answers, so the app runs with no keys.
  */
 
-type Fn<P extends Port, O extends OpsOf<P>> = PortImpl<P>[O] extends (...a: infer A) => infer R ? { args: A; ret: Awaited<R> } : never;
+type Fn<P extends Port, O extends OpsOf<P>> = NonNullable<PortImpl<P>[O]> extends (...a: infer A) => infer R ? { args: A; ret: Awaited<R> } : never;
 /** The operation's arguments without the trailing CallOpts. */
 export type Args<P extends Port, O extends OpsOf<P>> = Fn<P, O>["args"] extends [...infer Head, CallOpts] ? Head : never;
 export type Result<P extends Port, O extends OpsOf<P>> = Fn<P, O>["ret"];
@@ -45,7 +45,14 @@ export function parseRoute(choice: string | null): string[] {
 }
 
 export async function routeFor(q: Queryable, port: Port, op: string): Promise<string[]> {
-  return parseRoute((await q.query<{ c: string | null }>("select integrations.route_for($1) c", [capabilityFor(port, op)])).rows[0]?.c ?? null);
+  const chosen = parseRoute((await q.query<{ c: string | null }>("select integrations.route_for($1) c", [capabilityFor(port, op)])).rows[0]?.c ?? null);
+  // Email sequences run on the sequencer the business connected (or the platform account lent to it) unless the console
+  // set a route: every switched-on business-owned sequencer adapter, tried in turn; with none switched on, demo data.
+  // Calling defaults to the platform's voice account when the console set no route (a business's own phone system is
+  // recorded through the facade, not routed).
+  if (port === "calling" && !chosen.length) return ["Telnyx"];
+  if (port === "outreach" && !chosen.length) return listAdapters().filter((d) => d.key !== "mock" && d.ownership === "tenant" && d.ports.outreach && isSwitchedOn(d)).map((d) => d.key);
+  return chosen;
 }
 
 export async function callerOf(q: Queryable): Promise<CallCtx & { tenantId: string }> {
@@ -59,28 +66,43 @@ export async function invoke<P extends Port, O extends OpsOf<P>>(q: Queryable, p
   type T = Result<P, O>;
   const call = (impl: PortImpl<P>, o: CallOpts) => (impl[op] as unknown as (...a: unknown[]) => Promise<T>)(...(args as unknown[]), o);
   const route = opts.only ? [opts.only] : await routeFor(q, port, op);
-  const keys = route.filter((k) => k !== "mock" && supports(k, port, op) && resolve(port, k));
-  if (!keys.length) return { value: await call(mockFor(port), { signal: new AbortController().signal }), providerKey: "mock", servedFrom: "mock" };
+  const has = (impl: PortImpl<P> | null) => !!impl && typeof (impl as unknown as Record<string, unknown>)[op] === "function";
+  const keys = route.filter((k) => k !== "mock" && supports(k, port, op) && has(resolve(port, k)));
+  if (!keys.length) {
+    if (!has(mockFor(port))) throw new Unsupported(op);
+    return { value: await call(mockFor(port), { signal: new AbortController().signal }), providerKey: "mock", servedFrom: "mock" };
+  }
 
   const ctx = await callerOf(q);
+  let lastError: ProviderError | null = null;
   for (const key of keys) {
     const def = getAdapter(key)!;
     const impl = resolve(port, key)!;
     let token: string | undefined;
-    if (def.ownership === "tenant" || def.ownership === "user") {
-      // The person's own account (user) or the business's (tenant). Not connected → try the next provider on the route.
-      try { token = def.ownership === "user" ? await userAccessToken(q, key) : await accessToken(q, key); } catch (e) { if (e instanceof ProviderError) continue; throw e; }
+    let account: PlatformAccount | undefined;
+    if (def.ownership === "user") {
+      // The person's own account (e.g. a rep's RingCentral). Not connected → try the next provider on the route.
+      try { token = await userAccessToken(q, key); } catch (e) { if (e instanceof ProviderError) continue; throw e; }
+    } else if (def.ownership === "tenant") {
+      // The business's own account first; else the platform account the super admin lent it, if the provider allows that.
+      const lent = def.platformAccount && !(await hasActiveConnection(q, key)) ? await platformAccess(q, key) : null;
+      if (lent) account = lent;
+      else try { token = await accessToken(q, key); } catch (e) { if (e instanceof ProviderError) continue; throw e; }
     }
     try {
-      const value = await runProviderJob(key, ctx, op, opts.payload ?? {}, (signal) => call(impl, { signal, token }),
-        (r) => opts.bill?.(r, def.creditCents) ?? { credits: 0, costCents: 0 });
+      const value = await runProviderJob(key, ctx, op, opts.payload ?? {}, (signal) => call(impl, { signal, token, account }),
+        (r) => opts.bill?.(r, def.creditCents) ?? { credits: 0, costCents: 0 }, { accountScoped: !!token });
       return { value, providerKey: key, servedFrom: "provider" };
     } catch (e) {
       if (!(e instanceof ProviderError)) throw e;
+      if (e.kind === "auth" && token) await accountRejected(q, key);
+      lastError = e;
     }
   }
   const stored = opts.fallback ? await opts.fallback() : null;
   if (stored !== null && stored !== undefined) return { value: stored, providerKey: keys[0], servedFrom: "store" };
+  // A request the provider refused as wrong (a sequence that no longer exists) is the caller's to explain, not an outage.
+  if (port === "outreach" && lastError?.kind === "bad_request") throw lastError;
   throw new ProviderUnavailable(op);
 }
 

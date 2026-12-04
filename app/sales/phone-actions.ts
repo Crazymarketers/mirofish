@@ -1,7 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import * as S from "@/modules/sales";
-import { phoneLine, CallOptedOut } from "@/modules/integrations";
+import { phoneLine, CallOptedOut, CallBlocked } from "@/modules/integrations";
 import { ForbiddenError } from "@/modules/identity/errors";
 import { can } from "@/modules/identity/permissions";
 import { asActor } from "@/shared/security/guard";
@@ -21,6 +21,7 @@ const NOPE: Out = { ok: false, error: "Only salespeople and the owner can do thi
 
 function friendly(e: unknown, fallback: string): Out {
   if (e instanceof CallOptedOut) return { ok: false, error: "They asked not to be contacted, so we didn’t call." };
+  if (e instanceof CallBlocked) return { ok: false, error: e.message };
   if (e instanceof ForbiddenError) return NOPE;
   const kind = (e as { kind?: string })?.kind;
   if (kind === "auth") return { ok: false, error: "Your RingCentral sign-in has ended. Reconnect it in Your settings, then try again." };
@@ -37,7 +38,7 @@ export async function callLead(i: { leadId: string }): Promise<Out> {
   const d = await S.leadDetail(a, String(i.leadId ?? ""));
   if (!d.ok || !d.data) return { ok: false, error: "That lead isn’t yours to call, or it no longer exists." };
   if (d.data.optedOut) return { ok: false, error: "They asked not to be contacted, so we didn’t call." };
-  const phone = d.data.lead.phone?.replace(/[^\d+]/g, "");
+  const phone = S.toE164(d.data.lead.phone);
   if (!phone) return { ok: false, error: "This lead has no phone number yet." };
   try {
     await asActor(a, (q) => phoneLine.placeCall(q, a, { leadId: d.data!.lead.id, to: phone }));
