@@ -18,3 +18,7 @@
   .pc .models{grid-template-columns:1fr 1fr}
   .pc .why{grid-template-columns:1fr}
 }
+
+/* New experiment wizard: the console's .onb step rail without the third (summary) column. */
+.pc .onb.two{grid-template-columns:220px minmax(0,1fr)}
+@media (max-width:1100px){.pc .onb.two{grid-template-columns:minmax(0,1fr)}.pc .onb.two .steps{flex-direction:row;overflow-x:auto}.pc .onb.two .stp{white-space:nowrap}}

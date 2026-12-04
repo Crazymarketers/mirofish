@@ -231,7 +231,7 @@ export type OwnerOverview = {
   experimentsThisMonth: number; experimentsAllTime: number; creditsThisMonth: number; running: number;
   byModel: { name: string; question: string; count: number }[]; recent: ExperimentSummary[];
 };
-/** The owner's research overview: how much research ran and what it cost. Revenue influenced comes from learning.ownerSummary. */
+/** The owner's research overview: how much research ran and what it cost. Revenue influenced comes from the learning module's ownerSummary. */
 export async function ownerOverview(actor: Actor): Promise<Result<OwnerOverview>> {
   assertCan(actor, "research.owner_summary", { tenantId: actor.tenantId });
   const tenantId = actor.tenantId!;

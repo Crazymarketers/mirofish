@@ -112,10 +112,11 @@ export function NewExperiment({ model: start, models, limits }: { model: Researc
         <div><span className="eyebrow">New experiment · {model.name} model</span><h1>{model.question}</h1><p>{model.description}</p></div>
         <Link className="btn" href="/marketing/research">Back to research</Link>
       </div>
+      <div className="onb two">
       <ol className="steps" aria-label="Steps" style={{ listStyle: "none", margin: 0, padding: 0 }}>
         {STEPS.map((l, i) => (
-          <li key={l} className={"step" + (i === step ? " on" : i < step ? " done" : "")} aria-current={i === step ? "step" : undefined}>
-            <span className="n" aria-hidden="true">{i < step ? "✓" : i + 1}</span>{l}{i < step && <span className="sr-only"> (done)</span>}</li>))}
+          <li key={l} className={"stp" + (i === step ? " on" : i < step ? " done" : "")} aria-current={i === step ? "step" : undefined}>
+            <b aria-hidden="true">{i < step ? "✓" : i + 1}</b>{l}{i < step && <span className="sr-only"> (done)</span>}</li>))}
       </ol>
 
       <form className="panel pad stack s16" noValidate onSubmit={(e) => { e.preventDefault(); if (step < 5) void next(); else void runIt(); }} aria-busy={busy}>
@@ -176,6 +177,7 @@ export function NewExperiment({ model: start, models, limits }: { model: Researc
           <button className="btn lime" type="submit" disabled={busy}>{busy ? (step === 5 ? "Starting…" : "Saving…") : step === 2 ? "Save and review panel" : step === 5 ? "Run experiment" : "Continue"}</button>
         </div>
       </form>
+      </div>
     </div>
   );
 }
