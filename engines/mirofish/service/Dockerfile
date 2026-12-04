@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1.7
+# MiroFish engine service (AGPL-3.0, like everything under engines/mirofish). Build context: engines/.
+# Optional build secret "ca": an extra CA bundle for builds behind a TLS-inspecting proxy. Never baked into the image.
+FROM python:3.11-slim AS base
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /app
+COPY mirofish/service/constraints.txt /app/constraints.txt
+COPY mirofish/upstream/backend/requirements.txt /app/engine-requirements.txt
+# camel-oasis pulls torch through sentence-transformers. By default take the CPU-only wheel (about 200 MB instead
+# of several GB of GPU libraries). Pass --build-arg TORCH_INDEX_URL= to fall back to PyPI's default wheel.
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+RUN --mount=type=secret,id=ca,required=false sh -c '[ -s /run/secrets/ca ] && export PIP_CERT=/run/secrets/ca; \
+    if [ -n "$TORCH_INDEX_URL" ]; then pip install --index-url "$TORCH_INDEX_URL" torch; fi'
+RUN --mount=type=secret,id=ca,required=false sh -c '[ -s /run/secrets/ca ] && export PIP_CERT=/run/secrets/ca; \
+    pip install -c /app/constraints.txt -r /app/engine-requirements.txt'
+COPY mirofish/upstream /app/upstream
+RUN mkdir -p /licenses/mirofish && cp /app/upstream/LICENSE /licenses/mirofish/LICENSE
+
+# Runs the MiroFish engine's own tests (Task 4 proof). Not used in production.
+FROM base AS proof
+COPY shared /app/shared
+RUN --mount=type=secret,id=ca,required=false sh -c '[ -s /run/secrets/ca ] && export PIP_CERT=/run/secrets/ca; \
+    pip install -c /app/constraints.txt pytest pytest-asyncio -r /app/shared/requirements.txt /app/shared'
+WORKDIR /app/upstream/backend
+
+FROM base AS service
+COPY shared /app/shared
+COPY mirofish/service/requirements.txt /app/service-requirements.txt
+RUN --mount=type=secret,id=ca,required=false sh -c '[ -s /run/secrets/ca ] && export PIP_CERT=/run/secrets/ca; \
+    pip install -c /app/constraints.txt -r /app/service-requirements.txt /app/shared'
+COPY mirofish/PINNED /app/PINNED
+COPY mirofish/service /app/service
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin engine
+USER 10001
+WORKDIR /app/service
+ENV HOME=/tmp
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

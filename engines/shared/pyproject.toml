@@ -3,6 +3,7 @@ name = "engine-service"
 version = "1.0.0"
 description = "ProveAndLaunch shared kit for research engine services: HTTP contract, runs, metering gateway, mock model"
 requires-python = ">=3.11"
+dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "pydantic>=2.5", "tiktoken>=0.7"]
 
 [build-system]
 requires = ["setuptools>=68"]
