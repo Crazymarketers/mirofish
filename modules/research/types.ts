@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { IdeaTestInputsSchema, type IdeaTestInputs } from "./models/idea-test/inputs";
+import { IdeaTestBlockSchema } from "./models/idea-test/result";
 
 /**
  * The research module's shared shapes: the four research models, the run stages, what a business sends in, and the
@@ -202,6 +203,12 @@ export const ResearchResultSchema = z.object({
     cost: z.object({ amountCents: z.number().int().min(0), currency: z.string().regex(/^[A-Z]{3}$/) }),
     durationMs: z.number().int().min(0),
   }),
+  /** The Idea test's own section. Required for an Idea test, absent for every other model. */
+  ideaTest: IdeaTestBlockSchema.optional(),
+}).superRefine((r, ctx) => {
+  const idea = r.runMetadata.modelType === "idea_test";
+  if (idea && !r.ideaTest) ctx.addIssue({ code: "custom", path: ["ideaTest"], message: "An Idea test needs its Idea test section" });
+  if (!idea && r.ideaTest) ctx.addIssue({ code: "custom", path: ["ideaTest"], message: "Only an Idea test has an Idea test section" });
 });
 
 export type ResearchResult = z.output<typeof ResearchResultSchema>;
