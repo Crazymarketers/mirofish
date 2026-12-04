@@ -207,7 +207,7 @@ async function incidentRow(q: Queryable, inc: Record<string, unknown> | undefine
 export type Alert = { id: string; tenantId: string | null; kind: string; label: string; severity: "High" | "Medium" | "Low" | "Critical"; summary: string;
   status: "Open" | "Investigating" | "Closed"; who: string; ip: string; location: string; at: Date; timeline: [string, string][]; userId: string | null; signedOut: boolean };
 const SEV: Record<string, Alert["severity"]> = { high: "High", medium: "Medium", low: "Low", critical: "Critical" };
-const KIND_LABEL: Record<string, string> = { mass_export: "Mass export", unusual_login: "Unusual login", failed_permission_check: "Failed permission checks", brute_force: "Failed logins", key_leak: "Key leak", privacy_deadline: "Privacy deadline" };
+const KIND_LABEL: Record<string, string> = { mass_export: "Mass export", unusual_login: "Unusual login", failed_permission_check: "Failed permission checks", brute_force: "Failed logins", key_leak: "Key leak", privacy_deadline: "Privacy deadline", email_delivery: "Email delivery" };
 export async function alerts(q: Queryable): Promise<Alert[]> {
   const r = await q.query("select * from admin.security_alerts order by created_at desc");
   return r.rows.map((a) => ({

@@ -11,10 +11,7 @@ import type { Role } from "./permissions";
 export const INVITE_DAYS = 7;
 
 export function mailInvitation(m: { to: string; business: string; inviter: string; token: string }) {
-  return sendMail({
-    to: m.to, subject: `${m.inviter} invited you to ${m.business} on ProveAndLaunch`,
-    text: `${m.inviter} invited you to join ${m.business} on ProveAndLaunch.\n\nJoin here: ${appUrl()}/invite/${m.token}\n\nThe link works for ${INVITE_DAYS} days. If you weren’t expecting this, ignore this email.`,
-  });
+  return sendMail({ to: m.to, template: "invite", data: { inviter: m.inviter, business: m.business, url: `${appUrl()}/invite/${m.token}`, days: INVITE_DAYS } });
 }
 
 export type InvitationView = { business: string; email: string; name: string; role: Role; state: "open" | "accepted" | "revoked" | "expired" | "closed" };

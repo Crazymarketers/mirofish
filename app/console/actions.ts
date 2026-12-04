@@ -37,6 +37,7 @@ export async function setKeyRevoked(i: Parameters<typeof C.setKeyRevoked>[2]) { 
 export async function setProviderKey(i: Parameters<typeof C.setProviderKey>[2]) { return action("integrations.manage", C.setProviderKey)(i); }
 export async function syncProviderNow(i: Parameters<typeof C.syncProviderNow>[2]) { return action("integrations.manage", C.syncProviderNow)(i); }
 export async function setSpendCap(i: Parameters<typeof C.setSpendCap>[2]) { return action("integrations.manage", C.setSpendCap)(i); }
+export async function setMailWebhookSecret(i: Parameters<typeof C.setMailWebhookSecret>[2]) { return action("integrations.manage", C.setMailWebhookSecret)(i); }
 export async function resendDeliveries(i: Parameters<typeof C.resendDeliveries>[2]) { return action("integrations.manage", C.resendDeliveries)(i); }
 export async function retryJobs(i: Parameters<typeof C.retryJobs>[2]) { return action("integrations.manage", C.retryJobs)(i); }
 export async function setQueuePaused(i: Parameters<typeof C.setQueuePaused>[2]) { return action("integrations.manage", C.setQueuePaused)(i); }

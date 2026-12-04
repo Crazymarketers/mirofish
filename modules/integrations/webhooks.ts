@@ -13,6 +13,8 @@ import { userWebhookHandler } from "./user-webhooks";
 import { invoke } from "./call";
 import { onCallEvent, recordCallEvent } from "./telephony";
 import { onTextEvent } from "./texting";
+import { onMailEvents } from "./mail";
+import { parseResend } from "./adapters/resend";
 
 /**
  * Provider webhooks. One endpoint per provider: /api/webhooks/<provider> for our own (platform) accounts and
@@ -204,6 +206,14 @@ export async function receiveWebhook(input: { providerKey: string; connectionTok
     secret = decryptVault(ct);
   }
   if (!spec.verify(raw, headers, secret)) return refused(providerKey, "bad signature");
+
+  // Platform email delivery events go to the delivery log, never the lead pipeline. Only our own account sends them.
+  if (def.mail) {
+    if (tenantId) return { status: 404 };
+    let mail;
+    try { mail = parseResend(raw, headers); } catch { return { status: 400 }; }
+    return onMailEvents(providerKey, mail);
+  }
 
   let events: NormalizedWebhook[];
   try { events = spec.parse(raw); } catch { return { status: 400 }; }

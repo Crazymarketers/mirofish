@@ -397,7 +397,13 @@ export async function handleStripeEvent(e: Stripe.Event): Promise<string> {
             metadata: { field: "Payment", before: "—", after: "Declined", label: `Payment of $${(inv.amount_due / 100).toFixed(2)} declined` } });
           await publish(q, { type: "billing.payment_failed", tenantId, payload: { businessId: tenantId, amountCents: inv.amount_due } });
         }
-        if (e.type === "invoice.paid") await recovered(q, tenantId, `Invoice ${inv.number ?? inv.id} paid`);
+        if (e.type === "invoice.paid") {
+          await recovered(q, tenantId, `Invoice ${inv.number ?? inv.id} paid`);
+          // The receipt email goes out from the event (receipts.ts), after this transaction commits.
+          if ((inv.amount_paid ?? 0) > 0) await publish(q, { type: "billing.invoice_paid", tenantId, payload: {
+            businessId: tenantId, invoiceId: inv.id!, number: inv.number ?? null, amountCents: inv.amount_paid, currency: inv.currency,
+            paidAt: new Date((inv.status_transitions?.paid_at ?? Math.floor(Date.now() / 1000)) * 1000).toISOString(), hostedUrl: inv.hosted_invoice_url ?? null } });
+        }
         return `invoice ${e.type.split(".")[1]}`;
       }
       case "customer.subscription.created":

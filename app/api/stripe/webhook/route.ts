@@ -1,4 +1,6 @@
 import { handleStripeEvent, reportPaymentsFailure, verifyWebhook } from "@/modules/billing/stripe";
+import { dispatchEvents } from "@/shared/events/consume";
+import "@/modules/billing/receipts"; // registers the receipt email consumer
 
 /**
  * Stripe's webhook. The signature is checked against the raw body with STRIPE_WEBHOOK_SECRET before
@@ -15,6 +17,8 @@ export async function POST(req: Request) {
   }
   try {
     const outcome = await handleStripeEvent(event);
+    // Send a paid invoice's receipt now rather than at the next scheduled run. Best effort: the scheduler retries.
+    if (event.type === "invoice.paid") await dispatchEvents(20).catch((e: Error) => console.warn(JSON.stringify({ level: "warn", msg: "event dispatch failed", error: e.message.slice(0, 200) })));
     return Response.json({ received: true, outcome });
   } catch (e) {
     console.error(JSON.stringify({ level: "error", msg: "stripe webhook failed", type: event.type, id: event.id, error: (e as Error).message }));

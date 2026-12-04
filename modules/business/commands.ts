@@ -61,6 +61,12 @@ async function member(q: Queryable, tenantId: string, id: string) {
 
 // ---------- Team ----------
 
+/** Sends an email after the change is saved. False when it couldn't go out (logged; the mail module alerts the super admin). */
+async function mailed(send: () => Promise<void>): Promise<boolean> {
+  try { await send(); return true; }
+  catch (e) { console.error(JSON.stringify({ level: "error", msg: "invite email not sent", error: (e as Error).message.slice(0, 200) })); return false; }
+}
+
 export function inviteMember(actor: Actor, meta: Meta, input: { name: string; email: string; role: "sales" }) {
   let mailOut: (() => Promise<void>) | null = null;
   return run(actor, "team.manage", async (q, tenantId) => {
@@ -83,7 +89,12 @@ export function inviteMember(actor: Actor, meta: Meta, input: { name: string; em
     const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "Your manager";
     mailOut = () => mailInvitation({ to: email, business: p.name, inviter, token });
     return ok(`Invite sent to ${email}`, { id });
-  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
+  }).then(async (r) => {
+    if (!r.ok || !mailOut) return r;
+    // The invite is saved either way; if the email couldn't go out, say so plainly (the super admin is alerted by the mail module).
+    if (!(await mailed(mailOut))) return ok(`Invite saved, but the email couldn’t be sent just now. Use “Resend invite” in a few minutes.`, r.data);
+    return r;
+  });
 }
 
 export function resendInvite(actor: Actor, meta: Meta, input: { id: string }) {
@@ -99,7 +110,11 @@ export function resendInvite(actor: Actor, meta: Meta, input: { id: string }) {
     const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "Your manager";
     mailOut = () => mailInvitation({ to: inv!.email, business: p.name, inviter, token });
     return ok(`Invite sent again to ${inv!.email}`);
-  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
+  }).then(async (r) => {
+    if (!r.ok || !mailOut) return r;
+    if (!(await mailed(mailOut))) return { ok: false, error: "The email couldn’t be sent just now. Try again in a few minutes." } as Result;
+    return r;
+  });
 }
 
 export function withdrawInvite(actor: Actor, meta: Meta, input: { id: string }) {

@@ -92,6 +92,7 @@ Schemas match modules: `identity`, `admin`, `billing`, `integrations`, plus `pla
 | `integrations.lookup_ledger` | tenant_id, user_id, operation, subject_ref, provider_key, served_from (`provider` / `store` / `mock`), cost_cents, credits_charged, job_id, at | tenant isolation; append-only (select, insert) |
 | `privacy.opt_outs` | id, tenant_id (who recorded it, nullable), kind (`email` / `phone`), hash (SHA-256 of `email:<address>` or `phone:<last 10 digits>`), masked, source, note, created_by, created_at | platform only. Businesses call `privacy.opted_out(hashes)` and `privacy.record_opt_out(...)`; the public page calls `privacy.public_request(...)` (10 per network address per hour) |
 | `privacy.deletion_requests` | id, tenant_id (business that passed it on, nullable), hashes, masked, email / phone (kept only while open), channel, note, status (`open` / `done` / `cancelled`), received_at, due_at (+30 days), closed_at, closed_by, close_reason, result | platform: all · tenant: read and add own · close: platform only |
+| `integrations.mail_messages` / `integrations.mail_events` | Platform email delivery log: provider email id, template (closed set), tenant_id (nullable), recipient fingerprint and domain, status; events from signed webhooks (bounce type, domain, time). No address or body. Kept 180 days | platform only |
 
 Security-definer functions (owned by the migration role, `search_path` pinned, returning the minimum columns):
 

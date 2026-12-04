@@ -6,6 +6,7 @@ import { retryDueSubscriptions } from "@/modules/billing/stripe";
 import { refreshSignalSearches, syncDueMeetings } from "@/modules/sales";
 import { dispatchEvents } from "@/shared/events/consume";
 import "@/modules/sales"; // registers the sales timeline consumer
+import "@/modules/billing/receipts"; // registers the receipt email consumer
 import * as AI from "@/modules/ai"; // registers the call-summary consumer
 
 /**

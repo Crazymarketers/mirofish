@@ -3,6 +3,7 @@ import { requireActor } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
 import { businesses, currentIncident, jobQueues, openFailedJobs, partners } from "@/modules/admin/console";
 import { alertChannels } from "@/modules/admin/notify";
+import { mailDelivery, MAIL_TEMPLATE_LABEL } from "@/modules/integrations";
 import { HealthView, type HealthProps } from "./HealthView";
 
 export const metadata: Metadata = { title: "System health" };
@@ -18,6 +19,7 @@ export default async function Health() {
     const jobs = await openFailedJobs(q);
     const err = pts.length ? pts.reduce((a, p) => a + p.health.errorRatePct, 0) / pts.length : 0;
     const failed = jobs.filter((j) => j.status === "failed").length;
+    const mail = await mailDelivery(q, 7);
     const open = inc && inc.status !== "resolved";
     return {
       incident: inc ? { id: inc.id, open: !!open, title: inc.title, status: inc.status[0].toUpperCase() + inc.status.slice(1), summary: inc.summary, affected: inc.affected.length } : null,
@@ -34,6 +36,17 @@ export default async function Health() {
       queues: queues.map((x) => ({ key: x.key, name: x.name, metric: x.metric, detail: x.detail, health: x.health, paused: x.paused })),
       jobs: jobs.map((j) => ({ id: j.id, tenantId: j.tenant_id, business: j.tenant_id ? names.get(j.tenant_id) ?? "A removed business" : "All businesses", provider: j.provider_key, error: j.error, attempts: j.attempts, status: j.status })),
       alertChannels: alertChannels(),
+      mail: {
+        days: mail.days, state: !mail.switchedOn ? "off" : mail.senderSet ? "on" : "no_sender",
+        counts: [
+          { label: "Sent", value: mail.counts.sent, bad: false }, { label: "Delivered", value: mail.counts.delivered, bad: false },
+          { label: "Bounced", value: mail.counts.bounced + mail.counts.suppressed, bad: true }, { label: "Spam complaints", value: mail.counts.complained, bad: true },
+        ],
+        problems: mail.problems.map((p) => ({
+          at: p.at.toISOString().slice(0, 16).replace("T", " "), what: (MAIL_TEMPLATE_LABEL[p.template] ?? "Platform email").replace(/^(A|An) /, ""), event: p.event,
+          domain: p.domain ?? "—", business: p.tenantId ? names.get(p.tenantId) ?? "A removed business" : "Platform", tenantId: p.tenantId,
+        })),
+      },
     };
   });
   return <HealthView {...props} />;

@@ -49,5 +49,7 @@ export async function eraseSubjects(q: Queryable, hashes: string[]): Promise<num
   await q.query("delete from integrations.external_refs where subject_hashes && $1::text[]", [hashes]);
   await q.query(`delete from integrations.phone_requests r using integrations.records c where c.kind = 'contact' and c.tenant_id = r.tenant_id
     and c.external_id = r.contact_ref and (c.email_hash = any($1::text[]) or c.phone_hash = any($1::text[]))`, [hashes]);
+  // The platform email log keeps only a fingerprint and domain, but erasure removes the link too (platform rows; a no-op from a business's context).
+  await q.query("delete from integrations.mail_messages where recipient_hash = any($1::text[])", [hashes]);
   return (await q.query("delete from integrations.records where email_hash = any($1::text[]) or phone_hash = any($1::text[])", [hashes])).rowCount ?? 0;
 }

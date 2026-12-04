@@ -85,8 +85,10 @@ async function admit(key: string, ctx: CallCtx, operation: string, payload: unkn
 /** What the super admin's incident names as affected, from the contracts the provider serves (never a business's words). */
 const AREA: Record<Port, string> = { data: "Prospect data", outreach: "Email sequences", calling: "Calls and texts", calendar: "Calendar booking" };
 export const affectedBy = (key: string): string[] => {
-  const ports = Object.keys(getAdapter(key)?.ports ?? {}) as Port[];
-  return ports.length ? ports.map((p) => AREA[p]) : ["Integrations"];
+  const def = getAdapter(key);
+  const areas = (Object.keys(def?.ports ?? {}) as Port[]).map((p) => AREA[p]);
+  if (def?.mail) areas.push("Platform email");
+  return areas.length ? areas : ["Integrations"];
 };
 const fallbackNote = (key: string) => getAdapter(key)?.ports.data
   ? "Businesses get the next provider on their route, or stored data where there is some."

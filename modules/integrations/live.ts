@@ -1,6 +1,7 @@
 import "server-only";
 import { keepConnectionsAlive } from "./user-connections";
 import { rcJobHandlers, renewSubscriptions } from "./ringcentral";
+import { purgeMailLog } from "./mail";
 import type { Queryable } from "@/shared/db/client";
 import { ago } from "@/shared/format";
 import type { ProviderHealth } from "./contract";
@@ -53,6 +54,8 @@ export async function syncProvider(key: string): Promise<{ ok: true; balanceLabe
       return { ok: true, balanceLabel: label };
     } catch (e) { return { ok: false, error: e instanceof ProviderError ? e.message : "Sync failed" }; }
   }
+  // Platform email has no credits or balance to read; its key is checked by every send (failures open an incident).
+  if (getAdapter(key)?.mail) return isLive(key) ? { ok: true, balanceLabel: "No credits · key checked on each send" } : { ok: false, error: `${key} isn’t switched on. Set ${getAdapter(key)?.flag}=live first.` };
   const a = liveAdapter(key);
   if (!a) return { ok: false, error: `${key} isn’t switched on. Set ${getAdapter(key)?.flag ?? "its flag"}=live first.` };
   try {
@@ -83,7 +86,7 @@ export async function runScheduled(): Promise<{ done: number; failed: number; ou
   const jobs = await drain({
     ...rcJobHandlers(),
     sync: async (j) => { const r = await syncProvider(j.providerKey); if (!r.ok) throw new Error(r.error); },
-    retention: async () => { await asPlatform((q) => purgeCache(q)); },
+    retention: async () => { await asPlatform(async (q) => { await purgeCache(q); await purgeMailLog(q); }); },
     "calling.saveRecording": saveRecordingJob,
   });
   // Calling and texting: monthly number charges, orders that finished, carrier registrations, and the Do Not Call list's age.

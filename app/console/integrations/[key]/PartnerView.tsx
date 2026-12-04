@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { useRun } from "@/components/console/useRun";
 import { num } from "@/shared/format";
-import { rotateKey, setProviderKey, setProviderPaused, setSpendCap, syncProviderNow } from "../../actions";
+import { rotateKey, setMailWebhookSecret, setProviderKey, setProviderPaused, setSpendCap, syncProviderNow } from "../../actions";
 import { partnerCls } from "../../products/ProductsView";
 import { partnerHref } from "../IntegrationsView";
 
@@ -16,9 +16,11 @@ export type PartnerProps = {
   errors: { at: string; error: string; business: string; count: number; action: string }[];
   businesses: { id: string; name: string; role: string; used: string; share: string }[];
   keyInfo: (readonly [string, string])[];
+  /** Platform email only: whether the delivery-event signing secret is saved. */
+  mailHook?: { saved: boolean } | null;
 };
 
-export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: PartnerProps) {
+export function PartnerView({ p, options, kpis, errors, businesses, keyInfo, mailHook }: PartnerProps) {
   const router = useRouter();
   const { run, fire } = useRun();
   const { ask, dialog } = useConfirm();
@@ -92,6 +94,7 @@ export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: P
             </>) : p.platformKey && <button type="button" className="btn ghost" onClick={rotate}>Rotate key</button>}
             <span className="small muted">Shown masked. The full key can’t be viewed again.</span>
             {p.key === "Telnyx" && <Link className="btn ghost" href="/console/integrations/calling">Webhook key, Do Not Call list and texting registrations</Link>}</div></section>
+          {mailHook && <MailWebhook saved={mailHook.saved} />}
           <section className="panel"><div className="panel-h"><h2 className="h2">Monthly spending cap</h2></div><div className="pad stack">
             <div className="field"><label htmlFor="cap">Cap in dollars</label>
               <input id="cap" className="input num" inputMode="numeric" autoComplete="off" placeholder="12,000…" value={cap ?? (p.capDollars ? String(p.capDollars) : "")} aria-invalid={!!ce} aria-describedby={ce ? "ce" : undefined}
@@ -104,5 +107,27 @@ export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: P
       </div>
       {dialog}
     </>
+  );
+}
+
+/** Platform email: the secret that signs bounce and complaint events, pasted from the provider's webhook page. */
+function MailWebhook({ saved }: { saved: boolean }) {
+  const { fire } = useRun();
+  const [value, setValue] = useState("");
+  const [err, setErr] = useState("");
+  const save = () => {
+    if (!/^whsec_[A-Za-z0-9+/=]{22,200}$/.test(value.trim())) return setErr("Paste the signing secret from the provider’s webhook page. It starts with whsec_.");
+    fire(setMailWebhookSecret({ secret: value.trim() }));
+    setValue("");
+  };
+  return (
+    <section className="panel"><div className="panel-h"><h2 className="h2">Delivery events</h2><span className={"st " + (saved ? "ok" : "warn")}>{saved ? "Secret saved" : "Not set"}</span></div><div className="pad stack">
+      <span className="small muted">Point the provider’s webhook at /api/webhooks/Resend for bounces, complaints, failures and deliveries. Bounces and complaints raise a security alert.</span>
+      <div className="field"><label htmlFor="mailhook">{saved ? "Paste a new signing secret" : "Paste the signing secret"}</label>
+        <input id="mailhook" className="input num" type="password" autoComplete="off" spellCheck={false} value={value} aria-invalid={!!err} aria-describedby={err ? "mailhook-e" : undefined}
+          onChange={(e) => { setValue(e.target.value); setErr(""); }} />
+        {err && <p className="ferr" id="mailhook-e" role="alert">{err}</p>}</div>
+      <button type="button" className="btn ghost" onClick={save}>Save secret</button>
+    </div></section>
   );
 }
