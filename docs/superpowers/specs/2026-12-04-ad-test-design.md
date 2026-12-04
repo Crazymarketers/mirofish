@@ -72,7 +72,7 @@ pattern for the other three.
 3. *Short-lived signed links the engine fetches.* Smallest requests, but opens an internet-facing download route and the
    engines would need to reach the app.
 
-**Where images are stored** (Ajibola's decision, card in the thread; recommended: Cloudflare R2)
+**Where images are stored** (decided by Ajibola 2026-12-04: Cloudflare R2)
 1. **Private R2 bucket** bound to the Worker, keys `research/<tenant_id>/<asset_id>`, never public. A tenant table
    `research.ad_assets` (RLS) is the only way to find a key; the app reads an object only after finding its row.
    Objects are deleted 90 days after the experiment finishes (lifecycle rule plus a cleanup job).
