@@ -63,7 +63,7 @@ const Alternative = z.object({
   price: text(1, 80, "The alternative's price").optional(),
 }).strict();
 
-const DO_NOTHING = { name: "Doing nothing", kind: "do_nothing" as const, description: "Carry on as today without buying anything new." };
+const DO_NOTHING: z.output<typeof Alternative> = { name: "Doing nothing", kind: "do_nothing", description: "Carry on as today without buying anything new." };
 
 export const IdeaTestInputsSchema = z.object({
   problem: text(10, 1500, "The problem"),

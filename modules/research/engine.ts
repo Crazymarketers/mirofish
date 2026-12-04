@@ -1,6 +1,7 @@
 import type { ModelType } from "./types";
 import type { EngineFactory, ResearchEngine } from "./contract";
 import { mockEngine } from "./adapters/mock";
+import { concordiaEngine, concordiaConfigured } from "./adapters/concordia";
 
 /** Picks the engine adapter for each research model. Server-side only: which engine ran is never shown to a business. */
 
@@ -10,17 +11,25 @@ import { mockEngine } from "./adapters/mock";
  */
 export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
   mock: (o) => mockEngine(o),
+  concordia: (o) => concordiaEngine(o),
 };
 
-/** Which engine runs each research model. All four use the mock until the engine services are live. */
-const ROUTES: Record<ModelType, string> = { buyer_panel: "mock", idea_test: "mock", social_reaction: "mock", market_simulation: "mock" };
+/**
+ * Which engine runs each research model. A model moves to its engine only once that engine's service is configured
+ * (URL and token in the environment); until then it stays on the demo engine. Read at call time, so config changes
+ * need no code change.
+ */
+export function routeFor(modelType: ModelType, env: Record<string, string | undefined> = process.env): string {
+  if (modelType === "idea_test" && concordiaConfigured(env)) return "concordia";
+  return "mock";
+}
 
 const engines = new Map<string, ResearchEngine>();
 let override: ResearchEngine | null = null;
 
 export function engineFor(modelType: ModelType): ResearchEngine {
   if (override) return override;
-  return engineByKey(ROUTES[modelType]);
+  return engineByKey(routeFor(modelType));
 }
 
 export function engineByKey(key: string): ResearchEngine {

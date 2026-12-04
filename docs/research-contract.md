@@ -9,11 +9,12 @@ The app side of research: a business runs a brief past one of four research mode
 | `modelType` | Shown to a business as | Engine (server and super admin only) |
 | --- | --- | --- |
 | `buyer_panel` | Buyer panel | TinyTroupe, once its service is live |
-| `scenario_simulation` | Scenario simulation | Concordia |
+| `idea_test` | Idea test | Concordia (replaced Scenario simulation, 2026-12-04) |
 | `social_reaction` | Social reaction | MiroFish engine |
 | `market_simulation` | Market simulation | AgentSociety |
 
-All four route to the mock engine today (`modules/research/engine.ts`, `ROUTES`). Engine names never reach a business:
+All four route to the mock engine today, except the Idea test, which goes to Concordia once `RESEARCH_CONCORDIA_URL` and
+`ENGINE_SERVICE_TOKEN` are set (`modules/research/engine.ts`, `routeFor`). Engine names never reach a business:
 `getResults` returns `businessView()`, which drops `engine`, `engineCommit`, `llmModel` and `cost` from the run metadata.
 
 ## What screens call (`modules/research/index.ts`)
@@ -43,6 +44,16 @@ To add an engine: write the adapter in `modules/research/adapters/`, add it to `
 `ROUTES`. `tests/research/engine-contract.test.ts` then runs it through a full experiment for every model it supports and
 checks it returns a valid `ResearchResult`. An HTTP adapter maps onto the engine services' contract: `POST /runs`
 (createExperiment + run), `GET /runs/{id}` with the tenant header (getStatus, getResults).
+
+## The Idea test (`modules/research/models/idea-test`)
+
+Design: `docs/superpowers/specs/2026-12-04-idea-test-design.md`. Its own inputs (`IdeaTestInputsSchema`: problem, B2B or
+B2C, proposed price and pricing model, 3 to 6 price points or 0.6×/1×/1.4×/2× derived, alternatives with "doing nothing"
+always added, features, segments, 10 to 60 personas in threes for B2B, 3/6/12-month horizon) and its own results section
+(`ResearchResult.ideaTest`: viability, pricing, best customers, barriers, switching, features, retention, sceptic
+challenge, B2B buying group, product changes, validation scenarios, predictions for the learning loop). Cost:
+`estimateIdeaTest` and `IDEA_TEST_PROFILE` for the shared research layer. Adapter: `adapters/concordia.ts`; scenario:
+`engines/concordia/service/scenarios/idea_test.py`.
 
 ## The standard ResearchResult (`modules/research/types.ts`)
 

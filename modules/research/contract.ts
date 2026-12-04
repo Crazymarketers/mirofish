@@ -34,5 +34,12 @@ export type EngineStatus =
 /** The engine has no such experiment for this business. */
 export class EngineNotFound extends Error { constructor() { super("No such experiment on this engine"); } }
 
-export type EngineOptions = { now?: () => number };
+export type EngineOptions = {
+  now?: () => number;
+  /** HTTP adapters only: the fetch to use (tests pass a fake engine service). */
+  fetch?: typeof fetch;
+  /** HTTP adapters only: the engine service's URL and token, instead of the environment (tests). */
+  url?: string;
+  token?: string;
+};
 export type EngineFactory = (o?: EngineOptions) => ResearchEngine;

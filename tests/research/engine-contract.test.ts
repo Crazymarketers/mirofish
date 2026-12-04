@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { ENGINE_FACTORIES } from "@/modules/research/engine";
+import { fakeEngineService } from "./fakes/engine-service";
 import { EngineNotFound, type ResearchEngine } from "@/modules/research/contract";
 import { IdeaTestInputsSchema, priceLabel } from "@/modules/research/models/idea-test/inputs";
 import { MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, businessView, validateResult, ResearchResultSchema, type ModelType } from "@/modules/research/types";
@@ -44,7 +45,10 @@ async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId
 for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
   describe(`research engine adapter: ${key}`, () => {
     const c = clock();
-    const engine = factory({ now: c.now });
+    // HTTP adapters talk to an in-memory engine service on the same clock; the mock ignores it.
+    const svc = fakeEngineService({ now: c.now });
+    const engine = factory({ now: c.now, fetch: svc.fetch, url: svc.url, token: svc.token });
+    const general = engine.modelTypes.find((m) => m !== "idea_test");
 
     it("declares at least one research model, all of them real ones", () => {
       expect(engine.modelTypes.length).toBeGreaterThan(0);
@@ -105,9 +109,9 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
       expect(await engine.getResults(ref)).toEqual(await engine.getResults(ref));
     });
 
-    it("scores per segment when no options are given", async () => {
+    it.skipIf(!general)("scores per segment when no options are given", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
+      const id = await engine.createExperiment(tenantId, general!, BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
       const ref = { tenantId, experimentId: id };
       await engine.run(ref);
       c.advance(3_600_000);
