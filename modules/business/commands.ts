@@ -14,6 +14,7 @@ import { okEmail } from "@/modules/identity/signup";
 import * as Dir from "@/modules/identity/directory";
 import * as Billing from "@/modules/billing/accounts";
 import * as Pay from "@/modules/billing/stripe";
+import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
 import { priceBook } from "@/modules/admin/console";
 import { reassignOpenLeads } from "@/modules/sales";
 import { getBranding, saveBranding } from "./settings";
@@ -36,6 +37,8 @@ async function run(actor: Actor, perm: Permission, fn: (q: Queryable, tenantId: 
     if (e instanceof UserError) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
     if (e instanceof Pay.NotConnected) return { ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask ProveAndLaunch to connect them." };
+    if (e instanceof Pay.PaymentsUnavailable) return { ok: false, error: e.message };
+    if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
     throw e;
   }
 }
@@ -58,9 +61,16 @@ async function member(q: Queryable, tenantId: string, id: string) {
 
 // ---------- Team ----------
 
+/** Sends an email after the change is saved. False when it couldn't go out (logged; the mail module alerts the super admin). */
+async function mailed(send: () => Promise<void>): Promise<boolean> {
+  try { await send(); return true; }
+  catch (e) { console.error(JSON.stringify({ level: "error", msg: "invite email not sent", error: (e as Error).message.slice(0, 200) })); return false; }
+}
+
 export function inviteMember(actor: Actor, meta: Meta, input: { name: string; email: string; role: "sales" }) {
   let mailOut: (() => Promise<void>) | null = null;
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const name = String(input.name ?? "").trim().slice(0, 200);
     const email = String(input.email ?? "").trim().toLowerCase();
     if (!name) refuse("Enter their full name.", "name");
@@ -79,12 +89,18 @@ export function inviteMember(actor: Actor, meta: Meta, input: { name: string; em
     const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "Your manager";
     mailOut = () => mailInvitation({ to: email, business: p.name, inviter, token });
     return ok(`Invite sent to ${email}`, { id });
-  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
+  }).then(async (r) => {
+    if (!r.ok || !mailOut) return r;
+    // The invite is saved either way; if the email couldn't go out, say so plainly (the super admin is alerted by the mail module).
+    if (!(await mailed(mailOut))) return ok(`Invite saved, but the email couldn’t be sent just now. Use “Resend invite” in a few minutes.`, r.data);
+    return r;
+  });
 }
 
 export function resendInvite(actor: Actor, meta: Meta, input: { id: string }) {
   let mailOut: (() => Promise<void>) | null = null;
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const inv = await Dir.getInvitation(q, Id.parse(input.id));
     if (!inv || inv.tenantId !== tenantId) refuse("That invite no longer exists.");
     const token = newToken();
@@ -94,7 +110,11 @@ export function resendInvite(actor: Actor, meta: Meta, input: { id: string }) {
     const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "Your manager";
     mailOut = () => mailInvitation({ to: inv!.email, business: p.name, inviter, token });
     return ok(`Invite sent again to ${inv!.email}`);
-  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
+  }).then(async (r) => {
+    if (!r.ok || !mailOut) return r;
+    if (!(await mailed(mailOut))) return { ok: false, error: "The email couldn’t be sent just now. Try again in a few minutes." } as Result;
+    return r;
+  });
 }
 
 export function withdrawInvite(actor: Actor, meta: Meta, input: { id: string }) {
@@ -143,6 +163,7 @@ export function removeMember(actor: Actor, meta: Meta, input: { id: string; move
 
 export function restoreMember(actor: Actor, meta: Meta, input: { id: string }) {
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const id = Id.parse(input.id);
     const inv = await Dir.getInvitation(q, id);
     if (inv && inv.tenantId === tenantId) {
@@ -183,6 +204,7 @@ const LABEL: Record<keyof SettingsPatch, string> = { name: "Name", website: "Web
 
 export function saveSettings(actor: Actor, meta: Meta, patch: SettingsPatch) {
   return run(actor, "business.settings", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const keys = (Object.keys(LABEL) as (keyof SettingsPatch)[]).filter((k) => patch[k] !== undefined);
     if (!keys.length) refuse("Nothing changed.");
     const v = Object.fromEntries(keys.map((k) => [k, String(patch[k]).trim()])) as SettingsPatch;
@@ -273,7 +295,9 @@ export function changePlan(actor: Actor, meta: Meta, input: { planKey: string })
       label: `Plan changed · ${cur?.name ?? "—"} → ${next.name}` });
     await publish(q, { type: "plan.changed", tenantId, payload: { businessId: tenantId, fromPlanId: cur?.id ?? null, toPlanId: next.id } });
     // Starts with the next invoice; with no card yet, the subscription begins when one is added.
-    if (Pay.stripeConnected()) await Pay.syncSubscription(q, tenantId);
+    // A Stripe outage doesn't undo the change: the subscription catches up on the next scheduled run.
+    if (Pay.stripeConnected() && !(await Pay.syncSubscriptionOrLater(q, tenantId)))
+      return ok(`You’re on ${next.name} now. Your next invoice will update in a few minutes.`, { from: cur?.key ?? null });
     return ok(`You’re on ${next.name} now`, { from: cur?.key ?? null });
   });
 }
@@ -289,6 +313,17 @@ export function startCheckout(actor: Actor, meta: Meta, input: { kind: "card" } 
     const cents = Math.round(credits * (await priceBook(q)).unit * 100);
     await log(q, meta, { action: "credits.checkout_started", targetType: "business", targetId: tenantId, field: "Credits", after: num(credits), label: `Started buying ${num(credits)} credits` });
     return ok("Opening the secure payment page", { url: await Pay.startCreditCheckout(q, tenantId, actor.userId, who, credits, cents) });
+  });
+}
+
+/** Stripe's customer portal: card, invoices and billing details. Works while the account is read-only, so an owner can always pay. */
+export function openPortal(actor: Actor, meta: Meta) {
+  return run(actor, "billing.manage", async (q, tenantId) => {
+    if (!Pay.stripeConnected()) throw new Pay.NotConnected();
+    const p = (await Dir.getProfile(q, tenantId))!;
+    const url = await Pay.startPortal(q, tenantId, { business: p.name, email: (await Dir.userEmail(q, actor.userId)) ?? "" });
+    await log(q, meta, { action: "billing.portal_opened", targetType: "business", targetId: tenantId, label: "Opened the billing portal" });
+    return ok("Opening your billing portal", { url });
   });
 }
 

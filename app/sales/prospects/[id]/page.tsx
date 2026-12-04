@@ -14,15 +14,17 @@ export default async function Company({ params }: { params: Promise<{ id: string
   const d = data(await S.companyDetail(actor, id));
   if (!d) notFound();
   const lists = data(await S.lists(actor)).map((l) => ({ id: l.id, name: l.name }));
+  const cost = data(await S.revealCost(actor));
   const c = d.company;
   return (
     <CompanyView
-      company={{ id: c.id, name: c.name, industry: c.industry, city: c.city, staff: `${c.staff} staff`, refreshed: when(c.refreshedAt),
-        facts: [["Website", c.website ?? "—"], ["Founded", c.founded ? String(c.founded) : "—"], ["Locations", c.locations ?? "—"], ["Staff", String(c.staff)], ["Yearly revenue", c.revenueBand ? `${c.revenueBand} (estimate)` : "—"]],
+      company={{ id: c.id, name: c.name, industry: c.industry, city: c.city || "—", staff: c.staff ? `${c.staff} staff` : (c.sizeBand ? `${c.sizeBand} staff` : "Size unknown"), refreshed: when(c.refreshedAt),
+        facts: [["Website", c.website ?? "—"], ["Founded", c.founded ? String(c.founded) : "—"], ["Locations", c.locations ?? "—"], ["Staff", c.staff ? String(c.staff) : (c.sizeBand || "—")], ["Yearly revenue", c.revenueBand ? `${c.revenueBand} (estimate)` : "—"]],
         signals: c.signals.map((s) => [s.text, s.when]) }}
-      people={d.people.map((p) => ({ id: p.id, name: p.name, title: p.title, email: p.verified ? p.email : p.emailMasked, phone: p.verified ? (p.phone ?? "—") : (p.phoneMasked ?? "—"),
-        state: p.verified === null ? "hidden" : p.verified ? "ok" : "none", isLead: p.isLead }))}
+      people={d.people.map((p) => ({ id: p.id, name: p.name, title: p.title, email: p.verified ? p.email : p.emailMasked, phone: p.phoneState === "ok" ? (p.phone ?? "—") : (p.phoneMasked ?? "—"),
+        state: p.verified === null ? "hidden" : p.verified ? "ok" : "none", phoneState: p.phoneState ?? "hidden", dnc: p.phoneDnc, isLead: p.isLead }))}
       lists={lists}
+      cost={cost}
     />
   );
 }

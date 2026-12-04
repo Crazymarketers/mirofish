@@ -5,13 +5,14 @@ import { isOptedOut } from "@/modules/privacy/optouts";
 import { ownLead } from "./leads";
 import * as R from "./repo";
 import type { ActivityRow, CompanyRow, LeadRow, Signal } from "./repo";
+import { meetingsForLead, type Meeting } from "./meetings";
 
 /**
  * What the assistant (modules/ai) may read about leads, always inside the caller's business transaction (RLS) and
  * only for leads this person may work: their own, or anyone's for the owner. The ai module never queries sales tables.
  */
 export type Who = { q: Queryable; tenantId: string; userId: string; isOwner: boolean };
-export type LeadFacts = { lead: LeadRow; company: CompanyRow | null; activity: ActivityRow[]; optedOut: boolean };
+export type LeadFacts = { lead: LeadRow; company: CompanyRow | null; activity: ActivityRow[]; optedOut: boolean; meetings?: Meeting[] };
 export type HotInput = { lead: LeadRow; signals: Signal[]; recent: { kind: string; outcome: string | null; at: Date }[] };
 
 /** One lead with its company and latest activity, or the reason it can't be used. */
@@ -19,7 +20,8 @@ export async function leadFacts(c: Who, leadId: string): Promise<LeadFacts | { e
   try {
     const lead = (await ownLead(c, leadId, { forWrite: true }))!;
     const found = await R.getCompany(c.q, c.tenantId, lead.companyId);
-    return { lead, company: found && R.publicCompany(found), activity: await R.activityFor(c.q, c.tenantId, lead.id, 12), optedOut: await isOptedOut(c.q, { email: lead.email, phone: lead.phone }) };
+    return { lead, company: found && R.publicCompany(found), activity: await R.activityFor(c.q, c.tenantId, lead.id, 12), optedOut: await isOptedOut(c.q, { email: lead.email, phone: lead.phone }),
+      meetings: await meetingsForLead(c.q, c.tenantId, lead.id) };
   } catch (e) {
     if (e instanceof UserError) return { error: e.message };
     throw e;

@@ -5,6 +5,7 @@ import { withTenant } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { ProviderUnavailable } from "@/modules/integrations/prospects";
+import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
 
 export type Meta = { ip: string; userAgent: string };
 export type Result<T = undefined> = { ok: true; message: string; data: T } | { ok: false; error: string; field?: string };
@@ -33,9 +34,16 @@ export async function run<T>(actor: Actor, perm: Permission, fn: (c: Ctx) => Pro
       return field ? { ok: false, error: i?.message ?? "Check the details and try again.", field } : { ok: false, error: i?.message ?? "Check the details and try again." };
     }
     if (e instanceof ProviderUnavailable) return { ok: false, error: "We couldn’t reach the company data just now. Nothing was charged. Try again." };
+    if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
     throw e;
   }
 }
+
+/**
+ * First line of every command that sells, spends credits or changes the pipeline: refused while the account is
+ * read-only after an unpaid bill. Reading, opt-outs, suppression, hang-ups and handovers stay open.
+ */
+export const writable = (c: Ctx) => assertWritable(c.q, c.tenantId, c.isOwner ? "owner" : "team");
 
 /** Read-only variant: same checks, returns the value. */
 export function read<T>(actor: Actor, fn: (c: Ctx) => Promise<T>): Promise<Result<T>> {

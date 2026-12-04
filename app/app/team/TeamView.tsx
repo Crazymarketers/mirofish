@@ -38,7 +38,7 @@ export function TeamView({ rows, seats, used, openInvite }: { rows: Row[]; seats
     <>
       <div className="ph">
         <div className="ph-l"><span className="eyebrow">People</span><h1 className="display d-m">Team</h1><p className="lede">{used} of {seats} seats used.</p></div>
-        <div className="ph-r"><button type="button" className="btn lime" onClick={openI}>Invite someone</button></div>
+        <div className="ph-r"><button type="button" className="btn lime" onClick={openI}>Invite a salesperson</button></div>
       </div>
       <div className="row">
         <input className="input" style={{ width: 260, maxWidth: "100%" }} aria-label="Search people" placeholder="Search people…" autoComplete="off" value={q} onChange={(x) => setQ(x.target.value)} />
@@ -68,9 +68,9 @@ export function TeamView({ rows, seats, used, openInvite }: { rows: Row[]; seats
       )}
       {!list.length && (rows.length
         ? <div className="panel empty"><h2 className="h2">Nobody matches</h2><span className="small">Try a shorter name or another status.</span><button type="button" className="btn ghost sm" onClick={() => { setQ(""); setF("Everyone"); }}>Clear all filters</button></div>
-        : <div className="panel empty"><h2 className="h2">Nobody here yet</h2><span className="small">Invite a salesperson to start finding buyers.</span><button type="button" className="btn ghost sm" onClick={openI}>Invite someone</button></div>)}
+        : <div className="panel empty"><h2 className="h2">Nobody here yet</h2><span className="small">Invite a salesperson to start finding buyers.</span><button type="button" className="btn ghost sm" onClick={openI}>Invite a salesperson</button></div>)}
 
-      <Drawer open={open} onClose={() => setOpen(false)} title="Invite someone" focusId="in" onSubmit={send}>
+      <Drawer open={open} onClose={() => setOpen(false)} title="Invite a salesperson" focusId="in" onSubmit={send}>
         <div className="field">
           <label htmlFor="in">Full name</label>
           <input id="in" className="input" value={n} onChange={(x) => { setN(x.target.value); setEn(""); }} aria-invalid={!!en} aria-describedby={en ? "inx" : undefined} autoComplete="off" maxLength={200} />

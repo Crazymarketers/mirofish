@@ -7,7 +7,7 @@ import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import { encryptVault, hashToken, newToken } from "@/shared/security/crypto";
-import { hasLiveAdapter, syncProvider } from "@/modules/integrations/live";
+import { hasLiveAdapter, syncProvider, takesAppSecret } from "@/modules/integrations/live";
 import { revokeAllSessions } from "@/modules/identity/sessions";
 import { CAPABILITIES, DEFAULT_ROUTE, LABELS, PRESETS, isValidChoice, withDefaults, type Capability, type RouteChoices } from "@/modules/integrations/routing";
 import { num } from "@/shared/format";
@@ -15,6 +15,7 @@ import { auditRows, priceBook } from "./console";
 import * as Dir from "@/modules/identity/directory";
 import * as Ledger from "@/modules/billing/ledger";
 import * as Reg from "@/modules/integrations/registry";
+import { setWebhookSecret } from "@/modules/integrations";
 import { matchAudit, type AuditFilter } from "./audit-filter";
 
 export type Meta = { ip: string; userAgent: string };
@@ -331,7 +332,7 @@ export function rotateKey(actor: Actor, meta: Meta, input: { key: string; reason
 }
 
 const Secret = z.string().trim().min(16, "That doesn’t look like a full key. Paste the whole key.").max(200, "That key is too long.")
-  .regex(/^[A-Za-z0-9_\-.]+$/, "Keys only use letters, numbers, dashes, dots and underscores.");
+  .regex(/^[A-Za-z0-9_\-.~]+$/, "Keys only use letters, numbers, dashes, dots, tildes and underscores.");
 
 /**
  * Connects or replaces a live provider's key. The key is encrypted into the vault and only its last four characters
@@ -342,7 +343,8 @@ export function setProviderKey(actor: Actor, meta: Meta, input: { key: string; s
   return run(actor, "integrations.manage", async (q) => {
     const p = z.object({ key: z.string(), secret: Secret, reason: Reason }).parse(input);
     const pr = await provider(q, p.key);
-    if (!hasLiveAdapter(pr.key)) refuse(`${pr.display_name} runs on built-in data for now. There is no key to connect yet.`);
+    // A platform API key, or the client secret of the OAuth app people sign in to (RingCentral, calendars).
+    if (!hasLiveAdapter(pr.key) && !takesAppSecret(pr.key)) refuse(`${pr.display_name} runs on built-in data for now. There is no key to connect yet.`);
     const old = await Reg.latestKey(q, pr.id, { working: true });
     const last4 = p.secret.slice(-4);
     const ref = `vault://providers/${pr.key.toLowerCase()}/production/${Date.now()}`;
@@ -355,12 +357,27 @@ export function setProviderKey(actor: Actor, meta: Meta, input: { key: string; s
   });
 }
 
+const MailHookSecret = z.string().trim().regex(/^whsec_[A-Za-z0-9+/=]{22,200}$/, "Paste the signing secret from the email provider’s webhook page. It starts with whsec_.");
+
+/**
+ * The signing secret for platform email delivery events (bounces, complaints). Encrypted into the vault; only events
+ * signed with it are accepted. Never returned or logged; setWebhookSecret writes the audit entry with its last four.
+ */
+export function setMailWebhookSecret(actor: Actor, _meta: Meta, input: { secret: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const secret = MailHookSecret.parse(input?.secret ?? "");
+    await setWebhookSecret(q, actor, "Resend", secret);
+    return ok("Webhook secret saved. Only delivery events signed with it are accepted.");
+  });
+}
+
 /** Checks the key now and refreshes the credit balance and rate-limit use. */
 export async function syncProviderNow(actor: Actor, meta: Meta, input: { key: string }): Promise<Result> {
   assertCan(actor, "integrations.manage");
   const key = z.string().max(80).parse(input.key);
   const found = await withPlatform({ userId: actor.userId }, (q) => Reg.getProvider(q, key));
   if (!found) return fail("That provider isn’t set up any more.");
+  if (takesAppSecret(found.key)) return fail(`Each person signs in to ${found.name} themselves. There is nothing to sync.`);
   if (!hasLiveAdapter(found.key)) return fail(`${found.name} runs on built-in data. There is nothing to sync.`);
   const r = await syncProvider(found.key);
   await withPlatform({ userId: actor.userId }, (q) => log(q, meta, { action: "provider.synced", reason: r.ok ? "Manual sync" : r.error, field: found.name,

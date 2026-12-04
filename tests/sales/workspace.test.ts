@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
+import pg from "pg";
 import { randomUUID } from "node:crypto";
 import * as S from "@/modules/sales";
 import { setMockProspectsDown } from "@/modules/integrations/adapters/mock-prospects";
@@ -57,6 +58,18 @@ describe("prospect search and company detail", () => {
     expect(JSON.stringify(rows)).not.toMatch(/TheirStack|Apollo|Lusha/);
   });
 
+  it("costs the same few database calls however many companies come back", async () => {
+    const count = async (f: Parameters<typeof S.searchCompanies>[1]) => {
+      const spy = vi.spyOn(pg.Client.prototype, "query");
+      try { const rows = ok(await S.searchCompanies(rep, f)); return { rows: rows.length, calls: spy.mock.calls.length }; } finally { spy.mockRestore(); }
+    };
+    const few = await count({ industry: "Dental clinics", location: "Austin, TX" });
+    const many = await count({ industry: "Dental clinics" });
+    expect(many.rows).toBeGreaterThan(few.rows);
+    expect(many.calls).toBe(few.calls);
+    expect(many.calls).toBeLessThanOrEqual(12);
+  });
+
   it("says try again when the data source is down", async () => {
     setMockProspectsDown(true);
     expect(await S.searchCompanies(rep, { industry: "Software" })).toEqual({ ok: false, error: "We couldn’t reach the company data just now. Nothing was charged. Try again." });
@@ -104,8 +117,36 @@ describe("revealing contact details", () => {
     expect(await credits(t)).toBe(before);
   });
 
+  it("records in the lookup ledger only what the business was actually charged", async () => {
+    const shop = await business("Ledger Check");
+    const r: Actor = { userId: await makeUser(shop, "sales"), tenantId: shop, role: "sales" };
+    await db("insert into sales.suppressions(tenant_id, value) values ($1, 'maria.lopez@brightsmile.example')", [shop]);
+    const co = ok(await S.searchCompanies(r, { industry: "Dental clinics", location: "Austin, TX" })).find((c) => c.name === "Bright Smile Dental")!;
+    const p = ok(await S.companyDetail(r, co.id))!.people.find((x) => x.name === "Dr. Maria Lopez")!;
+    expect(ok(await S.revealContact(r, meta, { contactId: p.id }))).toMatchObject({ charged: 0 });
+    expect((await db<{ c: number }>("select coalesce(sum(credits_charged),0)::int c from integrations.lookup_ledger where tenant_id = $1", [shop]))[0].c).toBe(0);
+  });
+
   it("can't reveal another business's contact", async () => {
     expect(await S.revealContact(outsider, meta, { contactId: maria })).toEqual({ ok: false, error: "That person isn’t in your prospects." });
+  });
+
+  it("tells the salesperson what a reveal costs before they click, without showing the balance", async () => {
+    const cost = ok(await S.revealCost(rep));
+    expect(cost).toEqual({ credits: 2, phoneCredits: 10, blocked: null, phoneBlocked: null });
+    expect(JSON.stringify(cost)).not.toMatch(/balance|TheirStack|Apollo|Lusha/i);
+    await expect(S.revealCost(cmo)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("says up front when reveals are paused", async () => {
+    const poor = await business("Empty Wallet", 1);
+    const r: Actor = { userId: await makeUser(poor, "sales"), tenantId: poor, role: "sales" };
+    const out = "Your business is out of credits. Ask your owner to top up.";
+    expect(ok(await S.revealCost(r))).toEqual({ credits: 2, phoneCredits: 10, blocked: out, phoneBlocked: out });
+    await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 50, 'seed', 'opening')", [poor]);
+    expect(ok(await S.revealCost(r))).toMatchObject({ blocked: null, phoneBlocked: null });
+    await db("update billing.accounts set payment_failed_at = now() - interval '8 days' where tenant_id = $1", [poor]);
+    expect(ok(await S.revealCost(r)).blocked).toBe("Your business’s account is read-only because a payment is overdue. Ask your owner to update the card. Your work is safe.");
   });
 
   it("stops when the business is out of credits or a payment is overdue", async () => {
@@ -116,7 +157,7 @@ describe("revealing contact details", () => {
     expect(await S.revealContact(r, meta, { contactId: p.id })).toEqual({ ok: false, error: "Your business is out of credits. Ask your owner to top up." });
     await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 50, 'seed', 'opening')", [poor]);
     await db("update billing.accounts set payment_failed_at = now() - interval '8 days' where tenant_id = $1", [poor]);
-    expect(await S.revealContact(r, meta, { contactId: p.id })).toEqual({ ok: false, error: "A payment is overdue, so new lookups are paused. Ask your owner to update the card." });
+    expect(await S.revealContact(r, meta, { contactId: p.id })).toEqual({ ok: false, error: "Your business’s account is read-only because a payment is overdue. Ask your owner to update the card. Your work is safe." });
     await db("update billing.accounts set payment_failed_at = now() - interval '2 days' where tenant_id = $1", [poor]);
     expect((await S.revealContact(r, meta, { contactId: p.id })).ok).toBe(true);
   });

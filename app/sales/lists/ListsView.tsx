@@ -1,16 +1,24 @@
 "use client";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useRun } from "@/components/console/useRun";
-import { createLead } from "../actions";
+import { SequenceStart } from "@/components/sales/SequenceStart";
+import { createLead, listSequenceReadiness, startSequenceForList } from "../actions";
+
+/** The business's email sequences, for "Add this list to a sequence". mode "none" hides it. */
+export type ListSequences = { mode: "own" | "platform" | "demo" | "none"; unreachable: boolean; sequences: { id: string; name: string; active: boolean }[]; rules: readonly string[]; batch: number } | null;
 
 type List = { id: string; name: string; why: string; src: string; srcCls: string; people: number; companies: number; ref: string; on: boolean };
 type Row = { contactId: string; name: string; title: string; company: string; why: string; contact: string; leadId: string | null; needsReview: boolean };
 
-export function ListsView({ lists, cur, rows, companiesOnly, kpis }: {
+export function ListsView({ lists, cur, rows, companiesOnly, kpis, seq }: {
   lists: List[]; cur: { id: string; name: string; why: string } | null; rows: Row[]; companiesOnly: { id: string; name: string; city: string; why: string }[]; kpis: [string, string, string][];
+  seq: ListSequences;
 }) {
   const { run, pending } = useRun();
+  const [seqOpen, setSeqOpen] = useState(false);
+  const curId = cur?.id ?? "";
+  const loadSeq = useCallback((sequenceId: string) => listSequenceReadiness({ listId: curId, sequenceId }), [curId]);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<Record<string, boolean>>({});
   const shown = useMemo(() => {
@@ -83,6 +91,21 @@ export function ListsView({ lists, cur, rows, companiesOnly, kpis }: {
               {companiesOnly.length > 0 && (
                 <div className="list" style={{ borderTop: "1px solid #E4E2DC" }}>
                   {companiesOnly.map((c) => <Link className="li btnli" key={c.id} href={`/sales/prospects/${c.id}`} style={{ textDecoration: "none", color: "#111" }}><span className="grow"><b>{c.name}</b><small>{c.city}{c.why ? ` · ${c.why}` : ""}</small></span><span className="btn sm">Pick people</span></Link>)}
+                </div>
+              )}
+              {cur && rows.length > 0 && seq && seq.mode !== "none" && (
+                <div className="stack" style={{ gap: 12, padding: "12px 16px", borderTop: "1px solid #E4E2DC" }}>
+                  <button type="button" className="btn ghost sm" style={{ alignSelf: "flex-start" }} aria-expanded={seqOpen} aria-controls="list-seq" onClick={() => setSeqOpen(!seqOpen)}>
+                    {seqOpen ? "Close" : "Add this list to an email sequence"}
+                  </button>
+                  {seqOpen && (
+                    <div id="list-seq">
+                      {seq.unreachable ? <p className="ferr" role="alert" style={{ margin: 0 }}>The sequence service didn’t answer just now. Nothing was changed. Reload the page to try again.</p>
+                        : <SequenceStart id="list" sequences={seq.sequences} rules={seq.rules} demo={seq.mode === "demo"} load={loadSeq} pending={pending} secondary
+                            verb={`Add up to ${seq.batch} people`} note={`People with a revealed email who haven’t opted out, bounced or unsubscribed are added, up to ${seq.batch} at a time. Anyone new becomes your lead.`}
+                            start={(sequenceId) => run(startSequenceForList({ listId: curId, sequenceId, confirmed: true }))} />}
+                    </div>
+                  )}
                 </div>
               )}
               <span className="tiny muted" style={{ display: "block", padding: "12px 16px" }}>People on the do-not-contact list never appear here. Contact details are refreshed every 90 days.</span>

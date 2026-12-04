@@ -16,7 +16,7 @@ const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0");
 const codeHash = (token: string, code: string) => hashToken(`${token}:${code}`);
 
 export type StartResult =
-  | { status: "code_sent"; token: string }
+  | { status: "code_sent"; token: string; mailFailed?: boolean }
   | { status: "exists" | "limited" }
   | { status: "invalid"; errors: { name?: string; email?: string; password?: string } };
 
@@ -43,15 +43,15 @@ export async function startSignup(input: { name: string; email: string; password
   ]));
   const s = r.rows[0].s as "ok" | "exists" | "limited";
   if (s !== "ok") return { status: s };
-  await mailCode(email, code);
+  // The account is started either way; when the code couldn't be emailed, the page says so and offers a new code.
+  if (!(await mailCode(email, code).then(() => true, logMailFailure))) return { status: "code_sent", token, mailFailed: true };
   return { status: "code_sent", token };
 }
 
+const logMailFailure = (e: Error) => { console.error(JSON.stringify({ level: "error", msg: "sign-up code email not sent", error: e.message.slice(0, 200) })); return false; };
+
 function mailCode(email: string, code: string) {
-  return sendMail({
-    to: email, subject: `${code} is your ProveAndLaunch code`,
-    text: `Your code is ${code}. It works for ${SIGNUP.codeMinutes} minutes.\n\nIf you didn’t try to create a ProveAndLaunch account, ignore this email.`,
-  });
+  return sendMail({ to: email, template: "signup_code", data: { code, minutes: SIGNUP.codeMinutes } });
 }
 
 export async function signupState(token: string | undefined) {
@@ -71,7 +71,7 @@ export async function verifySignupCode(token: string, code: string): Promise<Ver
   return r.rows[0].s;
 }
 
-export type ResendResult = "ok" | "wait" | "limit" | "gone" | "verified";
+export type ResendResult = "ok" | "wait" | "limit" | "gone" | "verified" | "mail_failed";
 export async function resendSignupCode(token: string): Promise<ResendResult> {
   if (!token || token.length > 200) return "gone";
   const code = newCode();
@@ -80,7 +80,7 @@ export async function resendSignupCode(token: string): Promise<ResendResult> {
   const s = r.rows[0].s;
   if (s === "ok") {
     const st = await signupState(token);
-    if (st) await mailCode(st.email, code);
+    if (st && !(await mailCode(st.email, code).then(() => true, logMailFailure))) return "mail_failed";
   }
   return s;
 }

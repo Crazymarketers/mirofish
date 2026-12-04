@@ -17,6 +17,8 @@ export default async function Lists({ searchParams }: { searchParams: Promise<{ 
   const picked = list ?? all[0]?.id;
   const cur = picked ? data(await S.listMembers(actor, picked)) : null;
   if (list && !cur) notFound();
+  const so = await S.sequenceOptions(actor).catch(() => null);
+  const seq = so?.ok ? { mode: so.data.status.mode, unreachable: so.data.unreachable, sequences: so.data.sequences, rules: so.data.rules, batch: S.LIST_BATCH } : null;
   const people = all.reduce((a, l) => a + l.people, 0);
   const members = cur?.members ?? [];
   const leads = members.filter((m) => m.leadId).length;
@@ -36,6 +38,7 @@ export default async function Lists({ searchParams }: { searchParams: Promise<{ 
           ["Already your leads", String(leads), cur ? `in “${cur.list.name}”` : "—"],
           ["Verified contacts", revealed.length ? `${Math.round((revealed.filter((m) => m.verified).length / revealed.length) * 100)}%` : "—", "emails checked before you call"],
         ]}
+        seq={seq}
       />
       {!all.length && (
         <section className="panel empty">

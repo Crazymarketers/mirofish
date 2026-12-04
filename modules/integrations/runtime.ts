@@ -3,6 +3,12 @@ import type { Queryable } from "@/shared/db/client";
 import { SYSTEM_USER_ID, withPlatform } from "@/shared/db/tenant";
 import { publish } from "@/shared/events/outbox";
 import { openSystemIncident } from "@/modules/admin/alerts";
+import { DEFAULT_LIMITS, getAdapter } from "./catalog";
+import { ProviderError, type FailureKind } from "./errors";
+import type { Limits, Port } from "./ports";
+
+export { ProviderError, type FailureKind } from "./errors";
+export type { Limits } from "./ports";
 
 /**
  * How every live provider call runs (Rulebook 4): as a job with a deadline per attempt, retries with backoff,
@@ -10,19 +16,11 @@ import { openSystemIncident } from "@/modules/admin/alerts";
  * written in their own platform transactions, so a failure is recorded even when the caller's work rolls back.
  */
 
-export type FailureKind = "auth" | "rate_limited" | "timeout" | "server" | "bad_request" | "network" | "circuit_open";
-export class ProviderError extends Error {
-  constructor(public kind: FailureKind, message: string, public retryAfterMs?: number) { super(message); }
-}
 const RETRYABLE: FailureKind[] = ["rate_limited", "timeout", "server", "network"];
 
-export type Limits = { perMinute: number; timeoutMs: number; maxAttempts: number; breakerAfter: number; coolDownMs: number; budgetMs: number };
-/** Apollo's caps are 200/min for search and 1,000/min for enrichment; we stay well below the lower one. */
-export const LIMITS: Record<string, Limits> = {
-  Apollo: { perMinute: 150, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
-};
-const DEFAULT_LIMITS: Limits = { perMinute: 60, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 };
-export const limitsFor = (key: string) => LIMITS[key] ?? DEFAULT_LIMITS;
+/** Each provider's limits live on its adapter in the registry (catalog.ts). LIMITS is a live view of them by key. */
+export const limitsFor = (key: string): Limits => getAdapter(key)?.limits ?? DEFAULT_LIMITS;
+export const LIMITS: Record<string, Limits> = new Proxy({} as Record<string, Limits>, { get: (_, k) => (typeof k === "string" ? getAdapter(k)?.limits : undefined) });
 
 /** Integration bookkeeping is platform work: nobody signed in, never a business. */
 export const asPlatform = <T>(fn: (q: Queryable) => Promise<T>) => withPlatform({ userId: SYSTEM_USER_ID }, fn);
@@ -84,9 +82,27 @@ async function admit(key: string, ctx: CallCtx, operation: string, payload: unkn
   });
 }
 
+/** What the super admin's incident names as affected, from the contracts the provider serves (never a business's words). */
+const AREA: Record<Port, string> = { data: "Prospect data", outreach: "Email sequences", calling: "Calls and texts", calendar: "Calendar booking" };
+export const affectedBy = (key: string): string[] => {
+  const def = getAdapter(key);
+  const areas = (Object.keys(def?.ports ?? {}) as Port[]).map((p) => AREA[p]);
+  if (def?.mail) areas.push("Platform email");
+  return areas.length ? areas : ["Integrations"];
+};
+const fallbackNote = (key: string) => getAdapter(key)?.ports.data
+  ? "Businesses get the next provider on their route, or stored data where there is some."
+  : "Businesses see a plain “try again” message; nothing is charged for calls that didn’t go through.";
+
 /** Records the outcome on the job, the breaker and the provider's status, and alerts the console when it goes down. */
-async function settle(key: string, providerId_: string, job: number, attempts: number, err: ProviderError | null, lim: Limits) {
+async function settle(key: string, providerId_: string, job: number, attempts: number, err: ProviderError | null, lim: Limits, accountScoped = false) {
   await asPlatform(async (q) => {
+    // A business's own account refused its key: that's this business's connection (marked for reconnect by the caller),
+    // not the provider failing, so it doesn't count against the provider's health or alert the console.
+    if (err?.kind === "auth" && accountScoped) {
+      await q.query("update integrations.jobs set status = 'failed', attempts = $2, finished_at = now(), last_error = $3 where id = $1", [job, attempts, clean(err.message)]);
+      return;
+    }
     if (!err) {
       await q.query("update integrations.jobs set status = 'done', attempts = $2, finished_at = now(), last_error = null where id = $1", [job, attempts]);
       const was = (await q.query<{ status: string }>("select status from integrations.providers where id = $1", [providerId_])).rows[0]?.status;
@@ -109,8 +125,8 @@ async function settle(key: string, providerId_: string, job: number, attempts: n
     if (was !== status) {
       await publish(q, { type: "integration.status_changed", tenantId: null, payload: { providerKey: key, from: was ?? "connected", to: status } });
       // The super admin sees this on the console overview and status page.
-      await openSystemIncident(q, { title: `${key} ${status === "disconnected" ? "rejected our key" : "is failing"}`, affected: ["Prospect data"],
-        summary: `Calls are paused for ${Math.round(lim.coolDownMs / 1000)} s, then retried. Businesses get stored data where there is some. Last error: ${clean(err.message)}` });
+      await openSystemIncident(q, { title: `${key} ${status === "disconnected" ? "rejected our key" : "is failing"}`, affected: affectedBy(key),
+        summary: `Calls are paused for ${Math.round(lim.coolDownMs / 1000)} s, then retried. ${fallbackNote(key)} Last error: ${clean(err.message)}` });
     }
   });
 }
@@ -120,7 +136,7 @@ async function settle(key: string, providerId_: string, job: number, attempts: n
  * a timeout each, backing off between tries (or waiting as long as the provider asks, within the budget).
  */
 export async function runProviderJob<T>(key: string, ctx: CallCtx, operation: string, payload: unknown,
-  exec: (signal: AbortSignal) => Promise<T>, bill: (r: T) => Bill = () => ({ credits: 0, costCents: 0 })): Promise<T> {
+  exec: (signal: AbortSignal) => Promise<T>, bill: (r: T) => Bill = () => ({ credits: 0, costCents: 0 }), opts: { accountScoped?: boolean } = {}): Promise<T> {
   const lim = limitsFor(key);
   const a = await admit(key, ctx, operation, payload, lim);
   if ("refused" in a) throw a.refused;
@@ -137,10 +153,12 @@ export async function runProviderJob<T>(key: string, ctx: CallCtx, operation: st
       ]);
       const b = bill(value);
       await asPlatform((q) => logCall(q, { providerId: a.id, ctx, jobId: a.job, attempt, operation, result: "ok", ms: now() - t0, bill: b }));
-      await settle(key, a.id, a.job, attempt, null, lim);
+      await settle(key, a.id, a.job, attempt, null, lim, opts.accountScoped);
       return value;
     } catch (e) {
-      last = e instanceof ProviderError ? e : new ProviderError("network", e instanceof Error ? e.message : "Network error");
+      // Our deadline fired: whatever the adapter threw on abort, it's a timeout.
+      last = ac.signal.aborted && !(e instanceof ProviderError && e.kind === "timeout") ? new ProviderError("timeout", `No answer within ${lim.timeoutMs / 1000} s`)
+        : e instanceof ProviderError ? e : new ProviderError("network", e instanceof Error ? e.message : "Network error");
       const result = last.kind === "timeout" ? "timeout" : last.kind === "rate_limited" ? "rate_limited" : last.kind === "auth" ? "auth_failed" : "error";
       await asPlatform((q) => logCall(q, { providerId: a.id, ctx, jobId: a.job, attempt, operation, result, ms: now() - t0, error: last!.message }));
       if (!RETRYABLE.includes(last.kind) || attempt === lim.maxAttempts) break;
@@ -151,7 +169,12 @@ export async function runProviderJob<T>(key: string, ctx: CallCtx, operation: st
       clearTimeout(timer);
     }
   }
-  await settle(key, a.id, a.job, lim.maxAttempts, last, lim);
+  // An operation the provider doesn't offer says nothing about its health: no breaker count, no incident.
+  if (last!.kind === "unsupported") {
+    await asPlatform((q) => q.query("update integrations.jobs set status = 'failed', finished_at = now(), last_error = $2 where id = $1", [a.job, clean(last!.message)]));
+    throw last!;
+  }
+  await settle(key, a.id, a.job, lim.maxAttempts, last, lim, opts.accountScoped);
   throw last!;
 }
 

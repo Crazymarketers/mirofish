@@ -12,7 +12,7 @@ export type PrivacyProps = {
   optOuts: { id: string; masked: string; kind: string; source: string; business: string | null; note: string; when: string }[];
 };
 const DUE_CLS = { late: "st bad", soon: "st warn", ok: "st off" } as const;
-const CHANNELS: [string, string][] = [["email", "Email"], ["phone", "Phone call"], ["web", "Opt-out page"], ["other", "Other"]];
+const CHANNELS: [string, string][] = [["email", "Email"], ["phone", "Phone call"], ["web", "Opt-out page"], ["provider", "Passed on by a data provider"], ["other", "Other"]];
 
 export function PrivacyView({ open, closed, optOuts }: PrivacyProps) {
   const [tab, setTab] = useState<"requests" | "list">("requests");

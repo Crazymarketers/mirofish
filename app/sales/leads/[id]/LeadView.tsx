@@ -6,12 +6,16 @@ import { STAGES, stageLabel, useStageMove } from "@/components/sales/StageMove";
 import { logActivity, markOptedOut, reassignLead } from "../../actions";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { AssistantPanel, type AssistantData } from "./AssistantPanel";
+import { MeetingPanel, type CalendarView, type MeetingView } from "./MeetingPanel";
+import { SequencePanel, type SequenceData } from "./SequencePanel";
+import { CallPanel, type CallData, type CallSummaryView } from "./CallPanel";
 
-type Lead = { id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; stage: string; valueCents: number;
+type Lead = { id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; dnc?: boolean; stage: string; valueCents: number;
   nextStep: string; nextAt: string; overdue: boolean; owner: string; ownerId: string; lastOutcome: string; size: string; signals: string[]; website: string | null; insight: string; hot: string; optedOut: boolean };
 const KINDS: [string, string][] = [["call", "Call"], ["email", "Email"], ["meeting", "Meeting"], ["text", "Text"], ["note", "Note"]];
 
-export function LeadView({ lead, history, outcomes, team, assistant }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[]; assistant: AssistantData }) {
+export function LeadView({ lead, history, outcomes, team, assistant, sequences, calls, callSummary, isOwner, meeting }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[]; assistant: AssistantData; sequences: SequenceData; calls: CallData; callSummary: CallSummaryView; isOwner: boolean;
+  meeting: { calendar: CalendarView; meetings: MeetingView[]; blocked: string | null; connectError: string | null } }) {
   const { run, fire, pending } = useRun();
   const { move, drawer } = useStageMove();
   const { ask, dialog } = useConfirm();
@@ -54,6 +58,7 @@ export function LeadView({ lead, history, outcomes, team, assistant }: { lead: L
         {lead.optedOut && <span className="tag alert">Opted out · do not contact</span>}
         <span className="sp" style={{ flex: 1 }} />
         <button type="button" className="btn sm lime" onClick={() => focusLog("call")}>Log a call</button>
+        {!lead.optedOut && <button type="button" className="btn sm" onClick={() => document.getElementById("c-meet")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Book a meeting</button>}
         {!lead.optedOut && <button type="button" className="btn sm" onClick={() => focusLog("note")}>Schedule follow-up</button>}
         <label className="sr-only" htmlFor="stage">Stage</label>
         <select id="stage" className="select" style={{ width: "auto", minHeight: 36 }} value={lead.stage} onChange={(e) => move(lead, e.target.value)}>
@@ -73,7 +78,7 @@ export function LeadView({ lead, history, outcomes, team, assistant }: { lead: L
         <section className="card" aria-labelledby="c-contact">
           <h2 id="c-contact">Contact</h2>
           <div className="row-i"><span className="small muted">Email</span><b className="small">{lead.optedOut ? "Opted out" : lead.email ? <a href={`mailto:${lead.email}`}>{lead.email}</a> : "Not revealed"}</b></div>
-          <div className="row-i"><span className="small muted">Phone</span><b className="small">{lead.optedOut ? "Opted out" : lead.phone ? <a href={`tel:${lead.phone.replace(/\s/g, "")}`}>{lead.phone}</a> : "—"}</b></div>
+          <div className="row-i"><span className="small muted">Phone</span><b className="small">{lead.optedOut ? "Opted out" : lead.phone ? <><a href={`tel:${lead.phone.replace(/\s/g, "")}`}>{lead.phone}</a>{lead.dnc && <span className="tag alert" style={{ marginLeft: 6 }}>Do not call list</span>}</> : "—"}</b></div>
           <div className="row-i"><span className="small muted">Email status</span><b className="small">{lead.email ? "Verified" : "Not checked"}</b></div>
           <div className="row-i"><span className="small muted">Company size</span><b className="small">{lead.size}</b></div>
         </section>
@@ -92,7 +97,11 @@ export function LeadView({ lead, history, outcomes, team, assistant }: { lead: L
         </section>
       </div>
 
+      <MeetingPanel leadId={lead.id} leadName={lead.name} contactEmail={lead.email} {...meeting} />
+
+      {!lead.optedOut && <CallPanel leadId={lead.id} name={lead.name} data={calls} summary={callSummary} outcomes={outcomes} />}
       {!lead.optedOut && <AssistantPanel leadId={lead.id} data={assistant} outcomes={outcomes} />}
+      {!lead.optedOut && <SequencePanel leadId={lead.id} name={lead.name} data={sequences} isOwner={isOwner} />}
 
       <form ref={form} className="card" onSubmit={submit} noValidate aria-labelledby="c-log" style={{ scrollMarginTop: 80 }}>
         <h2 id="c-log">Log what happened</h2>

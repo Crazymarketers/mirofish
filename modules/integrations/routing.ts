@@ -8,7 +8,7 @@ export type RouteChoices = Record<Capability, string>;
 
 export const OPTIONS: Record<Capability, readonly string[]> = {
   sig: ["TheirStack", "TheirStack + Trigify", "Off"],
-  con: ["Apollo → Lusha", "Lusha → Apollo", "Apollo only"],
+  con: ["Apollo → Lusha → treg", "Apollo → Lusha", "Lusha → Apollo", "Apollo only"],
   ver: ["treg", "ZeroBounce", "NeverBounce", "MillionVerifier"],
   voice: ["Telnyx", "Customer RingCentral"],
   ai: ["OpenAI", "Claude", "Grok"],
@@ -26,14 +26,15 @@ export const LABELS: Record<Capability, [string, string]> = {
 /** Partner cost per verified lead, in dollars. */
 export const COST: Record<string, number> = {
   "TheirStack": 0.02, "TheirStack + Trigify": 0.03, "Off": 0,
-  "Apollo → Lusha": 0.09, "Lusha → Apollo": 0.12, "Apollo only": 0.07,
+  "Apollo → Lusha → treg": 0.092, "Apollo → Lusha": 0.09, "Lusha → Apollo": 0.12, "Apollo only": 0.07,
   "treg": 0.004, "ZeroBounce": 0.008, "NeverBounce": 0.007, "MillionVerifier": 0.0037,
   "Telnyx": 0, "Customer RingCentral": 0,
   "OpenAI": 0.02, "Claude": 0.025, "Grok": 0.015,
 };
+/** Treg is only asked after Apollo and Lusha both miss, so it adds little cost per lead and a few points of coverage (estimates until live). */
 /** Share of lookups that find a person, by contact route. */
-export const MATCH: Record<string, number> = { "Apollo → Lusha": 0.86, "Lusha → Apollo": 0.88, "Apollo only": 0.74 };
-export const DEFAULT_ROUTE: RouteChoices = { sig: "TheirStack", con: "Apollo → Lusha", ver: "treg", voice: "Telnyx", ai: "OpenAI" };
+export const MATCH: Record<string, number> = { "Apollo → Lusha → treg": 0.89, "Apollo → Lusha": 0.86, "Lusha → Apollo": 0.88, "Apollo only": 0.74 };
+export const DEFAULT_ROUTE: RouteChoices = { sig: "TheirStack", con: "Apollo → Lusha → treg", ver: "treg", voice: "Telnyx", ai: "OpenAI" };
 /** What a business pays for one verified lead, in dollars. */
 export const LEAD_PRICE = 0.4;
 

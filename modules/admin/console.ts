@@ -1,11 +1,13 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
 import { withDefaults, type RouteChoices } from "@/modules/integrations/routing";
-import { hasLiveAdapter, providerHealth } from "@/modules/integrations/live";
+import { hasLiveAdapter, providerHealth, takesAppSecret } from "@/modules/integrations/live";
 import type { ProviderHealth } from "@/modules/integrations/contract";
 import { monthShort, shortDate } from "@/shared/format";
 import { listTenants, listPeople, ownerNames, tenantNames, userNames } from "@/modules/identity/directory";
-import { balances, movements, totalsFor } from "@/modules/billing/ledger";
+import { balances, movements, totalsFor, usageByOpAll, usageKind } from "@/modules/billing/ledger";
+import { collectedCents, paymentProblems } from "@/modules/billing/accounts";
+import { standingOf } from "@/modules/billing/standing";
 import { dailyUsage, listProviders, routes, usageByOperation, usageByTenant } from "@/modules/integrations/registry";
 
 /**
@@ -91,6 +93,22 @@ export function totals(list: Biz[], unit: number) {
   return t;
 }
 
+/**
+ * The revenue view's billing side for a period: usage by kind across every business (what the credit ledger charged),
+ * money Stripe actually collected, and the businesses whose payment failed, in grace or read-only.
+ */
+export async function billingSide(q: Queryable, from: Date, to: Date, unit: number) {
+  const usage = (await usageByOpAll(q, from, to)).map((u) => ({ op: u.op, label: usageKind(u.op).label, units: u.units, unitName: usageKind(u.op).units, credits: u.credits, value: u.credits * unit }));
+  const collected = await collectedCents(q, from, to);
+  const raw = await paymentProblems(q);
+  const names = await tenantNames(q, raw.map((p) => p.tenantId));
+  const problems = raw.map((p) => {
+    const st = standingOf({ paymentFailedAt: p.failedAt, failedAmountCents: p.amountCents, subscriptionStatus: p.subscriptionStatus });
+    return { tenantId: p.tenantId, name: names.get(p.tenantId) ?? "Unknown business", state: st.state, failedAt: p.failedAt, graceEndsAt: st.graceEndsAt, amount: (p.amountCents ?? 0) / 100 };
+  });
+  return { usage, collected: { invoices: collected.invoices / 100, packs: collected.packs / 100 }, problems };
+}
+
 /** Revenue and partner cost for the last six months, from provider calls. */
 export async function monthlyRevenue(q: Queryable) {
   const pb = await priceBook(q);
@@ -106,7 +124,7 @@ export async function monthlyRevenue(q: Queryable) {
 export { monthRange };
 
 export type Partner = {
-  key: string; name: string; pillar: string; seenAs: string; keyType: string; usedFor: string; backup: string; paused: boolean;
+  key: string; name: string; pillar: string; seenAs: string; keyType: string; usedFor: string; backup: string; paused: boolean; appSecret: boolean;
   status: "Healthy" | "Slow" | "Paused" | "Errors"; mask: string; rotates: string; capCents: number | null; cost: number; costShare: number;
   businesses: { id: string; name: string; used: number; role: "First choice" | "Backup" }[]; health: ProviderHealth; live: boolean; liveAdapter: boolean; revoked: boolean; rotatedRecently: boolean;
 };
@@ -115,7 +133,7 @@ const USES: Record<string, (r: RouteChoices) => "First choice" | "Backup" | null
   TheirStack: (r) => (r.sig.startsWith("TheirStack") ? "First choice" : null),
   Apollo: (r) => (r.con.startsWith("Apollo") ? "First choice" : r.con.includes("→ Apollo") ? "Backup" : null),
   Lusha: (r) => (r.con.startsWith("Lusha") ? "First choice" : r.con.includes("→ Lusha") ? "Backup" : null),
-  treg: (r) => (r.ver === "treg" ? "First choice" : null),
+  treg: (r) => (r.ver === "treg" ? "First choice" : r.con.includes("→ treg") ? "Backup" : null),
   Telnyx: (r) => (r.voice === "Telnyx" ? "First choice" : null),
   RingCentral: (r) => (r.voice === "Customer RingCentral" ? "First choice" : null),
   OpenAI: (r) => (r.ai === "OpenAI" ? "First choice" : null),
@@ -147,7 +165,7 @@ export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
       rotates: x.rotate_by ? shortDate(x.rotate_by) : "—",
       capCents: x.spend_cap_cents ? Number(x.spend_cap_cents) : null, cost: Number(x.cost_cents) / 100, costShare: Number(x.cost_cents) / totalCost,
       businesses: using.map((b) => ({ id: b.id, name: b.name, used: b.used, role: uses?.(b.route) ?? "First choice" })),
-      health, live: h.live, liveAdapter: hasLiveAdapter(x.key), revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
+      health, live: h.live, liveAdapter: hasLiveAdapter(x.key) || takesAppSecret(x.key), appSecret: takesAppSecret(x.key), revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
     };
   });
 }
@@ -189,7 +207,7 @@ async function incidentRow(q: Queryable, inc: Record<string, unknown> | undefine
 export type Alert = { id: string; tenantId: string | null; kind: string; label: string; severity: "High" | "Medium" | "Low" | "Critical"; summary: string;
   status: "Open" | "Investigating" | "Closed"; who: string; ip: string; location: string; at: Date; timeline: [string, string][]; userId: string | null; signedOut: boolean };
 const SEV: Record<string, Alert["severity"]> = { high: "High", medium: "Medium", low: "Low", critical: "Critical" };
-const KIND_LABEL: Record<string, string> = { mass_export: "Mass export", unusual_login: "Unusual login", failed_permission_check: "Failed permission checks", brute_force: "Failed logins", key_leak: "Key leak", privacy_deadline: "Privacy deadline" };
+const KIND_LABEL: Record<string, string> = { mass_export: "Mass export", unusual_login: "Unusual login", failed_permission_check: "Failed permission checks", brute_force: "Failed logins", key_leak: "Key leak", privacy_deadline: "Privacy deadline", email_delivery: "Email delivery" };
 export async function alerts(q: Queryable): Promise<Alert[]> {
   const r = await q.query("select * from admin.security_alerts order by created_at desc");
   return r.rows.map((a) => ({
@@ -205,7 +223,7 @@ export type AuditRow = { id: string; at: Date; who: string; kind: "Staff" | "Bus
 
 const ACTION_LABEL: Record<string, string> = {
   "routing.changed": "Routing changed", "campaign.approved": "Campaign approved", "routing.failover_started": "Failover started",
-  "credits.promo_added": "Promotional credits added", "support_access.requested": "Support access requested", "billing.payment_failed": "Payment failed",
+  "credits.promo_added": "Promotional credits added", "support_access.requested": "Support access requested", "billing.payment_failed": "Payment failed", "billing.subscription_changed": "Subscription changed", "billing.portal_opened": "Billing portal opened", "billing.payment_recovered": "Overdue payment collected",
   "business.suspended": "Business suspended", "business.reactivated": "Business reactivated", "pricing.published": "Pricing version published",
   "business.created": "Business created", "business.deletion_started": "Business deletion started", "business.restored": "Business restored",
   "plan.changed": "Plan changed", "seats.changed": "Seat limit changed", "credits.added": "Credits added", "credits.corrected": "Credits corrected",

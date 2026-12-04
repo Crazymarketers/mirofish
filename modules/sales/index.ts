@@ -4,10 +4,16 @@
  */
 export type { Meta, Result } from "./common";
 export { UserError } from "./common";
-export { searchCompanies, companyDetail, revealContact, addToList, lists, listMembers, REFRESH_DAYS, type CompanyRow, type CompanyDetail, type Revealed } from "./prospects";
+export { searchCompanies, companyDetail, revealContact, revealPhone, checkPhone, revealCost, PHONE_OP, type PhoneRevealed, addToList, lists, listMembers, REFRESH_DAYS, type CompanyRow, type CompanyDetail, type Revealed } from "./prospects";
 export { createLead, markOptedOut, logActivity, logActivityIn, moveStage, reassignLead, sellers, teamSales, pipeline, leadDetail, dashboard, OUTCOMES, STAGES, OUTCOME_LABEL, STAGE_LABEL, KIND_LABEL, type Outcome, type Stage } from "./leads";
 export { getSetup, saveSetup, setupInsights, suppressions, addSuppression, removeSuppression, SECTIONS, SECTION_LABEL, type Section, type Setup } from "./setup";
 export { INDUSTRIES, SIZE_BANDS, SIGNALS } from "@/modules/integrations/contract";
 export { reassignOpenLeads } from "./repo";
 export { transferBook, undoTransfer, continuity, TRANSFER_REASONS, REASON_LABEL, UNDO_DAYS } from "./continuity";
+export { findLeadByPhone } from "./calls";
 export { leadFacts, openLeadSignals, type Who, type LeadFacts, type HotInput } from "./assistant";
+export { saveSignalSearch, signalSearches, searchMatches, addMatchesToList, setSignalSearchPaused, deleteSignalSearch, unreadNotifications, refreshSignalSearches,
+  describe as describeSearch, MAX_SEARCHES, type SavedSearch, type MatchRow, type Cadence } from "./signals";
+export { myCalendar, freeTimes, bookMeeting, moveMeeting, cancelMeeting, syncMeetings, syncDueMeetings, meetingTime, DURATIONS, RESPONSE_LABEL, type Meeting } from "./meetings";
+export { sequencePanel, sequenceOptions, listSequenceReadiness, sequenceReadiness, startSequence, startSequenceForList, changeSequence, applySequenceEvent, STATUS_LABEL, SEND_RULES, LIST_BATCH, type SequencePanel } from "./sequences";
+export { callPanel, startCall, hangUp, callStatus, sendText, callRecording, callTranscript, applyCallEvent, toE164, CALL_CONSUMER, type CallPanel } from "./calls";

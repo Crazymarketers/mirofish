@@ -12,7 +12,7 @@ import { tenantNames } from "@/modules/identity/directory";
  *
  * Set up with Worker secrets:
  *   ALERT_SLACK_WEBHOOK_URL  a Slack incoming webhook (must be on hooks.slack.com)
- *   ALERT_EMAIL_TO           comma-separated addresses (ignored until a mail transport is configured)
+ *   ALERT_EMAIL_TO           comma-separated addresses (sent as platform email once it is switched on)
  */
 type Http = (url: string, init: RequestInit) => Promise<Response>;
 let http: Http = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(5000) });
@@ -42,10 +42,6 @@ type Item = { table: "security_alerts" | "incidents"; id: string; severity: stri
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const slackEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function subject(i: Item) { return `[ProveAndLaunch] ${cap(i.severity)} ${i.kind}: ${i.title}`.slice(0, 200); }
-function bodyText(i: Item) {
-  return [`${cap(i.severity)} ${i.kind}: ${i.title}`, i.business ? `Business: ${i.business}` : "", `Open it in the console: ${i.link}`].filter(Boolean).join("\n");
-}
 function slackText(i: Item) {
   const icon = i.severity === "critical" ? ":rotating_light:" : i.severity === "high" || i.severity === "major" ? ":warning:" : ":information_source:";
   return `${icon} *${cap(i.severity)} ${i.kind}:* ${slackEscape(i.title)}${i.business ? `\nBusiness: ${slackEscape(i.business)}` : ""}\n<${i.link}|Open in the console>`;
@@ -76,7 +72,8 @@ async function send(i: Item, hook: string | null, to: string[]): Promise<boolean
       const res = await http(hook, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: slackText(i) }) });
       if (!res.ok) throw new Error(`Slack answered ${res.status}`);
     }
-    for (const addr of to) await sendMail({ to: addr, subject: subject(i), text: bodyText(i) });
+    for (const addr of to) await sendMail({ to: addr, template: "security_alert", key: `alert:${i.id}:${addr}`.slice(0, 200).replace(/[^A-Za-z0-9:_.-]/g, "_"),
+      data: { severity: i.severity, kind: i.kind, title: i.title, business: i.business, url: i.link } });
     return true;
   } catch (e) {
     console.error(JSON.stringify({ level: "error", msg: "alert delivery failed", kind: i.kind, id: i.id, error: (e as Error).message }));

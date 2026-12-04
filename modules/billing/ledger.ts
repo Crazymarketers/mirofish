@@ -12,8 +12,36 @@ export async function balances(q: Queryable): Promise<Map<string, number>> {
   const r = await q.query<{ tenant_id: string; b: number }>("select tenant_id, sum(delta)::int b from billing.credit_ledger group by tenant_id");
   return new Map(r.rows.map((x) => [x.tenant_id, x.b]));
 }
-export async function addEntry(q: Queryable, e: { tenantId: string; delta: number; reason: string; kind: LedgerKind; actorUserId: string | null }): Promise<void> {
-  await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, kind, actor_user_id) values ($1,$2,$3,$4,$5)", [e.tenantId, e.delta, e.reason, e.kind, e.actorUserId]);
+/**
+ * One ledger movement. Usage entries say which price-book operation they paid for (op) and how many units
+ * (lookups, call minutes, text parts), so billing can show usage by kind without reading other modules' tables.
+ */
+export async function addEntry(q: Queryable, e: { tenantId: string; delta: number; reason: string; kind: LedgerKind; actorUserId: string | null; op?: string; units?: number }): Promise<void> {
+  const op = e.kind === "usage" ? e.op ?? opFromReason(e.reason) : e.op ?? null;
+  await q.query("insert into billing.credit_ledger(tenant_id, delta, reason, kind, actor_user_id, op, units) values ($1,$2,$3,$4,$5,$6,$7)",
+    [e.tenantId, e.delta, e.reason, e.kind, e.actorUserId, op, op ? Math.max(0, Math.round(e.units ?? 1)) : null]);
+}
+
+/** For a usage writer that doesn't pass op yet: the same patterns migration 0028 used on older rows. */
+function opFromReason(reason: string): string | null {
+  if (/^(Contact|Phone) lookup:/.test(reason)) return "lookup";
+  if (/^Text,/.test(reason)) return "sms";
+  if (/^Call,/.test(reason)) return "minute";
+  if (/^AI assistant:/.test(reason)) return "ai";
+  if (/^Phone number/.test(reason)) return "number";
+  return null;
+}
+
+export type UsageRow = { op: string; units: number; credits: number };
+/** One business's usage by operation in a period (its own billing page). RLS keeps it to the caller's business. */
+export async function usageByOp(q: Queryable, tenantId: string, from: Date, to: Date): Promise<UsageRow[]> {
+  return (await q.query<UsageRow>(`select coalesce(op, 'other') op, coalesce(sum(units), 0)::int units, coalesce(-sum(delta), 0)::int credits
+    from billing.credit_ledger where tenant_id = $1 and kind = 'usage' and created_at >= $2 and created_at < $3 group by 1 order by 3 desc`, [tenantId, from, to])).rows;
+}
+/** Every business's usage by operation in a period (console revenue view, platform transaction). */
+export async function usageByOpAll(q: Queryable, from: Date, to: Date): Promise<UsageRow[]> {
+  return (await q.query<UsageRow>(`select coalesce(op, 'other') op, coalesce(sum(units), 0)::int units, coalesce(-sum(delta), 0)::int credits
+    from billing.credit_ledger where kind = 'usage' and created_at >= $1 and created_at < $2 group by 1 order by 3 desc`, [from, to])).rows;
 }
 /** Movements made by people (not usage), newest first. */
 export async function movements(q: Queryable, limit: number) {
@@ -44,3 +72,15 @@ export async function usedSince(q: Queryable, tenantId: string, since: Date): Pr
   return (await q.query<{ n: number }>("select coalesce(-sum(delta), 0)::int n from billing.credit_ledger where tenant_id = $1 and kind = 'usage' and created_at >= $2",
     [tenantId, since])).rows[0].n;
 }
+
+/** How each operation's usage reads on the owner's billing page and the console's revenue view. No provider names. */
+export const USAGE_KINDS: Record<string, { label: string; unit: string; units: string }> = {
+  lookup: { label: "Contact lookups", unit: "lookup", units: "lookups" },
+  verify: { label: "Email and phone checks", unit: "check", units: "checks" },
+  minute: { label: "Call minutes", unit: "minute", units: "minutes" },
+  sms: { label: "Texts", unit: "text part", units: "text parts" },
+  number: { label: "Phone numbers", unit: "number month", units: "number months" },
+  ai: { label: "AI summaries and drafts", unit: "request", units: "requests" },
+  other: { label: "Other", unit: "item", units: "items" },
+};
+export const usageKind = (op: string) => USAGE_KINDS[op] ?? USAGE_KINDS.other;

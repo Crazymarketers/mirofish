@@ -27,6 +27,8 @@ globalThis.__dbScope = scope;
 const worker = {
   async fetch(request: Request, env: Env, ctx: Ctx): Promise<Response> {
     if (env.HYPERDRIVE) process.env.DATABASE_URL = env.HYPERDRIVE.connectionString;
+    // Call recordings go to R2 when the bucket is bound (encrypted per business before upload); otherwise to Postgres.
+    if (env.RECORDINGS) (globalThis as { __recordingsBucket?: unknown }).__recordingsBucket = env.RECORDINGS;
     const store: Store = {};
     const res: Response = await scope.run(store, () => handler.fetch(request, env, ctx));
     // A streamed page may still be querying, so close the request's connections a little later.

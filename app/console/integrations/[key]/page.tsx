@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { requireActor } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
 import { partners } from "@/modules/admin/console";
+import { hasWebhookSecret } from "@/modules/integrations";
 import { money, num } from "@/shared/format";
 import { PartnerView, type PartnerProps } from "./PartnerView";
 
@@ -23,7 +24,7 @@ export default async function Partner({ params }: PageProps<"/console/integratio
     const totalUsed = p.businesses.reduce((a, b) => a + b.used, 0) || 1;
     return {
       p: { key: p.key, name: p.name, pillar: p.pillar, usedFor: p.usedFor, seenAs: p.seenAs, paused: p.paused, backup: p.backup, status: p.status,
-        platformKey: p.keyType === "Platform key", liveAdapter: p.liveAdapter, live: p.live, hasKey: !p.revoked && p.mask.includes("••••"), capDollars: p.capCents ? Math.round(p.capCents / 100) : null, cost: p.cost },
+        platformKey: p.keyType === "Platform key", liveAdapter: p.liveAdapter, appSecret: p.appSecret, live: p.live, hasKey: !p.revoked && p.mask.includes("••••"), capDollars: p.capCents ? Math.round(p.capCents / 100) : null, cost: p.cost },
       options: all.map((x) => ({ key: x.key, name: x.name })),
       kpis: [
         ["Balance", bal.amount != null ? bal.label.replace(/ .*/, "") : "—", bal.amount != null ? (low ? "low, top up soon" : "credit with the provider") : bal.label],
@@ -33,6 +34,7 @@ export default async function Partner({ params }: PageProps<"/console/integratio
       ],
       errors: h.recentErrors,
       businesses: p.businesses.map((b) => ({ id: b.id, name: b.name, role: b.role, used: num(b.used), share: p.cost ? money((p.cost * b.used) / totalUsed) : "—" })),
+      mailHook: p.key === "Resend" ? { saved: await hasWebhookSecret(q, "Resend") } : null,
       keyInfo: [["Key", p.revoked ? "Revoked" : p.mask], ["Rotates", p.rotates], ["Backup", p.backup], ["Rate limit in use", h.rateLimitPct ? `${h.rateLimitPct}%` : "Not limited"]],
     };
   });
