@@ -8,11 +8,13 @@ import { ForbiddenError } from "@/modules/identity/errors";
 import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
 import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
+import * as Disclaimer from "@/modules/disclaimer";
 
 const meta = { ip: "203.0.113.7", userAgent: "vitest" };
 const db = <T = Record<string, unknown>>(sql: string, args: unknown[] = []) => withPlatform(PLATFORM_ACTOR, async (q) => (await q.query(sql, args)).rows as T[]);
 const ok = <T>(r: Research.Result<T>): T => { if (!r.ok) throw new Error(r.error); return r.data; };
 const err = <T>(r: Research.Result<T>): string => { if (r.ok) throw new Error("expected a refusal"); return r.error; };
+const accept = async (a: Actor) => ok(await Disclaimer.acceptDisclaimer(a, meta, { version: Disclaimer.DISCLAIMER.version, understood: true }));
 
 const INPUT = {
   modelType: "buyer_panel" as const,
@@ -63,6 +65,8 @@ beforeAll(async () => {
   o = await business("Rival Co");
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
+  // Everyone who runs research here has accepted the AI simulation disclaimer; "the disclaimer" below tests without it.
+  for (const a of [owner, cmo, otherOwner]) await accept(a);
 });
 beforeEach(async () => {
   clock = { t: Date.now() };
@@ -74,6 +78,41 @@ beforeEach(async () => {
   await db("update research.jobs set status = 'done' where status = 'queued'");
 });
 afterEach(() => { setEngineForTests(null); Research.setJobTimingForTests(null); });
+
+describe("the AI simulation disclaimer", () => {
+  afterEach(() => Disclaimer.setDisclaimerForTests(null));
+  const refusal = <T>(r: Research.Result<T>) => { if (r.ok) throw new Error("expected a refusal"); return r; };
+
+  // Its own business, so these runs don't count toward the main business's hourly limit.
+  let dOwner: Actor, dTenant: string;
+  beforeAll(async () => {
+    dTenant = await business("Disclaimer Co");
+    dOwner = { userId: await makeUser(dTenant, "owner"), tenantId: dTenant, role: "owner" };
+    await accept(dOwner);
+  });
+
+  it("a person who hasn't accepted it can't create or run an experiment, and is told to accept it", async () => {
+    const newCmo: Actor = { userId: await makeUser(dTenant, "cmo"), tenantId: dTenant, role: "cmo" };
+    const r = refusal(await Research.createExperiment(newCmo, meta, INPUT));
+    expect(r).toMatchObject({ field: "consent" });
+    expect(r.error).toMatch(/disclaimer/i);
+    const id = await created(dOwner);
+    expect(refusal(await Research.run(newCmo, meta, id))).toMatchObject({ field: "consent" });
+    expect(await db("select status from research.experiments where id = $1", [id])).toEqual([{ status: "draft" }]);
+    expect(engine.calls).toEqual([]);
+    await accept(newCmo);
+    expect((await Research.run(newCmo, meta, id)).ok).toBe(true);
+  });
+
+  it("asks again after the wording changes: nothing new runs until the new version is accepted", async () => {
+    const id = await created(dOwner);
+    Disclaimer.setDisclaimerForTests({ version: Disclaimer.DISCLAIMER.version + 1, fingerprint: "a".repeat(64) });
+    expect(refusal(await Research.createExperiment(dOwner, meta, INPUT))).toMatchObject({ field: "consent" });
+    expect(refusal(await Research.run(dOwner, meta, id))).toMatchObject({ field: "consent" });
+    // Reading what already ran is still allowed.
+    expect((await Research.getStatus(dOwner, id)).ok).toBe(true);
+  });
+});
 
 describe("creating an experiment", () => {
   it("saves a draft for the owner's business, audits it and publishes an event, without touching an engine", async () => {
@@ -105,6 +144,7 @@ describe("creating an experiment", () => {
   it(`limits a business to ${Research.HOURLY_LIMIT} new experiments an hour`, async () => {
     const busy = await business("Busy Co");
     const busyOwner: Actor = { userId: await makeUser(busy, "owner"), tenantId: busy, role: "owner" };
+    await accept(busyOwner);
     await db(`insert into research.experiments(tenant_id, created_by, model_type, brief, audience)
       select $1, $2, 'buyer_panel', 'A test brief that is long enough', '{}' from generate_series(1, $3)`, [busy, busyOwner.userId, Research.HOURLY_LIMIT]);
     expect(err(await Research.createExperiment(busyOwner, meta, INPUT))).toMatch(/last hour/);
@@ -113,6 +153,7 @@ describe("creating an experiment", () => {
   it("refuses while the account is read-only after an unpaid bill", async () => {
     const ro = await business("Unpaid Co");
     const roOwner: Actor = { userId: await makeUser(ro, "owner"), tenantId: ro, role: "owner" };
+    await accept(roOwner);
     await db("update billing.accounts set subscription_status = 'unpaid' where tenant_id = $1", [ro]);
     expect(err(await Research.createExperiment(roOwner, meta, INPUT))).toMatch(/read-only|bill|payment/i);
   });
