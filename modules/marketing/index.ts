@@ -85,14 +85,14 @@ const Submit = z.object({
 });
 
 /** Files work for a lead's decision, inside the caller's transaction. The submitter is the signed-in person (or, for system work, `submittedBy`). */
-export async function submitForApproval(q: Queryable, actor: Actor, input: SubmitInput, submittedBy = actor.userId): Promise<string | null> {
+export async function submitForApproval(q: Queryable, actor: Actor, input: SubmitInput, submittedBy = actor.userId, meta: Meta | null = null): Promise<string | null> {
   const p = Submit.parse(input);
   const tenantId = actor.tenantId!;
   const id = await R.insertApproval(q, { tenantId, kind: p.kind, title: p.title, payload: p.payload, experimentId: p.experimentId ?? null, credits: p.credits ?? null,
     sourceRef: p.sourceRef ?? null, submittedBy });
   if (!id) return null; // already filed for this draft
   await R.addHistory(q, { tenantId, approvalId: id, actorUserId: submittedBy, action: "submitted" });
-  await log(q, null, { action: "marketing.submitted", targetId: id, after: "Waiting for approval", label: `${KIND_LABEL[p.kind]} sent for approval: ${p.title}` });
+  await log(q, meta, { action: "marketing.submitted", targetId: id, after: "Waiting for approval", label: `${KIND_LABEL[p.kind]} sent for approval: ${p.title}` });
   await publish(q, { type: "marketing.approval_submitted", payload: { approvalId: id, kind: p.kind, experimentId: p.experimentId ?? null } });
   const deciders = (await Dir.listPeople(q, tenantId)).filter((u) => u.status === "active" && (u.role === "marketing_lead" || u.role === "owner") && u.id !== submittedBy).map((u) => u.id);
   await R.notify(q, tenantId, deciders, "approval_waiting", id);
@@ -101,7 +101,7 @@ export async function submitForApproval(q: Queryable, actor: Actor, input: Submi
 
 export function submit(actor: Actor, meta: Meta, input: SubmitInput) {
   return run(actor, "marketing.submit", async ({ q }) => {
-    const id = await submitForApproval(q, actor, input);
+    const id = await submitForApproval(q, actor, input, actor.userId, meta);
     if (!id) refuse("This has already been sent for approval.");
     return ok({ id: id! }, "Sent for approval");
   });

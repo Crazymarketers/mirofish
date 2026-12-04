@@ -17,6 +17,18 @@ export function MemberView({ m, isMe, others }: { m: M; isMe: boolean; others: {
   const [to, setTo] = useState(others.find((o) => o.role === "Owner")?.id ?? others[0]?.id ?? "");
   const [err, setErr] = useState("");
   const isOwner = m.role === "Owner";
+  const ROLES = [["sales", "Sales"], ["marketing_lead", "Marketing lead"], ["marketing_member", "Marketing member"]] as const;
+  const current = ROLES.find(([, l]) => l === m.role)?.[0] ?? "sales";
+  const [role, setRole] = useState<(typeof ROLES)[number][0]>(current);
+  const HELP: Record<string, string> = {
+    Owner: "Everything inside this business: team, billing, research, sales and settings.",
+    Sales: "Leads, pipeline, meetings, calls, email and texts. Not research, billing, team or settings.",
+    "Marketing lead": "Research, experiments, campaigns and approvals. Approves what leaves marketing. Sales results as totals only.",
+    "Marketing member": "Research, experiments and campaigns. Sends work to a lead for approval. Sales results as totals only.",
+  };
+  const saveRole = () => ask({ title: `Make ${m.name} ${ROLES.find(([v]) => v === role)![1]}?`,
+    description: current === "sales" && role !== "sales" ? "Their open leads move to you. They can be moved on from the pipeline." : "They see the new workspace next time a page loads.", verb: "Change role" },
+    () => run(A.changeRole({ id: m.id, role }), { onOk: () => router.refresh() }));
   const inv = m.kind === "invite";
 
   const reset = () => ask({ title: `Reset access for ${m.name}?`, description: "They’re signed out everywhere and get a new sign-in link. Nothing they made is lost.", verb: "Reset access" },
@@ -43,7 +55,17 @@ export function MemberView({ m, isMe, others }: { m: M; isMe: boolean; others: {
       <div className="split">
         <div className="stack" style={{ gap: 24 }}>
           <section className="panel"><div className="panel-h"><h2 className="h2">Role</h2></div>
-            <div className="pad stack"><b>{m.role}</b><span className="small muted">{isOwner ? "Everything inside this business: team, billing, sales and settings." : "Leads, pipeline, meetings, calls, email and texts. Not billing, team or settings. Nobody can change their own role."}</span></div>
+            <div className="pad stack"><b>{m.role}</b><span className="small muted">{HELP[m.role] ?? HELP.Sales} Nobody can change their own role.</span>
+              {!isOwner && !isMe && !inv && m.status === "Active" && (
+                <div className="row">
+                  <label className="sr-only" htmlFor="role">Role</label>
+                  <select id="role" className="select" style={{ width: 220 }} value={role} onChange={(e) => setRole(e.target.value as typeof role)}>
+                    {ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                  <button type="button" className="btn ghost sm" disabled={pending || role === current} onClick={saveRole}>Change role</button>
+                </div>
+              )}
+            </div>
           </section>
           <section className="panel"><div className="panel-h"><h2 className="h2">Their accounts</h2></div>
             <div className="empty"><h3 className="h2">No accounts yet</h3><span className="small">Accounts they own appear here.</span><Link className="btn ghost sm" href="/app/sales">View sales</Link></div>

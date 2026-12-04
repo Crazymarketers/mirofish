@@ -188,6 +188,15 @@ create policy submit_as_self on marketing.approvals as restrictive for insert
   with check (app.is_platform() or app.current_role() = 'system'
               or (submitted_by = app.current_user_id() and app.current_role() in ('marketing_lead','marketing_member')));
 
+-- History is written in your own name (system work, such as filing a drafted ad, writes it for the drafter).
+create policy history_as_self on marketing.approval_events as restrictive for insert
+  with check (app.is_platform() or app.current_role() = 'system' or actor_user_id = app.current_user_id());
+
+-- A notification is about an approval in your business; you may only write one when it concerns work you sent or decided.
+create policy notify_about_real_work on marketing.notifications as restrictive for insert
+  with check (app.is_platform() or app.current_role() = 'system' or exists (
+    select 1 from marketing.approvals a where a.id = approval_id and (a.submitted_by = app.current_user_id() or a.decided_by = app.current_user_id())));
+
 -- Only the budget's owner sets it.
 create policy owner_sets_budget on marketing.budgets as restrictive for all
   using (true)

@@ -267,3 +267,21 @@ describe("notifications", () => {
     expect(ok(await M.inboxCount(member))).toBe(0);
   });
 });
+
+describe("database guards on history and notifications", () => {
+  it("history can't be written in someone else's name", async () => {
+    const { id } = ok(await submitCopy(member, "History guard"));
+    await expect(withTenant(ctx(member), (q) => q.query("insert into marketing.approval_events(tenant_id, approval_id, actor_user_id, action) values ($1,$2,$3,'approved')", [t, id, lead.userId])))
+      .rejects.toThrow();
+  });
+  it("nobody can drop notifications on colleagues about work that isn't theirs", async () => {
+    const { id } = ok(await submitCopy(member2, "Not mine"));
+    await expect(withTenant(ctx(member), (q) => q.query("insert into marketing.notifications(tenant_id, user_id, kind, approval_id) values ($1,$2,'approved',$3)", [t, lead.userId, id])))
+      .rejects.toThrow();
+  });
+  it("submissions record where they came from", async () => {
+    const { id } = ok(await submitCopy(member, "With meta"));
+    const a = await db<{ ip: string }>("select ip from platform.audit_log where tenant_id = $1 and action = 'marketing.submitted' and target_id = $2", [t, id]);
+    expect(a[0].ip).toBe(meta.ip);
+  });
+});
