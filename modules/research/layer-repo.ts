@@ -1,0 +1,196 @@
+import type { Queryable } from "@/shared/db/client";
+import type { EvidenceDraft } from "./evidence";
+import type { StoredEvidence } from "./personas";
+import type { Estimate } from "./repo";
+import type { Persona, PersonaEvidence, PersonaFields, PersonaRecord, ResearchResult, Status, Transcript } from "./types";
+import type { Comparison, Prediction } from "./validation";
+
+/**
+ * SQL for the shared research layer's tables (research schema only). Every query names the tenant as well as relying on
+ * row-level security, so a missed context can't widen it.
+ */
+
+// ---------- Experiments: steps, estimate and credits ----------
+
+export async function setStatus(q: Queryable, tenantId: string, id: string, status: Status, from: Status[]): Promise<boolean> {
+  const r = await q.query(`update research.experiments set status = $3, percent = 0, error = null, updated_at = now()
+    where tenant_id = $1 and id = $2 and status = any($4::text[])`, [tenantId, id, status, from]);
+  return (r.rowCount ?? 0) === 1;
+}
+export async function failPrepare(q: Queryable, tenantId: string, id: string, error: string): Promise<void> {
+  await q.query(`update research.experiments set status = 'failed', error = $3, finished_at = now(), updated_at = now()
+    where tenant_id = $1 and id = $2 and status = 'preparing'`, [tenantId, id, error]);
+}
+export async function setPrepareFee(q: Queryable, tenantId: string, id: string, fee: number): Promise<void> {
+  await q.query("update research.experiments set prepare_fee = prepare_fee + $3, updated_at = now() where tenant_id = $1 and id = $2", [tenantId, id, fee]);
+}
+export async function saveEstimate(q: Queryable, tenantId: string, id: string, e: Estimate | null): Promise<void> {
+  await q.query("update research.experiments set estimate = $3::jsonb, updated_at = now() where tenant_id = $1 and id = $2", [tenantId, id, e ? JSON.stringify(e) : null]);
+}
+export async function hold(q: Queryable, tenantId: string, id: string, credits: number): Promise<void> {
+  await q.query("update research.experiments set credits_held = $3, credits_charged = null, updated_at = now() where tenant_id = $1 and id = $2", [tenantId, id, credits]);
+}
+/** Settles the hold: what was charged in the end. Returns the credits that were held (0 if already settled). */
+export async function settle(q: Queryable, tenantId: string, id: string, charged: number): Promise<number> {
+  const r = await q.query<{ held: number }>(`update research.experiments e set credits_held = 0, credits_charged = least($3, x.held), updated_at = now()
+    from (select credits_held held from research.experiments where tenant_id = $1 and id = $2 for update) x
+    where e.tenant_id = $1 and e.id = $2 and x.held > 0 returning x.held`, [tenantId, id, charged]);
+  return r.rows[0]?.held ?? 0;
+}
+
+/** Other complete experiments of the same study (or, without a study, with the same brief), newest first. */
+export async function studyPeers(q: Queryable, tenantId: string, id: string): Promise<{ id: string; modelType: string; result: ResearchResult }[]> {
+  return (await q.query<{ id: string; model_type: string; result: ResearchResult }>(`select o.id, o.model_type, o.result from research.experiments e
+    join research.experiments o on o.tenant_id = e.tenant_id and o.id <> e.id and o.status = 'complete'
+      and ((e.study_id is not null and o.study_id = e.study_id) or (e.study_id is null and o.study_id is null and md5(o.brief) = md5(e.brief)))
+    where e.tenant_id = $1 and e.id = $2 order by o.finished_at desc limit 10`, [tenantId, id])).rows.map((r) => ({ id: r.id, modelType: r.model_type, result: r.result }));
+}
+
+// ---------- Evidence ----------
+
+export async function replaceEvidence(q: Queryable, tenantId: string, experimentId: string, items: EvidenceDraft[]): Promise<void> {
+  await q.query("delete from research.evidence where tenant_id = $1 and experiment_id = $2", [tenantId, experimentId]);
+  if (!items.length) return;
+  await q.query(`insert into research.evidence(tenant_id, experiment_id, ref, source, kind, title, url, snippet, published_at)
+    select $1, $2, 'E' || x.n, x.source, x.kind, x.title, x.url, x.snippet, x.published_at
+    from jsonb_to_recordset($3::jsonb) as x(n int, source text, kind text, title text, url text, snippet text, published_at date)`,
+  [tenantId, experimentId, JSON.stringify(items.map((x, i) => ({ n: i + 1, source: x.source, kind: x.kind, title: x.title, url: x.url, snippet: x.snippet, published_at: x.publishedAt })))]);
+}
+export async function evidenceFor(q: Queryable, tenantId: string, experimentId: string): Promise<(StoredEvidence & { retrievedAt: string })[]> {
+  return (await q.query<{ ref: string; source: string; kind: StoredEvidence["kind"]; title: string; url: string | null; published_at: string | null; snippet: string; retrieved_at: Date }>(
+    `select ref, source, kind, title, url, to_char(published_at, 'YYYY-MM-DD') published_at, snippet, retrieved_at from research.evidence
+     where tenant_id = $1 and experiment_id = $2 order by substr(ref, 2)::int`, [tenantId, experimentId])).rows
+    .map((r) => ({ ref: r.ref, source: r.source, kind: r.kind, title: r.title, url: r.url, publishedAt: r.published_at, snippet: r.snippet, retrievedAt: r.retrieved_at.toISOString() }));
+}
+
+// ---------- Personas ----------
+
+type PersonaDb = { id: string; segment: string; label: string; role: string; demographics: PersonaFields["demographics"]; income: string; needs: string[]; habits: string[];
+  objections: string[]; evidence: PersonaEvidence[]; origin: Persona["origin"]; status: Persona["status"]; grounding_version: number; created_at: Date; updated_at: Date };
+const toPersona = (r: PersonaDb): Persona => ({ id: r.id, segment: r.segment, label: r.label, role: r.role, demographics: r.demographics, income: r.income, needs: r.needs,
+  habits: r.habits, objections: r.objections, evidence: r.evidence, origin: r.origin, status: r.status, groundingVersion: r.grounding_version, createdAt: r.created_at, updatedAt: r.updated_at });
+
+export async function insertPersona(q: Queryable, tenantId: string, p: PersonaFields & { evidence: PersonaEvidence[]; origin: Persona["origin"]; groundingVersion?: number; createdBy: string | null }): Promise<string> {
+  return (await q.query<{ id: string }>(`insert into research.personas(tenant_id, segment, label, role, demographics, income, needs, habits, objections, evidence, origin, grounding_version, created_by)
+    values ($1,$2,$3,$4,$5::jsonb,$6,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12,$13) returning id`,
+  [tenantId, p.segment, p.label, p.role, JSON.stringify(p.demographics), p.income, JSON.stringify(p.needs), JSON.stringify(p.habits), JSON.stringify(p.objections),
+    JSON.stringify(p.evidence), p.origin, p.groundingVersion ?? 0, p.createdBy])).rows[0].id;
+}
+export async function updatePersona(q: Queryable, tenantId: string, id: string, p: Partial<PersonaFields> & { evidence?: PersonaEvidence[]; origin?: Persona["origin"]; groundingVersion?: number }): Promise<void> {
+  const cur = await getPersona(q, tenantId, id);
+  if (!cur) return;
+  const n = { ...cur, ...p };
+  await q.query(`update research.personas set label = $3, role = $4, demographics = $5::jsonb, income = $6, needs = $7::jsonb, habits = $8::jsonb, objections = $9::jsonb,
+    evidence = $10::jsonb, origin = $11, grounding_version = $12, updated_at = now() where tenant_id = $1 and id = $2`,
+  [tenantId, id, n.label, n.role, JSON.stringify(n.demographics), n.income, JSON.stringify(n.needs), JSON.stringify(n.habits), JSON.stringify(n.objections),
+    JSON.stringify(n.evidence), n.origin, n.groundingVersion]);
+}
+export async function getPersona(q: Queryable, tenantId: string, id: string): Promise<Persona | null> {
+  const r = await q.query<PersonaDb>("select * from research.personas where tenant_id = $1 and id = $2", [tenantId, id]);
+  return r.rows[0] ? toPersona(r.rows[0]) : null;
+}
+export async function activePersonas(q: Queryable, tenantId: string, segment?: string): Promise<Persona[]> {
+  return (await q.query<PersonaDb>(`select * from research.personas where tenant_id = $1 and status = 'active' and ($2::text is null or lower(segment) = lower($2))
+    order by created_at, id limit 500`, [tenantId, segment ?? null])).rows.map(toPersona);
+}
+export async function archivePersona(q: Queryable, tenantId: string, id: string): Promise<boolean> {
+  return ((await q.query("update research.personas set status = 'archived', updated_at = now() where tenant_id = $1 and id = $2 and status = 'active'", [tenantId, id])).rowCount ?? 0) === 1;
+}
+
+// ---------- Focus groups ----------
+
+export type FocusGroupRow = { id: string; experimentId: string; status: "proposed" | "approved"; snapshot: { groups: { name: string; count: number }[]; personas: (PersonaRecord & { personaId: string })[] } | null;
+  approvedBy: string | null; approvedAt: Date | null; members: { personaId: string; groupName: string }[] };
+
+export async function focusGroup(q: Queryable, tenantId: string, experimentId: string, lock = false): Promise<FocusGroupRow | null> {
+  const r = await q.query<{ id: string; experiment_id: string; status: FocusGroupRow["status"]; snapshot: FocusGroupRow["snapshot"]; approved_by: string | null; approved_at: Date | null }>(
+    `select id, experiment_id, status, snapshot, approved_by, approved_at from research.focus_groups where tenant_id = $1 and experiment_id = $2${lock ? " for update" : ""}`, [tenantId, experimentId]);
+  const g = r.rows[0];
+  if (!g) return null;
+  const m = await q.query<{ persona_id: string; group_name: string }>(`select m.persona_id, m.group_name from research.focus_group_members m
+    join research.personas p on p.id = m.persona_id and p.tenant_id = m.tenant_id
+    where m.tenant_id = $1 and m.focus_group_id = $2 order by m.group_name, p.created_at, p.id`, [tenantId, g.id]);
+  return { id: g.id, experimentId: g.experiment_id, status: g.status, snapshot: g.snapshot, approvedBy: g.approved_by, approvedAt: g.approved_at,
+    members: m.rows.map((x) => ({ personaId: x.persona_id, groupName: x.group_name })) };
+}
+/** A new proposal: replaces any earlier group for this experiment. */
+export async function proposeFocusGroup(q: Queryable, tenantId: string, experimentId: string, members: { personaId: string; groupName: string }[]): Promise<string> {
+  const id = (await q.query<{ id: string }>(`insert into research.focus_groups(tenant_id, experiment_id) values ($1,$2)
+    on conflict (experiment_id) do update set status = 'proposed', snapshot = null, approved_by = null, approved_at = null, updated_at = now() returning id`, [tenantId, experimentId])).rows[0].id;
+  await q.query("delete from research.focus_group_members where tenant_id = $1 and focus_group_id = $2", [tenantId, id]);
+  for (const m of members) await addMember(q, tenantId, id, m.personaId, m.groupName);
+  return id;
+}
+export async function addMember(q: Queryable, tenantId: string, focusGroupId: string, personaId: string, groupName: string): Promise<void> {
+  await q.query(`insert into research.focus_group_members(tenant_id, focus_group_id, persona_id, group_name) values ($1,$2,$3,$4)
+    on conflict (focus_group_id, persona_id) do update set group_name = excluded.group_name`, [tenantId, focusGroupId, personaId, groupName]);
+}
+export async function removeMember(q: Queryable, tenantId: string, focusGroupId: string, personaId: string): Promise<boolean> {
+  return ((await q.query("delete from research.focus_group_members where tenant_id = $1 and focus_group_id = $2 and persona_id = $3", [tenantId, focusGroupId, personaId])).rowCount ?? 0) === 1;
+}
+/** Any change after approval sends the group back for approval. */
+export async function unapprove(q: Queryable, tenantId: string, focusGroupId: string): Promise<void> {
+  await q.query(`update research.focus_groups set status = 'proposed', snapshot = null, approved_by = null, approved_at = null, updated_at = now()
+    where tenant_id = $1 and id = $2`, [tenantId, focusGroupId]);
+}
+export async function approve(q: Queryable, tenantId: string, focusGroupId: string, userId: string, snapshot: NonNullable<FocusGroupRow["snapshot"]>): Promise<void> {
+  await q.query(`update research.focus_groups set status = 'approved', snapshot = $3::jsonb, approved_by = $4, approved_at = now(), updated_at = now()
+    where tenant_id = $1 and id = $2`, [tenantId, focusGroupId, JSON.stringify(snapshot), userId]);
+}
+/** Focus groups (not yet run) that include a persona: an edit to it sends them back for approval. */
+export async function groupsWithPersona(q: Queryable, tenantId: string, personaId: string): Promise<string[]> {
+  return (await q.query<{ id: string }>(`select g.id from research.focus_groups g join research.focus_group_members m on m.focus_group_id = g.id and m.tenant_id = g.tenant_id
+    join research.experiments e on e.id = g.experiment_id and e.tenant_id = g.tenant_id
+    where g.tenant_id = $1 and m.persona_id = $2 and e.status in ('awaiting_approval')`, [tenantId, personaId])).rows.map((r) => r.id);
+}
+
+// ---------- Grounding (Learning feedback) ----------
+
+export type Grounding = { modelType: string; segment: string; phrases: { text: string; category: string; share: number }[]; version: number };
+export async function upsertGrounding(q: Queryable, tenantId: string, g: Omit<Grounding, "version">): Promise<number> {
+  return (await q.query<{ version: number }>(`insert into research.grounding(tenant_id, model_type, segment, phrases) values ($1,$2,$3,$4::jsonb)
+    on conflict (tenant_id, model_type, segment) do update set phrases = excluded.phrases, version = research.grounding.version + 1, updated_at = now()
+    returning version`, [tenantId, g.modelType, g.segment, JSON.stringify(g.phrases)])).rows[0].version;
+}
+export async function groundingFor(q: Queryable, tenantId: string, modelType: string): Promise<Grounding[]> {
+  return (await q.query<{ model_type: string; segment: string; phrases: Grounding["phrases"]; version: number }>(
+    "select model_type, segment, phrases, version from research.grounding where tenant_id = $1 and model_type = $2 order by segment", [tenantId, modelType])).rows
+    .map((r) => ({ modelType: r.model_type, segment: r.segment, phrases: r.phrases, version: r.version }));
+}
+
+// ---------- Transcripts, predictions, validations ----------
+
+export async function saveTranscript(q: Queryable, tenantId: string, experimentId: string, t: Transcript): Promise<void> {
+  await q.query(`insert into research.transcripts(tenant_id, experiment_id, transcript) values ($1,$2,$3::jsonb)
+    on conflict (experiment_id) do nothing`, [tenantId, experimentId, JSON.stringify(t)]);
+}
+export async function transcriptFor(q: Queryable, tenantId: string, experimentId: string): Promise<Transcript | null> {
+  return (await q.query<{ transcript: Transcript }>("select transcript from research.transcripts where tenant_id = $1 and experiment_id = $2", [tenantId, experimentId])).rows[0]?.transcript ?? null;
+}
+export async function savePrediction(q: Queryable, tenantId: string, experimentId: string, p: Prediction): Promise<string> {
+  // A prediction is a record: saved once, never changed.
+  await q.query(`insert into research.predictions(tenant_id, experiment_id, model_type, prediction) values ($1,$2,$3,$4::jsonb)
+    on conflict (experiment_id) do nothing`, [tenantId, experimentId, p.modelType, JSON.stringify(p)]);
+  return (await q.query<{ id: string }>("select id from research.predictions where tenant_id = $1 and experiment_id = $2", [tenantId, experimentId])).rows[0].id;
+}
+export async function predictionRow(q: Queryable, experimentId: string): Promise<{ id: string; prediction: Prediction } | null> {
+  return (await q.query<{ id: string; prediction: Prediction }>("select id, prediction from research.predictions where experiment_id = $1 and tenant_id = app.current_tenant()",
+    [experimentId])).rows[0] ?? null;
+}
+export async function saveValidations(q: Queryable, tenantId: string, experimentId: string, otherId: string, rows: Comparison[]): Promise<void> {
+  if (!rows.length) return;
+  await q.query(`insert into research.validations(tenant_id, experiment_id, other_experiment_id, dimension, subject, value, other_value, verdict)
+    select $1, $2, $3, x.dimension, left(x.subject, 300), x.value, x.other_value, x.verdict
+    from jsonb_to_recordset($4::jsonb) as x(dimension text, subject text, value numeric, other_value numeric, verdict text)`,
+  [tenantId, experimentId, otherId, JSON.stringify(rows.map((r) => ({ dimension: r.dimension, subject: r.subject, value: r.value, other_value: r.otherValue, verdict: r.verdict })))]);
+}
+export type ValidationRow = { otherExperimentId: string; otherModelType: string; dimension: string; subject: string; value: number; otherValue: number; verdict: "agree" | "conflict" };
+export async function validationsFor(q: Queryable, tenantId: string, experimentId: string): Promise<ValidationRow[]> {
+  return (await q.query<{ other: string; model_type: string; dimension: string; subject: string; value: string; other_value: string; verdict: "agree" | "conflict"; flip: boolean }>(
+    `select case when v.experiment_id = $2 then v.other_experiment_id else v.experiment_id end other, o.model_type, v.dimension, v.subject,
+       case when v.experiment_id = $2 then v.value else v.other_value end value, case when v.experiment_id = $2 then v.other_value else v.value end other_value, v.verdict
+     from research.validations v join research.experiments o on o.tenant_id = v.tenant_id
+       and o.id = case when v.experiment_id = $2 then v.other_experiment_id else v.experiment_id end
+     where v.tenant_id = $1 and (v.experiment_id = $2 or v.other_experiment_id = $2) order by v.verdict desc, v.dimension, v.subject limit 200`, [tenantId, experimentId])).rows
+    .map((r) => ({ otherExperimentId: r.other, otherModelType: r.model_type, dimension: r.dimension, subject: r.subject, value: Number(r.value), otherValue: Number(r.other_value), verdict: r.verdict }));
+}

@@ -11,25 +11,32 @@ export type Experiment = {
   id: string; tenantId: string; createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: Inputs;
   status: Status; percent: number; engineKey: string | null; engineRef: string | null; result: ResearchResult | null; error: string | null;
   queuedAt: Date | null; startedAt: Date | null; finishedAt: Date | null; createdAt: Date; updatedAt: Date;
+  studyId: string | null; competitors: string[]; estimate: Estimate | null; creditsHeld: number; creditsCharged: number | null; prepareFee: number;
 };
+/** Stored with the experiment. The business only ever sees credits. */
+export type Estimate = { estimateId: string; tokens: number; llmCalls: number; credits: number; costCents: number; personas: number; rounds: number };
 type Db = {
   id: string; tenant_id: string; created_by: string; model_type: ModelType; brief: string; audience: Audience; inputs: Inputs; status: Status; percent: number;
   engine_key: string | null; engine_ref: string | null; result: ResearchResult | null; error: string | null; queued_at: Date | null; started_at: Date | null;
   finished_at: Date | null; created_at: Date; updated_at: Date;
+  study_id: string | null; competitors: string[] | null; estimate: Estimate | null; credits_held: number | null; credits_charged: number | null; prepare_fee: number | null;
 };
 const toRow = (r: Db): Experiment => ({
   id: r.id, tenantId: r.tenant_id, createdBy: r.created_by, modelType: r.model_type, brief: r.brief, audience: r.audience, inputs: r.inputs, status: r.status,
   percent: r.percent, engineKey: r.engine_key, engineRef: r.engine_ref, result: r.result, error: r.error, queuedAt: r.queued_at, startedAt: r.started_at,
   finishedAt: r.finished_at, createdAt: r.created_at, updatedAt: r.updated_at,
+  studyId: r.study_id ?? null, competitors: r.competitors ?? [], estimate: r.estimate ?? null, creditsHeld: r.credits_held ?? 0, creditsCharged: r.credits_charged ?? null,
+  prepareFee: r.prepare_fee ?? 0,
 });
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isId = (id: string) => UUID.test(id);
 const ACTIVE_SQL = "('queued','building_personas','individual_evaluation','group_discussion','adversarial_review','interviews','synthesising')";
 
-export async function insert(q: Queryable, tenantId: string, e: { createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: Inputs }): Promise<string> {
-  return (await q.query<{ id: string }>(`insert into research.experiments(tenant_id, created_by, model_type, brief, audience, inputs)
-    values ($1,$2,$3,$4,$5::jsonb,$6::jsonb) returning id`, [tenantId, e.createdBy, e.modelType, e.brief, JSON.stringify(e.audience), JSON.stringify(e.inputs)])).rows[0].id;
+export async function insert(q: Queryable, tenantId: string, e: { createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: Inputs; studyId?: string | null; competitors?: string[] }): Promise<string> {
+  return (await q.query<{ id: string }>(`insert into research.experiments(tenant_id, created_by, model_type, brief, audience, inputs, study_id, competitors)
+    values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8::jsonb) returning id`, [tenantId, e.createdBy, e.modelType, e.brief, JSON.stringify(e.audience), JSON.stringify(e.inputs),
+    e.studyId ?? null, JSON.stringify(e.competitors ?? [])])).rows[0].id;
 }
 
 export async function get(q: Queryable, tenantId: string, id: string, lock = false): Promise<Experiment | null> {
@@ -41,7 +48,8 @@ export async function get(q: Queryable, tenantId: string, id: string, lock = fal
 export async function list(q: Queryable, tenantId: string, limit = 50): Promise<Experiment[]> {
   // The list never carries engine details or results; the brief is cut to a preview.
   return (await q.query<Db>(`select id, tenant_id, created_by, model_type, left(brief, 160) as brief, audience, inputs, status, percent, null as engine_key,
-    null as engine_ref, null as result, error, queued_at, started_at, finished_at, created_at, updated_at
+    null as engine_ref, null as result, error, queued_at, started_at, finished_at, created_at, updated_at, study_id, competitors, null as estimate,
+    credits_held, credits_charged, prepare_fee
     from research.experiments where tenant_id = $1 order by created_at desc, id limit $2`, [tenantId, limit])).rows.map(toRow);
 }
 
@@ -79,7 +87,7 @@ export async function finish(q: Queryable, tenantId: string, id: string, f: { st
 
 // ---------- Jobs ----------
 
-export type Operation = "start" | "poll" | "cancel";
+export type Operation = "prepare" | "start" | "poll" | "cancel";
 export type Job = { id: number; tenantId: string; experimentId: string; operation: Operation; attempts: number; maxAttempts: number };
 
 export async function enqueue(q: Queryable, tenantId: string, j: { experimentId: string; operation: Operation; afterMs?: number; maxAttempts: number }): Promise<void> {
@@ -88,11 +96,12 @@ export async function enqueue(q: Queryable, tenantId: string, j: { experimentId:
 }
 
 /** Platform only. Takes the next due job; skip locked, so two schedulers never run the same one. */
-export async function claim(q: Queryable): Promise<Job | null> {
+export async function claim(q: Queryable, onlyTenants: string[] | null = null): Promise<Job | null> {
   const r = await q.query<{ id: string; tenant_id: string; experiment_id: string; operation: Operation; attempts: number; max_attempts: number }>(
     `update research.jobs set status = 'running', attempts = attempts + 1, started_at = now() where id = (
-       select id from research.jobs where status = 'queued' and run_after <= now() order by run_after, id limit 1 for update skip locked)
-     returning id, tenant_id, experiment_id, operation, attempts, max_attempts`);
+       select id from research.jobs where status = 'queued' and run_after <= now() and ($1::uuid[] is null or tenant_id = any($1::uuid[]))
+       order by run_after, id limit 1 for update skip locked)
+     returning id, tenant_id, experiment_id, operation, attempts, max_attempts`, [onlyTenants]);
   const j = r.rows[0];
   return j ? { id: Number(j.id), tenantId: j.tenant_id, experimentId: j.experiment_id, operation: j.operation, attempts: j.attempts, maxAttempts: j.max_attempts } : null;
 }

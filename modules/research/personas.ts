@@ -1,0 +1,126 @@
+import { createHash } from "node:crypto";
+import type { AudienceFacts } from "@/modules/sales";
+import { keywords } from "./evidence";
+import type { Audience, Inputs, PersonaEvidence, PersonaFields } from "./types";
+
+/**
+ * The persona builder. Personas are evidence-backed: every need and objection comes from the audience a person defined,
+ * the business's own sales history (anonymised counts), the gathered evidence, or what real customers said (Learning).
+ * Each persona lists the evidence behind it.
+ *
+ * PersonaWriter is a port: the demo writer below is deterministic (no network, no LLM, no cost) so the whole flow can be
+ * built and tested; a live writer can replace it later behind the same shape.
+ */
+
+export type StoredEvidence = { ref: string; source: string; kind: "web" | "document" | "dataset" | "business_data"; title: string; url: string | null; publishedAt: string | null; snippet: string };
+export type GroundingPhrase = { text: string; category: string; share: number };
+export type WriterInput = {
+  tenantId: string; brief: string; audience: Audience; inputs: Inputs; segment: string; index: number;
+  facts: AudienceFacts | null; evidence: StoredEvidence[]; grounding: GroundingPhrase[];
+};
+export type DraftPersona = PersonaFields & { evidence: PersonaEvidence[] };
+export interface PersonaWriter { readonly engine: "demo" | "live"; write(i: WriterInput): Promise<DraftPersona> }
+
+const SENIOR = /owner|founder|director|head|chief|vp|vice president|partner|ceo|cfo|coo|cmo|president/i;
+const MANAGER = /manager|lead|supervisor|coordinator/i;
+const OUTCOME_OBJECTION: Record<string, string> = {
+  too_expensive: "Price feels high for what it does",
+  not_now: "Not a priority this quarter",
+  wrong_fit: "Not sure it fits how the team works today",
+};
+
+function seeded(s: string) {
+  let x = createHash("sha256").update(s).digest().readUInt32BE(0) || 1;
+  return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+}
+const at = <T>(xs: readonly T[], i: number, fallback: T) => (xs.length ? xs[i % xs.length] : fallback);
+const cap = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
+const ev = (e: StoredEvidence, note?: string): PersonaEvidence => ({ title: cap(e.title, 300), url: e.url, publishedAt: e.publishedAt, kind: e.kind, ...(note ? { note: cap(note, 300) } : {}) });
+
+export const demoWriter: PersonaWriter = {
+  engine: "demo",
+  async write(i) {
+    const rnd = seeded(`${i.tenantId}|${i.segment}|${i.index}|${i.brief.slice(0, 200)}`);
+    const a = i.audience;
+    const role = cap(a.jobTitles.length && !a.jobTitles.some((t) => t.toLowerCase() === i.segment.toLowerCase()) ? at(a.jobTitles, i.index, "Decision maker") : i.segment, 120);
+    const senior = SENIOR.test(role), manager = !senior && MANAGER.test(role);
+    const topWonIndustry = i.facts?.wonBy.industry[0]?.label, topWonSize = i.facts?.wonBy.sizeBand[0]?.label;
+    const location = cap(at(a.locations, i.index, "Not specified"), 80);
+    const demographics = {
+      ageBand: senior ? "45–60" : manager ? "35–50" : "25–40",
+      location,
+      companySize: cap(at(a.companySizes, i.index + Math.floor(rnd() * 3), topWonSize ?? "11–50"), 40),
+      industry: cap(at(a.industries, i.index, topWonIndustry ?? "General"), 80),
+    };
+    const income = senior ? "$120k–$200k a year" : manager ? "$70k–$110k a year" : "$45k–$70k a year";
+    const kw = keywords(i.brief, 3);
+    const needs = [
+      kw[0] ? `Less time lost to ${kw[0]}` : "Less time lost to manual work",
+      senior ? "A clear return within one quarter" : "Something the team will actually use",
+      `Proof it works for ${demographics.industry.toLowerCase()} businesses like theirs`,
+    ];
+    const habits = senior
+      ? ["Asks peers and industry groups before buying", "Decides quickly when the numbers are clear"]
+      : manager ? ["Compares options side by side before recommending one", "Reads reviews and watches short demos"]
+        : ["Searches online for how-to answers", "Tries free versions before asking for budget"];
+
+    const evidence: PersonaEvidence[] = [];
+    const objections: string[] = [];
+    // Real customer words first (Learning), then the business's own outcome tags and lost reasons, then a default.
+    const said = i.grounding.filter((g) => /objection|concern|price|risk/i.test(g.category)).slice(0, 2);
+    for (const g of said) objections.push(cap(g.text, 200));
+    if (said.length) evidence.push({ title: "What real customers said", url: null, publishedAt: null, kind: "customer_words", note: cap(said.map((g) => `“${g.text}”`).join(" "), 300) });
+    const outcomesItem = i.evidence.find((e) => e.source === "business_data" && /outcomes/i.test(e.title));
+    const tags = (i.facts?.outcomes ?? []).filter((o) => OUTCOME_OBJECTION[o.label]).slice(0, 2);
+    for (const t of tags) objections.push(OUTCOME_OBJECTION[t.label]);
+    if (tags.length && outcomesItem) evidence.push(ev(outcomesItem, `Outcome tags: ${tags.map((t) => `${t.label.replace("_", " ")} (${t.n})`).join(", ")}`));
+    const reasons = i.facts?.lostReasons.slice(0, 1) ?? [];
+    for (const r of reasons) objections.push(cap(`Lost-deal pattern: ${r.label}`, 200));
+    const reasonsItem = i.evidence.find((e) => e.source === "business_data" && /lost/i.test(e.title));
+    if (reasons.length && reasonsItem) evidence.push(ev(reasonsItem));
+    if (!objections.length) objections.push("Needs proof it works for a business like theirs");
+    const history = i.evidence.find((e) => e.source === "business_data" && /who you win/i.test(e.title));
+    if (history) evidence.push(ev(history, "Company size and industry follow the deals this business wins"));
+    // One or two outside sources per persona, spread across the panel.
+    const outside = i.evidence.filter((e) => e.source !== "business_data");
+    for (let k = 0; k < Math.min(2, outside.length); k++) evidence.push(ev(outside[(i.index * 2 + k) % outside.length], "Market context"));
+
+    return {
+      segment: cap(i.segment, 120),
+      label: cap(`${role}, ${location}`, 120),
+      role,
+      demographics,
+      income,
+      needs: needs.map((x) => cap(x, 200)),
+      habits,
+      objections: [...new Set(objections)].slice(0, 8),
+      evidence: evidence.slice(0, 8),
+    };
+  },
+};
+
+let writer: PersonaWriter = demoWriter;
+export const personaWriter = () => writer;
+/** Tests only (null puts the demo writer back). */
+export function setPersonaWriterForTests(w: PersonaWriter | null) { writer = w ?? demoWriter; }
+
+/** The segments a focus group is split into: the person's segments, else the job titles, else one group. */
+export function segmentsFor(audience: Audience, inputs: Inputs): string[] {
+  const s = inputs.segments.length ? inputs.segments : audience.jobTitles.slice(0, 4);
+  return s.length ? s : ["Buyers"];
+}
+
+/** Spreads n personas over the segments as evenly as possible, earlier segments first. */
+export function spread(n: number, segments: string[]): { name: string; count: number }[] {
+  const base = Math.floor(n / segments.length), rest = n % segments.length;
+  return segments.map((name, i) => ({ name, count: base + (i < rest ? 1 : 0) })).filter((g) => g.count > 0);
+}
+
+/** Folds what real customers said into a stored persona (for a refresh): new objections first, evidence noted once. */
+export function withGrounding(p: { objections: string[]; evidence: PersonaEvidence[] }, phrases: GroundingPhrase[]) {
+  const said = phrases.filter((g) => /objection|concern|price|risk/i.test(g.category)).slice(0, 3).map((g) => cap(g.text, 200));
+  if (!said.length) return p;
+  const evidence = [{ title: "What real customers said", url: null, publishedAt: null, kind: "customer_words" as const, note: cap(said.map((s) => `“${s}”`).join(" "), 300) },
+    ...p.evidence.filter((e) => e.kind !== "customer_words")].slice(0, 8);
+  return { objections: [...new Set([...said, ...p.objections])].slice(0, 8), evidence };
+}
