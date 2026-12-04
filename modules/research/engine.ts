@@ -1,6 +1,7 @@
 import type { ModelType } from "./types";
 import type { EngineFactory, ResearchEngine } from "./contract";
 import { mockEngine } from "./adapters/mock";
+import { tinytroupeEngine } from "./adapters/tinytroupe";
 
 /** Picks the engine adapter for each research model. Server-side only: which engine ran is never shown to a business. */
 
@@ -10,17 +11,27 @@ import { mockEngine } from "./adapters/mock";
  */
 export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
   mock: (o) => mockEngine(o),
+  tinytroupe: (o) => tinytroupeEngine(o),
 };
 
-/** Which engine runs each research model. All four use the mock until the engine services are live. */
-const ROUTES: Record<ModelType, string> = { buyer_panel: "mock", scenario_simulation: "mock", social_reaction: "mock", market_simulation: "mock", ad_test: "mock" };
+/** Which engine runs each research model. The panel models use the mock until their engine services are live. */
+const ROUTES: Record<ModelType, string> = { buyer_panel: "mock", scenario_simulation: "mock", social_reaction: "mock", market_simulation: "mock", ad_test: "tinytroupe" };
+
+/** An engine whose service isn't configured yet falls back to the mock (demo data, clearly labelled as such). */
+const configured: Record<string, () => boolean> = {
+  tinytroupe: () => !!process.env.RESEARCH_TINYTROUPE_URL && !!process.env.ENGINE_SERVICE_TOKEN,
+};
+export function routeFor(modelType: ModelType): string {
+  const key = ROUTES[modelType];
+  return configured[key] && !configured[key]() ? "mock" : key;
+}
 
 const engines = new Map<string, ResearchEngine>();
 let override: ResearchEngine | null = null;
 
 export function engineFor(modelType: ModelType): ResearchEngine {
   if (override) return override;
-  return engineByKey(ROUTES[modelType]);
+  return engineByKey(routeFor(modelType));
 }
 
 export function engineByKey(key: string): ResearchEngine {

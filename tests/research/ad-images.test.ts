@@ -131,3 +131,23 @@ describe("Ad test experiments and images", () => {
     expect(err(await Research.createExperiment(owner, meta, AD_INPUT(randomUUID()) as never))).toBe("One of the images isn’t available. Upload it again.");
   });
 });
+
+describe("Ad test end to end on the demo engine", () => {
+  it("runs through the background job and stores a valid Ad test result", async () => {
+    const { setJobTimingForTests, runResearchJobs } = Research;
+    setJobTimingForTests({ pollMs: 0, retryMs: 0 });
+    const { setEngineForTests } = await import("@/modules/research/engine");
+    const { mockEngine } = await import("@/modules/research/adapters/mock");
+    const clock = { t: Date.now() };
+    setEngineForTests(mockEngine({ now: () => clock.t }));
+    try {
+      const { assetId } = ok(await Research.uploadAdImage(owner, meta, { bytes: PNG() }));
+      const id = ok(await Research.createExperiment(owner, meta, AD_INPUT(assetId) as never)).experimentId;
+      ok(await Research.run(owner, meta, id));
+      for (let i = 0; i < 10; i++) { const r = await runResearchJobs(20); clock.t += 60_000; if (!r.done && !r.failed) break; }
+      const res = ok(await Research.getResults(owner, id));
+      expect(res.adTest?.ads.map((a) => a.adId).sort()).toEqual(["a1", "a2"]);
+      expect(res.runMetadata.modelType).toBe("ad_test");
+    } finally { setEngineForTests(null); setJobTimingForTests(null); }
+  });
+});

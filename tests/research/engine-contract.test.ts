@@ -1,9 +1,26 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
 import { ENGINE_FACTORIES } from "@/modules/research/engine";
 import { EngineNotFound, type ResearchEngine } from "@/modules/research/contract";
 import { MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, businessView, validateResult, ResearchResultSchema, type ExperimentInputs, type ModelType } from "@/modules/research/types";
 import { AD_TEST_INPUTS } from "../helpers/research-fixtures";
+import { FAKE_TOKEN, startFakeEngine, type FakeEngine } from "../helpers/fake-engine-service";
+import { setAdImageReaderForTests } from "@/modules/research/adapters/tinytroupe";
+
+// HTTP adapters run against a local stand-in for their engine service (no LLM, no network beyond localhost).
+let fake: FakeEngine;
+beforeAll(async () => {
+  fake = await startFakeEngine();
+  process.env.RESEARCH_TINYTROUPE_URL = fake.url;
+  process.env.ENGINE_SERVICE_TOKEN = FAKE_TOKEN;
+  setAdImageReaderForTests(async () => ({ bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]), mime: "image/png" }));
+});
+afterAll(async () => {
+  setAdImageReaderForTests(null);
+  delete process.env.RESEARCH_TINYTROUPE_URL;
+  delete process.env.ENGINE_SERVICE_TOKEN;
+  await fake.close();
+});
 
 /**
  * Every engine adapter must turn a brief into a valid standard ResearchResult, for every research model it supports,
