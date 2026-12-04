@@ -15,7 +15,12 @@ declare global {
 function newPool(max: number): Pool {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set");
-  return new Pool({ connectionString: url, max });
+  const p = new Pool({ connectionString: url, max });
+  // An idle connection the server or the Workers runtime closes makes the pool emit "error". With no listener that
+  // throws inside the socket's read loop and surfaces as an unhandled rejection (seen on every scheduled run). The
+  // pool drops the broken client by itself, so a warning is enough. Never log connection strings or query text.
+  p.on("error", (e: Error) => console.warn(JSON.stringify({ level: "warn", msg: "idle database connection closed", error: e.message.slice(0, 120) })));
+  return p;
 }
 
 /** The app's pool. It connects as proveandlaunch_app, so RLS applies to every query. */

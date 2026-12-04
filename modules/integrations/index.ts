@@ -25,7 +25,7 @@ import type { CompanyHit } from "./contract";
  */
 
 export { eraseSubjects } from "./store";
-export { receiveWebhook, linkExternal, setupWebhook, setWebhookSecret, hasWebhookSecret, type WebhookResult } from "./webhooks";
+export { receiveWebhook, MAX_BODY as MAX_WEBHOOK_BODY, linkExternal, setupWebhook, setWebhookSecret, hasWebhookSecret, type WebhookResult } from "./webhooks";
 export { ProviderUnavailable } from "./contract";
 export { ProviderError } from "./errors";
 export { TelephonyRefused, DEFAULT_PRICES, type PhoneNumber, type NumberChoice, type TelephonySettings } from "./numbers";

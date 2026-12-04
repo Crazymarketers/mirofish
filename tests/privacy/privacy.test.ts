@@ -144,7 +144,7 @@ describe("one opt-out list for every business", () => {
 
   it("another rep in the business can't mark someone else's lead", async () => {
     const rep2 = { userId: await makeUser(a, "sales"), tenantId: a, role: "sales" as const };
-    expect(await S.markOptedOut(rep2, meta, { leadId: leadA })).toEqual({ ok: false, error: "That lead isn’t yours." });
+    expect(await S.markOptedOut(rep2, meta, { leadId: leadA })).toEqual({ ok: false, error: "That lead no longer exists." });
   });
 
   it("a different business can't get their details or charge for them", async () => {

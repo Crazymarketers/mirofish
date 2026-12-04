@@ -7,6 +7,7 @@ import { TEMPLATES, render, type TemplateKey } from "@/shared/mail/templates";
  */
 const samples: { [K in TemplateKey]: Parameters<typeof render<K>>[1] } = {
   signup_code: { code: "123456", minutes: 10 },
+  account_exists: { signInUrl: "https://app.example.com/sign-in", resetUrl: "https://app.example.com/sign-in" },
   invite: { inviter: "Ada", business: "Acme Dental", url: "https://app.example.com/invite/tok", days: 7 },
   password_reset: { url: "https://app.example.com/reset/tok", minutes: 30, why: "forgot" },
   password_changed: { url: "https://app.example.com/login" },
@@ -16,7 +17,7 @@ const samples: { [K in TemplateKey]: Parameters<typeof render<K>>[1] } = {
 
 describe("platform email templates", () => {
   it("are exactly the account, security and billing messages", () => {
-    expect(Object.keys(TEMPLATES).sort()).toEqual(["billing_receipt", "invite", "password_changed", "password_reset", "security_alert", "signup_code"]);
+    expect(Object.keys(TEMPLATES).sort()).toEqual(["account_exists", "billing_receipt", "invite", "password_changed", "password_reset", "security_alert", "signup_code"]);
   });
 
   for (const key of Object.keys(samples) as TemplateKey[]) {

@@ -1,4 +1,5 @@
 import { handleStripeEvent, reportPaymentsFailure, verifyWebhook } from "@/modules/billing/stripe";
+import { readCapped } from "@/shared/security/body";
 import { dispatchEvents } from "@/shared/events/consume";
 import "@/modules/billing/receipts"; // registers the receipt email consumer
 
@@ -7,8 +8,8 @@ import "@/modules/billing/receipts"; // registers the receipt email consumer
  * anything is read; each event is claimed once, so Stripe's retries do nothing twice.
  */
 export async function POST(req: Request) {
-  const body = await req.text();
-  if (body.length > 1_000_000) return new Response("Too large", { status: 413 });
+  const body = await readCapped(req, 1_000_000);
+  if (body === null) return new Response("Too large", { status: 413 });
   let event;
   try {
     event = await verifyWebhook(body, req.headers.get("stripe-signature"));

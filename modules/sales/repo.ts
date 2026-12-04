@@ -176,8 +176,9 @@ const toLead = (r: LeadDb): LeadRow => ({ id: r.id, contactId: r.contact_id, com
 const LEAD_SELECT = `select l.*, ct.name, ct.title, ct.email, ct.phone, ct.phone_dnc, co.name company, co.city, co.signals
   from sales.leads l join sales.contacts ct on ct.id = l.contact_id join sales.companies co on co.id = l.company_id`;
 
-export async function leadForContact(q: Queryable, tenantId: string, contactId: string): Promise<string | null> {
-  return (await q.query<{ id: string }>("select id from sales.leads where tenant_id = $1 and contact_id = $2", [tenantId, contactId])).rows[0]?.id ?? null;
+/** Whether anyone in the business already has this person as a lead. Answered by the database, because a salesperson can't see colleagues' leads. */
+export async function contactHasLead(q: Queryable, contactId: string): Promise<boolean> {
+  return (await q.query<{ t: boolean }>("select sales.contact_has_lead($1) t", [contactId])).rows[0].t;
 }
 export async function createLead(q: Queryable, tenantId: string, l: { contactId: string; companyId: string; ownerId: string; source: string }): Promise<string> {
   return (await q.query<{ id: string }>("insert into sales.leads(tenant_id, contact_id, company_id, owner_id, source) values ($1,$2,$3,$4,$5) returning id",
