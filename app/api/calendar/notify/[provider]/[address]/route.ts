@@ -9,6 +9,7 @@ import { syncMeetings } from "@/modules/sales";
  */
 export async function POST(req: Request, ctx: { params: Promise<{ provider: string; address: string }> }) {
   const { provider, address } = await ctx.params;
+  if (Number(req.headers.get("content-length") ?? 0) > 200_000) return new Response(null, { status: 413 });
   const raw = await req.text();
   const r = await receiveCalendarNotification({ providerKey: provider, address, raw, headers: req.headers, query: new URL(req.url).searchParams }).catch((e: Error) => {
     console.error(JSON.stringify({ level: "error", msg: "calendar notification failed", provider: provider.slice(0, 60), error: e.message.slice(0, 200) }));

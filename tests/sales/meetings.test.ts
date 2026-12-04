@@ -204,6 +204,7 @@ describe("live calendars: connect, book and verified change notifications", () =
     const json = url.includes("/freeBusy") ? { calendars: { primary: { busy: [] } } }
       : url.includes("/events/watch") ? { id: "chan-1", resourceId: "res-1", expiration: String(Date.now() + 3 * 86400_000) }
       : init.method === "POST" && url.includes("/events?") ? { id: "g-evt-" + calls.length, status: "confirmed", summary: "Intro call", start: { dateTime: JSON.parse(init.body!).start.dateTime }, end: { dateTime: JSON.parse(init.body!).end.dateTime }, hangoutLink: "https://meet.google.com/abc-defg-hij" }
+      : url.endsWith("/subscriptions") ? { id: "sub-1", expirationDateTime: new Date(Date.now() + 2 * 86400_000).toISOString() }
       : init.method === "GET" && url.includes("/events/") ? { id: decodeURIComponent(url.split("/events/")[1]), status: "confirmed", summary: "Intro call", start: { dateTime: booked.start }, end: { dateTime: booked.end }, hangoutLink: "https://meet.google.com/abc-defg-hij" }
       : {};
     if (init.method === "POST" && url.includes("/events?")) booked = JSON.parse(init.body!) && { start: JSON.parse(init.body!).start.dateTime, end: JSON.parse(init.body!).end.dateTime };
@@ -211,20 +212,25 @@ describe("live calendars: connect, book and verified change notifications", () =
   };
   let liveRep: Actor;
   beforeAll(async () => {
-    process.env.GOOGLE_CALENDAR_ADAPTER = "live"; process.env.GOOGLE_CALENDAR_CLIENT_ID = "gid"; process.env.APP_URL = "https://app.example.test";
+    process.env.GOOGLE_CALENDAR_ADAPTER = "live"; process.env.GOOGLE_CALENDAR_CLIENT_ID = "gid";
+    process.env.MICROSOFT_CALENDAR_ADAPTER = "live"; process.env.MICROSOFT_CALENDAR_CLIENT_ID = "mid"; process.env.APP_URL = "https://app.example.test";
     setCatalogHttp(http);
     liveRep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
     const pid = (await db<{ id: string }>("select id from integrations.providers where key = 'GoogleCalendar'"))[0].id;
     const ref = `vault://providers/googlecalendar/${randomUUID()}`;
     await db("insert into integrations.vault_secrets(ref, ciphertext) values ($1, $2)", [ref, encryptVault("g-secret")]);
     await db("insert into integrations.provider_keys(provider_id, prefix, last4, vault_ref) values ($1, '', 'cret', $2)", [pid, ref]);
+    const mid = (await db<{ id: string }>("select id from integrations.providers where key = 'Microsoft365'"))[0].id;
+    const mref = `vault://providers/microsoft365/${randomUUID()}`;
+    await db("insert into integrations.vault_secrets(ref, ciphertext) values ($1, $2)", [mref, encryptVault("m-secret")]);
+    await db("insert into integrations.provider_keys(provider_id, prefix, last4, vault_ref) values ($1, '', 'cret', $2)", [mid, mref]);
   });
   afterAll(() => { process.env = envBefore; setCatalogHttp(undefined); });
   afterEach(() => { calls = []; });
 
   it("asks a rep with no calendar to connect one, and books nothing", async () => {
     const lead = await makeLead(t, liveRep.userId);
-    expect(ok(await S.myCalendar(liveRep))).toEqual({ state: "not_connected", choices: [{ key: "GoogleCalendar", label: "Google Calendar" }] });
+    expect(ok(await S.myCalendar(liveRep))).toEqual({ state: "not_connected", choices: [{ key: "GoogleCalendar", label: "Google Calendar" }, { key: "Microsoft365", label: "Microsoft 365" }] });
     expect(await S.freeTimes(liveRep, { leadId: lead.id, durationMin: 30, timeZone: TZ })).toMatchObject({ ok: false, error: "Connect your calendar first." });
     expect(calls).toHaveLength(0);
   });
@@ -258,5 +264,28 @@ describe("live calendars: connect, book and verified change notifications", () =
     expect(await notify({ "x-goog-channel-token": token, "x-goog-channel-id": "old-channel" })).toEqual({ status: 401 });
     expect(await notify({ "x-goog-channel-token": token, "x-goog-channel-id": "chan-1" }, "x".repeat(43))).toEqual({ status: 404 });
     expect((await I.myCalendar.dueForSync(500)).some((w) => w.userId === liveRep.userId)).toBe(true);
+  });
+
+  it("keeps one calendar per person: switching to Microsoft 365 stops Google, and Graph notices are verified", async () => {
+    await as(liveRep, (q) => saveUserConnection(q, liveRep, { providerKey: "Microsoft365", accountLabel: "rep@clinic.example", accessToken: "ms-access", refreshToken: "ms-refresh",
+      expiresAt: new Date(Date.now() + 3600_000), scopes: ["Calendars.ReadWrite"] }));
+    expect(await I.afterUserConnect(liveRep, "Microsoft365")).toBe("ok");
+    expect(calls.some((c) => c.url.includes("/channels/stop"))).toBe(true);
+    expect(ok(await S.myCalendar(liveRep))).toMatchObject({ state: "connected", key: "Microsoft365", label: "Microsoft 365" });
+    const sub = calls.find((c) => c.url.endsWith("/subscriptions"))!;
+    const { notificationUrl, clientState } = JSON.parse(sub.body!) as { notificationUrl: string; clientState: string };
+    expect(notificationUrl).toMatch(/^https:\/\/app\.example\.test\/api\/calendar\/notify\/Microsoft365\/[A-Za-z0-9_-]{40,}$/);
+    const addr = notificationUrl.split("/").at(-1)!;
+    const notify = (raw: string, query = "") => I.receiveCalendarNotification({ providerKey: "Microsoft365", address: addr, raw, headers: new Headers(), query: new URLSearchParams(query) });
+
+    // Graph's subscription check: echo the token as plain text, nothing else.
+    expect(await notify("", "validationToken=<b>check</b>")).toEqual({ status: 200, body: "<b>check</b>", contentType: "text/plain; charset=utf-8" });
+    expect(await notify(JSON.stringify({ value: [{ clientState, subscriptionId: "sub-1" }] }))).toEqual({ status: 202, sync: { tenantId: t, userId: liveRep.userId } });
+    expect(await notify(JSON.stringify({ value: [{ clientState: "guess", subscriptionId: "sub-1" }] }))).toEqual({ status: 401 });
+    expect(await notify(JSON.stringify({ value: [{ clientState, subscriptionId: "someone-else" }] }))).toEqual({ status: 401 });
+    expect(await notify(JSON.stringify({ value: [{ clientState, subscriptionId: "sub-1" }, { clientState: "guess", subscriptionId: "sub-1" }] }))).toEqual({ status: 401 });
+    expect(await notify("not json")).toEqual({ status: 401 });
+    // The old Google address no longer works.
+    expect(await I.receiveCalendarNotification({ providerKey: "GoogleCalendar", address: addr, raw: "", headers: new Headers(), query: new URLSearchParams() })).toEqual({ status: 404 });
   });
 });

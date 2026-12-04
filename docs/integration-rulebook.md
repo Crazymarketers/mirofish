@@ -130,6 +130,30 @@ TCPA, recording consent, DNC
 
 Under consideration
 
+Google Calendar (each person's own)
+
+Free times, booking with a video link, two-way sync
+
+Only meetings we booked (time, title, join link, response); busy times are never stored; refresh token encrypted per person
+
+No caching of calendar data beyond our own meetings; Google API Services User Data Policy, no use for ads or model training
+
+Sensitive-scope verification (calendar.freebusy, calendar.events.owned); invite only contacts not opted out
+
+Built, flagged off (GOOGLE_CALENDAR_ADAPTER)
+
+Microsoft 365 (each person's own)
+
+Free times, booking with a Teams link, two-way sync
+
+Only meetings we booked; busy times never stored; refresh token encrypted per person
+
+No caching beyond our own meetings; Microsoft APIs Terms of Use
+
+Calendars.ReadWrite (delegated); publisher verification recommended; invite only contacts not opted out
+
+Built, flagged off (MICROSOFT_CALENDAR_ADAPTER)
+
 Stripe
 
 Payments
