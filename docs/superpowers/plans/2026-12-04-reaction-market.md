@@ -41,7 +41,7 @@
 
 ### Task 2: World Bank figures
 
-**Files:** Create `modules/research/figures.ts`, migration `shared/db/migrations/0036_research_reaction_market.sql` (public_figures + model_type check). Test: `tests/research/figures.test.ts`.
+**Files:** Create `modules/research/figures.ts`, migration `shared/db/migrations/0039_research_reaction_market.sql` (public_figures + model_type check). Test: `tests/research/figures.test.ts`.
 
 **Produces:** `INDICATORS` (the nine codes in the spec), `type CountryFigures = { countryCode; evidence: { id; title; url; kind: "dataset" }; figures: { indicator; label; value; unit; year }[] }`, `loadFigures(countryCodes: string[], o?: { fetch?; now? }): Promise<CountryFigures[]>` (cache read/write through `withPlatform`), `affordability(price, figures): number | null`, `setFiguresFetchForTests(f | null)`.
 
