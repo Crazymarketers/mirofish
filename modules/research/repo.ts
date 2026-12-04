@@ -49,13 +49,14 @@ export async function list(q: Queryable, tenantId: string, limit = 50): Promise<
  * The library: search the brief (plain text, matched case-insensitively; % and _ are taken literally), filter by model
  * and status. Like list(), no engine details or results.
  */
-export async function search(q: Queryable, tenantId: string, f: { text?: string; modelType?: ModelType; status?: Status }, limit = 200): Promise<Experiment[]> {
+export async function search(q: Queryable, tenantId: string, f: { text?: string; modelType?: ModelType; status?: Status }, limit = 200): Promise<(Experiment & { verdict: string | null })[]> {
   const like = f.text ? "%" + f.text.replace(/[\\%_]/g, (c) => "\\" + c) + "%" : null;
-  return (await q.query<Db>(`select id, tenant_id, created_by, model_type, left(brief, 160) as brief, audience, inputs, status, percent, null as engine_key,
-    null as engine_ref, null as result, error, queued_at, started_at, finished_at, created_at, updated_at
+  return (await q.query<Db & { verdict: string | null }>(`select id, tenant_id, created_by, model_type, left(brief, 160) as brief, audience, inputs, status, percent, null as engine_key,
+    null as engine_ref, null as result, error, queued_at, started_at, finished_at, created_at, updated_at,
+    case when status = 'complete' then result->>'verdict' end as verdict
     from research.experiments where tenant_id = $1 and ($2::text is null or brief ilike $2 escape '\\')
       and ($3::text is null or model_type = $3) and ($4::text is null or status = $4)
-    order by created_at desc, id limit $5`, [tenantId, like, f.modelType ?? null, f.status ?? null, limit])).rows.map(toRow);
+    order by created_at desc, id limit $5`, [tenantId, like, f.modelType ?? null, f.status ?? null, limit])).rows.map((r) => ({ ...toRow(r), verdict: r.verdict }));
 }
 
 /** Every experiment of a business (or all businesses, for the platform) in a period: for counts and the console. */

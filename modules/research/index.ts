@@ -12,7 +12,7 @@ import * as R from "./repo";
 import { raiseAlert } from "@/modules/admin/alerts";
 import { researchCredits } from "@/modules/billing/ledger";
 import { experimentsThisMonth, modelPaused, monthStart, planLimitsFor, type PlanLimits } from "./limits";
-import { modelName, RESEARCH_MODELS } from "./models";
+import { modelByKey, modelByType, modelName, RESEARCH_MODELS } from "./models";
 import { MODEL_TYPES, STAGES, STATUSES } from "./types";
 import {
   CreateExperimentSchema, MODEL_LABELS, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
@@ -97,6 +97,9 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     const limits = await planLimitsFor(c.q, c.tenantId);
     if ((await experimentsThisMonth(c.q, c.tenantId)) >= limits.maxExperimentsMonth)
       refuse(`Your plan includes ${limits.maxExperimentsMonth} experiments a month, and you've used them all this month. They reset on the 1st, or change plan in Billing.`);
+    if (p.inputs.personaCount > limits.maxPersonas) refuse(`Your plan allows up to ${limits.maxPersonas} personas per run.`, "inputs.personaCount");
+    if (p.inputs.rounds > limits.maxRounds) refuse(`Your plan allows up to ${limits.maxRounds} discussion rounds per run.`, "inputs.rounds");
+    if (modelByType(p.modelType)?.optionsAreAds && p.inputs.options.length > limits.maxAdsPerTest) refuse(`Your plan allows up to ${limits.maxAdsPerTest} ads per Ad test.`, "inputs.options");
     const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
@@ -163,15 +166,16 @@ export function listExperiments(actor: Actor): Promise<Result<ExperimentSummary[
 // ---------- The research workspace screens ----------
 
 export type LibraryFilter = { search?: string; model?: string; status?: string };
+export type LibraryRow = ExperimentSummary & { verdict: string | null };
 /** The library: every experiment of the business, searchable by brief, filtered by model and status. */
-export function library(actor: Actor, f: LibraryFilter): Promise<Result<ExperimentSummary[]>> {
+export function library(actor: Actor, f: LibraryFilter): Promise<Result<LibraryRow[]>> {
   return tx(actor, async (c) => {
     const text = (f.search ?? "").replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 100) || undefined;
-    const modelType = MODEL_TYPES.find((m) => m === f.model);
+    const modelType = MODEL_TYPES.find((m) => m === f.model) ?? modelByKey(f.model)?.modelType;
     const status = STATUSES.find((x) => x === f.status);
     return ok((await R.search(c.q, c.tenantId, { text, modelType, status })).map((e) => ({
       id: e.id, modelType: e.modelType, modelName: modelName(e.modelType), briefPreview: e.brief, status: e.status, statusLabel: STATUS_LABELS[e.status],
-      percent: e.percent, createdBy: e.createdBy, createdAt: e.createdAt, finishedAt: e.finishedAt,
+      percent: e.percent, createdBy: e.createdBy, createdAt: e.createdAt, finishedAt: e.finishedAt, verdict: e.verdict,
     })));
   });
 }

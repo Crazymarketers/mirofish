@@ -200,7 +200,7 @@ export function setPlanLimits(actor: Actor, meta: Meta, input: z.input<typeof Li
       values ($1,$2,$3,$4,$5,$6) on conflict (plan_key) do update set max_experiments_month = excluded.max_experiments_month, max_personas = excluded.max_personas,
       max_rounds = excluded.max_rounds, max_ads_per_test = excluded.max_ads_per_test, updated_by = excluded.updated_by, updated_at = now()`,
       [p.planKey, p.maxExperimentsMonth, p.maxPersonas, p.maxRounds, p.maxAdsPerTest, actor.userId]);
-    const { planKey: _k, ...after } = p;
+    const after = { maxExperimentsMonth: p.maxExperimentsMonth, maxPersonas: p.maxPersonas, maxRounds: p.maxRounds, maxAdsPerTest: p.maxAdsPerTest };
     await audit(q, { action: "research.plan_limits_changed", targetType: "plan", targetId: p.planKey, ip: meta.ip, userAgent: meta.userAgent, metadata: { before, after } });
     return ok(undefined, `Research limits for ${plan.name} saved. They apply from the next experiment.`);
   });

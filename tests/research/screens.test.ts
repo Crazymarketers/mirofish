@@ -123,6 +123,8 @@ describe("who can reach the research workspace", () => {
   it("only the owner sees the research overview", async () => {
     const v = ok(await Research.ownerOverview(owner));
     expect(v.experimentsAllTime).toBeGreaterThan(0);
+    // Another business's owner sees only their own counts.
+    expect(ok(await Research.ownerOverview(otherOwner)).recent.map((e) => e.id)).not.toEqual(expect.arrayContaining(v.recent.map((e) => e.id).slice(0, 1)));
     for (const a of [cmo, rep, admin]) await expect(Research.ownerOverview(a)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });
@@ -299,6 +301,15 @@ describe("plan limits", () => {
     expect((await Console.planLimits(admin)).find((p) => p.planKey === "growth")!.maxExperimentsMonth).toBe(used);
   });
 
+  it("personas, rounds and ads per Ad test are checked on the server when an experiment is saved", async () => {
+    ok(await Console.setPlanLimits(admin, meta, { planKey: "growth", maxExperimentsMonth: 1000, maxPersonas: 10, maxRounds: 2, maxAdsPerTest: 2 }));
+    expect(err(await Research.createExperiment(cmo, meta, { ...INPUT, inputs: { ...INPUT.inputs, personaCount: 11 } }))).toMatch(/10 personas/);
+    expect(err(await Research.createExperiment(cmo, meta, { ...INPUT, inputs: { ...INPUT.inputs, rounds: 3 } }))).toMatch(/2 discussion rounds/);
+    expect(err(await Research.createExperiment(cmo, meta, { ...INPUT, inputs: { ...INPUT.inputs, options: ["A", "B", "C"] } }))).toMatch(/2 ads/);
+    // Ads per test applies to the Ad model only.
+    ok(await Research.createExperiment(cmo, meta, { ...INPUT, modelType: "scenario_simulation", inputs: { ...INPUT.inputs, options: ["$49", "$99", "$149"] } }));
+  });
+
   it("rejects limits outside sensible bounds", async () => {
     expect(err(await Console.setPlanLimits(admin, meta, { planKey: "growth", maxExperimentsMonth: -1, maxPersonas: 40, maxRounds: 3, maxAdsPerTest: 4 }))).toBeTruthy();
     expect(err(await Console.setPlanLimits(admin, meta, { planKey: "nope", maxExperimentsMonth: 5, maxPersonas: 40, maxRounds: 3, maxAdsPerTest: 4 }))).toMatch(/plan/i);
@@ -330,5 +341,25 @@ describe("sales playbook panel", () => {
     ok(await Sales.approveResearchList(otherCmo, meta, l.listId));
     expect(ok(await Sales.playbookPanel(rep, {})).map((p) => p.listId)).not.toContain(l.listId);
     expect(ok(await Sales.playbookPanel(rep, { listId: l.listId }))).toEqual([]);
+  });
+});
+
+// ---------- Navigation ----------
+
+describe("navigation", () => {
+  it("the sales app has no research navigation at all", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = readFileSync("components/sales/SalesShell.tsx", "utf8");
+    const nav = src.slice(src.indexOf("const NAV"), src.indexOf("];", src.indexOf("const NAV")));
+    expect(nav).not.toMatch(/research|marketing|experiment|persona|learning/i);
+    // And no sales page links into the research workspace.
+    const { execSync } = await import("node:child_process");
+    expect(execSync("grep -rlE '/marketing/|/app/research|/console/research' app/sales components/sales || true").toString().trim()).toBe("");
+  });
+
+  it("the owner and the super admin console each get a Research entry", async () => {
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync("components/business/BizShell.tsx", "utf8")).toContain('["/app/research", "Research"]');
+    expect(readFileSync("components/ui/ConsoleShell.tsx", "utf8")).toContain('href: "/console/research", label: "Research engines"');
   });
 });
