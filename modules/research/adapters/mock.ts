@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EngineNotFound, type EngineOptions, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
-import { MODEL_TYPES, MODEL_LABELS, type Audience, type Inputs, type ModelType, type ResearchResultInput, type Stage } from "../types";
+import { MODEL_TYPES, MODEL_LABELS, type Audience, type ExperimentInputs, type ModelType, type ResearchResultInput, type Stage } from "../types";
+import { isIdeaTestInputs, priceLabel } from "../models/idea-test/inputs";
+import { demoIdeaTest, type IdeaDemoState } from "../models/idea-test/demo";
 
 /**
  * Demo engine: realistic made-up results in the standard ResearchResult shape, with no network, no LLM and no cost, so
@@ -25,6 +27,8 @@ type State = {
   v: 1; t: string; m: ModelType; s: number; c: number;
   o: string[]; g: string[]; pc: number; r: number;
   a: { i: string[]; z: string[]; l: string[]; j: string[] };
+  /** Idea test only: what the demo Idea test section needs. */
+  x?: IdeaDemoState;
 };
 
 const encode = (s: State) => "rx_" + Buffer.from(JSON.stringify(s)).toString("base64url");
@@ -152,8 +156,17 @@ function build(s: State, durationMs: number): ResearchResultInput {
   const topObjection = objections[0]?.label.toLowerCase() ?? "price";
 
   const prompt = s.pc * s.r * r.int(1400, 2200), completion = s.pc * s.r * r.int(350, 650);
+  const ideaTest = s.x ? demoIdeaTest(s.x, r, { personaCount: s.pc, segments: ordered.map((g) => g.segment), topObjection: objections[0]?.label ?? "Price" }) : undefined;
+  if (ideaTest) {
+    // An Idea test scores each tested price by the share who would buy at it.
+    const x = s.x!;
+    scores.splice(0, scores.length, ...ideaTest.pricing.points.map((p) => ({ kind: "option" as const, label: priceLabel(p.price, x.cur, x.pm, x.u), score: Math.round(p.purchaseRate * 100), n: s.pc })));
+  }
   return {
-    verdict: `In this demo ${label}, "${plain(best.label)}" did best with a score of ${best.score} out of 100, mainly with ${plain(titles[0], 40).toLowerCase()}s in ${plain(where[0], 40)}.`,
+    ...(ideaTest ? { ideaTest } : {}),
+    verdict: ideaTest
+      ? `In this demo idea test, ${Math.round(ideaTest.viability.demandShare * 100)}% would buy at the proposed price and ${priceLabel(ideaTest.pricing.recommendedPrice, s.x!.cur, s.x!.pm, s.x!.u)} earned the most.`
+      : `In this demo ${label}, "${plain(best.label)}" did best with a score of ${best.score} out of 100, mainly with ${plain(titles[0], 40).toLowerCase()}s in ${plain(where[0], 40)}.`,
     confidence: {
       level: "low",
       reasons: [
@@ -222,12 +235,17 @@ export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): Res
   return {
     key: "mock",
     modelTypes: MODEL_TYPES,
-    async createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: Inputs) {
+    async createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: ExperimentInputs) {
       if (!MODEL_TYPES.includes(modelType)) throw new Error("Unknown research model");
+      if (modelType === "idea_test" && !isIdeaTestInputs(inputs)) throw new Error("An Idea test needs its own inputs");
       // Seeded by the brief plus a random part, so two runs of the same brief differ a little, like real simulations.
       const seed = createHash("sha256").update(brief).update(randomBytes(8)).digest().readUInt32BE(0);
       return encode({
-        v: 1, t: tenantId, m: modelType, s: seed, c: now(), o: "options" in inputs ? inputs.options : [], g: inputs.segments, pc: inputs.personaCount, r: "rounds" in inputs ? inputs.rounds : 2,
+        v: 1, t: tenantId, m: modelType, s: seed, c: now(), o: "options" in inputs ? inputs.options : [], g: inputs.segments, pc: inputs.personaCount, r: "rounds" in inputs ? inputs.rounds : 1,
+        x: modelType === "idea_test" && isIdeaTestInputs(inputs) ? {
+          mk: inputs.market, cur: inputs.pricing.currency, pm: inputs.pricing.model, u: inputs.pricing.unit, pp: inputs.pricing.proposedPrice,
+          pts: inputs.pricing.pricePoints, h: inputs.horizonMonths, f: inputs.features, alt: inputs.alternatives.map((a) => a.name),
+        } : undefined,
         a: { i: audience.industries, z: audience.companySizes, l: audience.locations, j: audience.jobTitles },
       });
     },

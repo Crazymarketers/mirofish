@@ -83,3 +83,14 @@ export const IdeaTestInputsSchema = z.object({
 
 export type IdeaTestInputs = z.output<typeof IdeaTestInputsSchema>;
 export const isIdeaTestInputs = (i: unknown): i is IdeaTestInputs => !!i && typeof i === "object" && "pricing" in i && "market" in i;
+
+const PER: Record<PricingModel, string> = {
+  subscription_monthly: " a month", subscription_annual: " a year", one_time: " once", usage_based: "", per_seat: " per seat", freemium: " a month (paid plan)",
+};
+/** A price as a business reads it, e.g. "$99 a month". */
+export function priceLabel(price: number, currency: string, model: PricingModel, unit?: string): string {
+  let amount: string;
+  try { amount = new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: Number.isInteger(price) ? 0 : 2 }).format(price); }
+  catch { amount = `${price} ${currency}`; }
+  return unit ? `${amount} ${unit}` : `${amount}${PER[model]}`;
+}
