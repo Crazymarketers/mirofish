@@ -48,10 +48,11 @@ export type MyLine = { connected: false; available: boolean } | { connected: tru
 /** The signed-in rep's RingCentral line, for their settings and the lead page. No token, no provider ids. */
 export async function myLine(q: Queryable): Promise<MyLine> {
   const c = await myConnection(q, RC_KEY);
-  if (!c || c.status === "disconnected") return { connected: false, available: live() };
+  const available = live() && await enabledHere(q);
+  if (!c || c.status === "disconnected") return { connected: false, available };
   const l = (await q.query<{ ring_from: string | null; own_numbers: string[]; subscription_id: string | null; subscription_expires_at: Date | null; setup_error: string | null }>(
     "select ring_from, own_numbers, subscription_id, subscription_expires_at, setup_error from integrations.ringcentral_lines where connection_id = $1", [c.id])).rows[0];
-  return { connected: true, available: live(), status: c.status, accountLabel: c.accountLabel, ringFrom: l?.ring_from ?? null, ringOptions: l?.own_numbers ?? [],
+  return { connected: true, available, status: c.status, accountLabel: c.accountLabel, ringFrom: l?.ring_from ?? null, ringOptions: l?.own_numbers ?? [],
     listening: !!l?.subscription_id && !!l.subscription_expires_at && +l.subscription_expires_at > Date.now(), setupError: l?.setup_error ?? null };
 }
 
@@ -149,10 +150,23 @@ export async function renewSubscriptions(limit = 50): Promise<{ renewed: number;
 
 // ---------- Recording announcement (Rulebook 3) ----------
 
-export type AnnouncementStatus = { confirmedAt: Date | null };
+export type AnnouncementStatus = { available: boolean; enabled: boolean; confirmedAt: Date | null };
+/** The business's RingCentral settings: whether the owner turned it on, and whether they confirmed the recording announcement. */
 export async function announcementStatus(q: Queryable): Promise<AnnouncementStatus> {
-  const r = (await q.query<{ announcement_confirmed_at: Date | null }>("select announcement_confirmed_at from integrations.ringcentral_settings where tenant_id = app.current_tenant()")).rows[0];
-  return { confirmedAt: r?.announcement_confirmed_at ?? null };
+  const r = (await q.query<{ enabled_at: Date | null; announcement_confirmed_at: Date | null }>(
+    "select enabled_at, announcement_confirmed_at from integrations.ringcentral_settings where tenant_id = app.current_tenant()")).rows[0];
+  return { available: live(), enabled: !!r?.enabled_at, confirmedAt: r?.announcement_confirmed_at ?? null };
+}
+const enabledHere = async (q: Queryable) => !!(await q.query("select 1 from integrations.ringcentral_settings where tenant_id = app.current_tenant() and enabled_at is not null")).rowCount;
+
+/** Owner: says the business uses RingCentral, so reps can connect their own accounts. Turning it off stops click-to-call. Audited. */
+export async function setBusinessUsesRingCentral(q: Queryable, actor: Actor, on: boolean): Promise<void> {
+  assertCan(actor, "business.settings", { tenantId: actor.tenantId });
+  if (on && !live()) throw new Error("Calling through RingCentral isn’t available yet");
+  await q.query(`insert into integrations.ringcentral_settings(tenant_id, enabled_at, enabled_by) values ($1, $2, $3)
+    on conflict (tenant_id) do update set enabled_at = excluded.enabled_at, enabled_by = excluded.enabled_by, updated_at = now()`,
+    [actor.tenantId, on ? new Date() : null, on ? actor.userId : null]);
+  await audit(q, { action: on ? "calling.ringcentral_enabled" : "calling.ringcentral_disabled", targetType: "provider", targetId: RC_KEY });
 }
 
 /**
@@ -178,6 +192,7 @@ export async function placeCall(q: Queryable, actor: Actor, p: { leadId: string;
   const ledger = p.ledger ?? callLedger();
   if (await isOptedOut(q, { phone: p.to })) throw new OptedOutError();
   const line = await myLine(q);
+  if (!line.available) throw new ProviderError("bad_request", "Your owner hasn’t turned on RingCentral calling");
   if (!line.connected || line.status !== "active") throw new ProviderError("auth", "Connect your RingCentral first");
   const r = await ledger.startCall(q, { leadId: p.leadId, to: p.to, from: line.ringFrom ?? "", providerKey: RC_KEY });
   if (r.externalId.startsWith("ro:"))
@@ -208,6 +223,7 @@ export async function receiveRcEvent(target: Target, raw: string, ledger: CallLe
     if (!claimed) return "duplicate";
     await asPlatform((pq) => pq.query("update integrations.ringcentral_lines set last_event_at = now() where connection_id = $1", [target.connectionId]));
     if (e.stage === "other") return "ignored";
+    if (!(await enabledHere(q))) return "ignored"; // the owner turned RingCentral calling off
     const callRef = await callFor(q, target, e, ledger);
     if (!callRef) return "ignored";
     if (e.stage === "answered") await ledger.recordCallEvent(q, { providerKey: RC_KEY, externalId: e.telephonySessionId, callRef, kind: "answered", at: e.at });

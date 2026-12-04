@@ -166,6 +166,18 @@ PCI (handled by Stripe)
 
 Planned
 
+RingCentral
+
+Calling for businesses that already use RingCentral. Each salesperson signs in to their own RingCentral (OAuth with PKCE); click-to-call by RingOut; call events by webhook; call log, recordings and RingSense transcripts where the business's plan includes them
+
+Per salesperson: OAuth tokens encrypted per business and per person; their RingCentral numbers; the call-events subscription. Per call: time, length, direction and the lead it matched (by phone number). Recordings stay in RingCentral (only a reference is kept and played back with the rep's own sign-in). Transcript text from RingSense only when licensed. Click-to-call numbers kept only as a keyed fingerprint for 15 minutes
+
+No resale question: it's the business's own RingCentral account and their own call data. RingCentral's API terms and app review still to be read and passed before go-live (production app approval is RingCentral's "graduation")
+
+Recording consent: owner confirms RingCentral's automatic recording announcement is on before any recording or transcript is taken in (consent_source "provider_announcement"). Opt-out list checked before every click-to-call. Calling hours and do-not-call via the shared calling module
+
+Built 2026-12-04, switched off (RINGCENTRAL_ADAPTER). Owner turns it on per business
+
 Meta, Google Ads
 
 Ads (research phase)

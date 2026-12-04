@@ -197,6 +197,7 @@ export const phoneLine = {
   placeCall: RC.placeCall,
   announcementStatus: RC.announcementStatus,
   setAnnouncementConfirmed: RC.setAnnouncementConfirmed,
+  setBusinessUses: RC.setBusinessUsesRingCentral,
   fetchRecording: RC.fetchRcRecording,
 };
 export { OptedOutError as CallOptedOut } from "./ringcentral";
