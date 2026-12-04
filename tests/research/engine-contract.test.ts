@@ -17,7 +17,7 @@ const inputs = InputsSchema.parse({ options: ["$99 a month, cancel any time", "$
 const BRIEF = "We sell an AI receptionist that answers missed calls for dental clinics and books appointments straight into their calendar.";
 function inputsFor(model: ModelType): ExperimentInputs { return model === "ad_test" ? AD_TEST_INPUTS : inputs; }
 const labelsFor = (model: ModelType) => (model === "ad_test" ? AD_TEST_INPUTS.ads.map((a) => a.name) : inputs.options);
-const PANEL = MODEL_TYPES.filter((m) => m !== "ad_test");
+const PANEL: readonly ModelType[] = MODEL_TYPES.filter((m) => m !== "ad_test");
 const ENGINE_NAMES = /tinytroupe|concordia|mirofish|agentsociety|\bmock\b/i;
 
 /** A clock the test moves by hand, so a run finishes without waiting. */

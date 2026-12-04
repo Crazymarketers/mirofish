@@ -9,6 +9,7 @@ import { publish } from "@/shared/events/outbox";
 import { EngineNotFound, type EngineRef } from "./contract";
 import { engineByKey, engineFor } from "./engine";
 import * as R from "./repo";
+import { ImageRefused, assetsBelong, purgeExpiredAdImages, storeAdImage, touchAssets } from "./ad-images";
 import {
   CreateExperimentSchema, MODEL_LABELS, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
   type BusinessResult, type ExperimentStatus, type ModelType, type ResearchResult, type Status,
@@ -86,6 +87,11 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     await assertWritable(c.q, c.tenantId, actor.role === "owner" ? "owner" : "team");
     if ((await R.createdSince(c.q, c.tenantId, new Date(Date.now() - 3600_000))) >= HOURLY_LIMIT)
       refuse(`Your business has set up ${HOURLY_LIMIT} experiments in the last hour. Try again later.`);
+    if (p.modelType === "ad_test") {
+      const ids = p.inputs.ads.flatMap((a) => (a.imageAssetId ? [a.imageAssetId] : []));
+      if (!(await assetsBelong(c.q, c.tenantId, ids))) refuse("One of the images isn’t available. Upload it again.", "inputs.ads");
+      await touchAssets(c.q, c.tenantId, ids);
+    }
     const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
@@ -94,6 +100,27 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: p.modelType } });
     return ok({ experimentId: id }, "Experiment saved");
   });
+}
+
+/**
+ * Uploads one ad image (PNG, JPEG or WebP, up to 1.5 MB) for an Ad test and returns its id, to put on the ad as
+ * imageAssetId. The file type is read from the bytes; the file name is never stored or logged.
+ */
+export function uploadAdImage(actor: Actor, meta: Meta, file: { bytes: Uint8Array }): Promise<Result<{ assetId: string; mime: string; bytes: number }>> {
+  return tx(actor, async (c) => {
+    await assertWritable(c.q, c.tenantId, actor.role === "owner" ? "owner" : "team");
+    let a;
+    try { a = await storeAdImage(c.q, { tenantId: c.tenantId, userId: c.userId, bytes: file.bytes }); }
+    catch (e) { if (e instanceof ImageRefused) refuse(e.message, "image"); throw e; }
+    await audit(c.q, { action: "research.ad_asset_uploaded", targetType: "research_ad_asset", targetId: a!.assetId, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { mime: a!.mime, bytes: a!.bytes } });
+    return ok(a!, "Image uploaded");
+  });
+}
+
+/** Scheduled: clears ad images past their 90-day keep-until date. */
+export function purgeAdImages(): Promise<number> {
+  return withPlatform({ userId: SYSTEM_USER_ID }, (q) => purgeExpiredAdImages(q));
 }
 
 /** Queues the run and returns straight away. A draft, failed or cancelled experiment can be run (again). */
