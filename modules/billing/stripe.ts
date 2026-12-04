@@ -1,7 +1,8 @@
 import "server-only";
 import Stripe from "stripe";
 import type { Queryable } from "@/shared/db/client";
-import { withAnonymous, withSystem } from "@/shared/db/tenant";
+import { SYSTEM_USER_ID, withAnonymous, withPlatform, withSystem } from "@/shared/db/tenant";
+import { openSystemIncident } from "@/modules/admin/alerts";
 import { getTenant } from "@/modules/identity/directory";
 import { priceBook } from "@/modules/admin/console";
 import { audit } from "@/shared/security/audit";
@@ -45,16 +46,72 @@ export type StripeLike = {
 
 let override: StripeLike | null | undefined;
 let real: Stripe | null = null;
+let guardedReal: StripeLike | null = null;
+const guardedOverride = new WeakMap<object, StripeLike>();
 /** Tests only: use a stand-in client (or null for "not connected"). Pass undefined to go back to the real one. */
 export function setStripeClient(c: StripeLike | null | undefined) { override = c; }
 
 export function stripe(): StripeLike | null {
-  if (override !== undefined) return override;
+  if (override !== undefined) {
+    if (!override) return null;
+    if (!guardedOverride.has(override)) guardedOverride.set(override, guarded(override));
+    return guardedOverride.get(override)!;
+  }
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) return null;
   // Live keys are refused until go-live (docs/integration-rulebook.md); this build is test mode only.
   if (!key.startsWith("sk_test_") && !key.startsWith("rk_test_")) throw new Error("STRIPE_SECRET_KEY must be a test-mode key (sk_test_…)");
-  return (real ??= new Stripe(key, { maxNetworkRetries: 2, timeout: 15_000, appInfo: { name: "ProveAndLaunch" } })) as unknown as StripeLike;
+  // The SDK retries network errors and 409/429/5xx twice with backoff and gives each request 15 s (Rulebook 4).
+  return (guardedReal ??= guarded((real ??= new Stripe(key, { maxNetworkRetries: 2, timeout: 15_000, appInfo: { name: "ProveAndLaunch" } })) as unknown as StripeLike));
+}
+
+/**
+ * Stripe didn't answer, refused our key, or refused the request after the SDK's own retries. Callers show the owner a
+ * plain message ("nothing was charged"); the super admin already has an incident. A declined card is not this.
+ */
+export class PaymentsUnavailable extends Error {
+  constructor(public cause_: string) { super("Payments aren’t responding right now. Nothing was charged. Try again in a few minutes."); this.name = "PaymentsUnavailable"; }
+}
+
+/** Whether a thrown error is Stripe failing (or refusing our key), as opposed to a card being declined. */
+function stripeFailure(e: unknown): { auth: boolean; message: string } | null {
+  if (!(e instanceof Error)) return null;
+  const type = (e as { type?: unknown }).type;
+  if (typeof type !== "string" || !type.startsWith("Stripe") || type === "StripeCardError") return null;
+  return { auth: type === "StripeAuthenticationError" || type === "StripePermissionError", message: `${type}: ${e.message}`.replace(/(sk|rk|pk)_(test|live)_[A-Za-z0-9]+/g, "[key]").slice(0, 300) };
+}
+
+/** Opens one incident for the super admin while Stripe is failing (Rulebook 4: alert on failure). Never blocks the caller. */
+export async function reportPaymentsFailure(what: string, auth = false): Promise<void> {
+  try {
+    await withPlatform({ userId: SYSTEM_USER_ID }, (q) => openSystemIncident(q, { title: auth ? "Stripe rejected our key" : "Stripe is failing", affected: ["Payments"],
+      summary: `${what}. Owners are told nothing was charged and to try again; plan changes still apply and the subscription catches up on the next scheduled run.` }));
+  } catch (err) { console.error(JSON.stringify({ level: "error", msg: "couldn't open the payments incident", error: (err as Error).message.slice(0, 200) })); }
+}
+
+/** Wraps every Stripe call: a Stripe failure becomes PaymentsUnavailable and alerts the super admin; card declines pass through. */
+function guarded<T extends object>(target: T): T {
+  return new Proxy(target, {
+    get(t, prop, recv) {
+      const v = Reflect.get(t, prop, recv);
+      if (typeof v === "function") {
+        return (...args: unknown[]) => {
+          const fail = async (e: unknown): Promise<never> => {
+            const f = stripeFailure(e);
+            if (!f) throw e;
+            console.error(JSON.stringify({ level: "error", msg: "stripe call failed", call: String(prop).slice(0, 40), error: f.message }));
+            await reportPaymentsFailure(`Last error: ${f.message}`, f.auth);
+            throw new PaymentsUnavailable(f.message);
+          };
+          try {
+            const r = (v as (...a: unknown[]) => unknown).apply(t, args);
+            return r instanceof Promise ? r.catch(fail) : r;
+          } catch (e) { return fail(e); }
+        };
+      }
+      return v && typeof v === "object" ? guarded(v as object) : v;
+    },
+  });
 }
 export const stripeConnected = () => !!stripe();
 
@@ -182,7 +239,7 @@ export async function fulfillCheckout(q: Queryable, tenantId: string, sessionId:
     await audit(q, { action: "billing.card_updated", targetType: "checkout", targetId: sessionId,
       metadata: { field: "Card", before: "—", after: `Ending ${pm.card.last4}`, label: "Card updated" } });
     await publish(q, { type: "billing.card_updated", tenantId, payload: { businessId: tenantId, last4: pm.card.last4 } });
-    await syncSubscription(q, tenantId);
+    await syncSubscriptionOrLater(q, tenantId);
     if (customer) await retryOverdue(q, s, tenantId, customer, pm.id);
   }
   return { kind: "card", last4: pm.card.last4, fresh };
@@ -230,6 +287,7 @@ async function currentPlan(q: Queryable, tenantId: string) {
 export async function syncSubscription(q: Queryable, tenantId: string): Promise<void> {
   const s = stripe();
   if (!s) return;
+  await A.updateAccount(q, tenantId, { subscriptionSyncDue: false });
   const acct = await A.getAccount(q, tenantId);
   const plan = await currentPlan(q, tenantId);
   if (!acct.stripeCustomerId || !acct.cardLast4 || !plan) return;
@@ -246,6 +304,31 @@ export async function syncSubscription(q: Queryable, tenantId: string): Promise<
   const trialEnd = acct.trialEndsAt && acct.trialEndsAt.getTime() > Date.now() + 60_000 ? Math.floor(acct.trialEndsAt.getTime() / 1000) : undefined;
   const sub = await s.subscriptions.create({ customer: acct.stripeCustomerId, items: [{ price }], trial_end: trialEnd, metadata: { tenant_id: tenantId } });
   await A.updateAccount(q, tenantId, { subscriptionId: sub.id });
+}
+
+/**
+ * Keeps the subscription in step without letting a Stripe outage undo the owner's change: on failure the account is
+ * marked and retried by the scheduler (retryDueSubscriptions). Returns whether Stripe is up to date.
+ */
+export async function syncSubscriptionOrLater(q: Queryable, tenantId: string): Promise<boolean> {
+  try { await syncSubscription(q, tenantId); return true; }
+  catch (e) {
+    if (!(e instanceof PaymentsUnavailable)) throw e;
+    await A.updateAccount(q, tenantId, { subscriptionSyncDue: true });
+    return false;
+  }
+}
+
+/** Scheduled: subscriptions a Stripe outage left behind a plan change. One business at a time, each in its own transaction. */
+export async function retryDueSubscriptions(max = 20): Promise<{ synced: number; failed: number }> {
+  if (!stripe()) return { synced: 0, failed: 0 };
+  const due = await withPlatform({ userId: SYSTEM_USER_ID }, (q) => A.subscriptionsDue(q, max));
+  let synced = 0, failed = 0;
+  for (const tenantId of due) {
+    const ok = await withSystem(tenantId, (q) => syncSubscriptionOrLater(q, tenantId)).catch(() => false);
+    if (ok) synced++; else failed++;
+  }
+  return { synced, failed };
 }
 
 // ---------- Webhook ----------

@@ -1,15 +1,15 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
-import { withTenant, type TenantContext } from "@/shared/db/tenant";
+import { withSystem, withTenant, type TenantContext } from "@/shared/db/tenant";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import { assertCan, type Actor } from "@/modules/identity/permissions";
-import { hashSubject, isEmail, isOptedOut } from "@/modules/privacy";
+import { hashSubject, isEmail, isOptedOut, optedOutAmong } from "@/modules/privacy";
 import { getAdapter, isSwitchedOn, listAdapters, resolve, unbound } from "./catalog";
 import { invoke, routeFor } from "./call";
 import { disconnect, platformAccess, saveConnection } from "./connections";
 import { ProviderError } from "./errors";
-import { runProviderJob } from "./runtime";
+import { asPlatform, runProviderJob } from "./runtime";
 import { linkExternal, setupWebhook } from "./webhooks";
 import { prospectKey, WEBHOOK_TOKEN_HEADER } from "./adapters/saleshandy";
 import type { ProspectInput, SequenceReadiness } from "./ports";
@@ -249,4 +249,41 @@ export async function withdrawPlatformAccount(q: Queryable, actor: Actor, p: { t
   assertCan(actor, "integrations.manage");
   const r = await q.query<{ provider_key: string }>("delete from integrations.outreach_platform_access where tenant_id = $1 returning provider_key", [p.tenantId]);
   if (r.rows[0]) await audit(q, { action: "integration.platform_account_withdrawn", targetType: "business", targetId: p.tenantId, tenantId: p.tenantId, metadata: { providerKey: r.rows[0].provider_key } });
+}
+
+// ---------- The shared opt-out list reaches sequences already running ----------
+
+/**
+ * Rulebook 2: anyone who opts out is never contacted again by any business. A sequencer sends on its own schedule, so an
+ * opt-out recorded anywhere (the public opt-out page, STOP to a text, an unsubscribe in another business's sequencer, a
+ * deletion, the console) must also stop sequences already running for that person in every business. Scheduled. A
+ * sequencer that is down is tried again on the next run; one that no longer knows the prospect isn't sending to them.
+ */
+export async function stopOptedOutEnrolments(max = 200): Promise<{ stopped: number; failed: number }> {
+  type Row = { tenant_id: string; lead_id: string; provider_key: string; external_id: string; sequence_id: string; subject_hash: string };
+  const running = await asPlatform(async (q) => (await q.query<Row>(`select tenant_id, lead_id, provider_key, external_id, sequence_id, subject_hash
+    from integrations.outreach_enrolments where status in ('active','paused') order by updated_at limit 5000`)).rows);
+  const hits: Row[] = [];
+  for (let i = 0; i < running.length && hits.length < max; i += 500) {
+    const chunk = running.slice(i, i + 500);
+    const out = await asPlatform((q) => optedOutAmong(q, chunk.map((r) => r.subject_hash)));
+    hits.push(...chunk.filter((r) => out.has(r.subject_hash)));
+  }
+  let stopped = 0, failed = 0;
+  for (const r of hits.slice(0, max)) {
+    try {
+      await withSystem(r.tenant_id, async (q) => {
+        try { await invoke(q, "outreach", "removeProspect", [r.external_id, r.sequence_id], { only: r.provider_key, payload: { reason: "opted_out" } }); }
+        catch (e) { if (!(e instanceof ProviderError && e.kind === "bad_request")) throw e; }
+        const done = await q.query(`update integrations.outreach_enrolments set status = 'unsubscribed', updated_at = now()
+          where lead_id = $1 and provider_key = $2 and sequence_id = $3 and status in ('active','paused')`, [r.lead_id, r.provider_key, r.sequence_id]);
+        if (done.rowCount) await publish(q, { type: "sequence.removed", payload: { leadId: r.lead_id, sequenceId: r.sequence_id } });
+      });
+      stopped++;
+    } catch (e) {
+      failed++;
+      console.warn(JSON.stringify({ level: "warn", msg: "couldn't stop a sequence for someone who opted out; retrying next run", error: (e as Error).message.slice(0, 120) }));
+    }
+  }
+  return { stopped, failed };
 }

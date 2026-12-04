@@ -210,7 +210,12 @@ export async function receiveNotification(input: { providerKey: string; address:
     if (!same(tok, secret) || ch !== row.channel_id) return refused(providerKey);
     if (headers.get("x-goog-resource-state") === "sync") return { status: 200 };
   }
+  // Providers resend notices and send several for one change. Only the first in a minute starts a re-read now; the rest
+  // are acknowledged and left to it (or to the scheduler, which picks up any request still pending), so a duplicate does nothing.
   await asPlatform((pq) => pq.query("update integrations.calendar_channels set sync_requested_at = now() where notify_token_hash = $1", [row.notify_token_hash]));
+  const fresh = (await asPlatform((pq) => pq.query(`update integrations.calendar_channels set notified_at = now() where notify_token_hash = $1
+    and (notified_at is null or notified_at < now() - interval '60 seconds') returning 1`, [row.notify_token_hash]))).rowCount;
+  if (!fresh) return { status: 202 };
   return { status: 202, sync: { tenantId: row.tenant_id, userId: row.user_id } };
 }
 const refused = (providerKey: string): Notified => {

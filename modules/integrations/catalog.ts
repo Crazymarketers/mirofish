@@ -68,7 +68,8 @@ export type AdapterDef = {
   webhook?: WebhookSpec;
   /**
    * Env var listing the only businesses (tenant ids, comma-separated) this provider may serve, for providers whose
-   * terms or our own decision limit them to some businesses. Unset or empty = it serves no business at all.
+   * terms or our own decision limit them to some businesses. Unset or empty = it serves no business at all; "*" = every
+   * business (only once a reseller or partner agreement allows it, recorded in terms.ts and the integration register).
    * Leave out for providers that may serve every business.
    */
   tenantsEnv?: string;
@@ -142,7 +143,8 @@ export function servesTenant(key: string, tenantId: string | null): boolean {
   const def = defs.get(key);
   if (!def?.tenantsEnv) return true;
   if (!tenantId) return false;
-  return (process.env[def.tenantsEnv] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(tenantId.toLowerCase());
+  const list = (process.env[def.tenantsEnv] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return list.includes("*") || list.includes(tenantId.toLowerCase());
 }
 
 /** An instance with no platform key, for calls that carry a business's own key (checking it before it's saved). */
@@ -166,8 +168,13 @@ export const mockFor = <P extends Port>(port: P): PortImpl<P> => MOCKS[port];
  * enrichment 1,000 a minute. 90 a minute stays under the hourly search cap even when sustained (5,400 an hour); Apollo's
  * 429s with retry-after cover the rest.
  */
+/*
+ * Apollo, Lusha and Treg serve only the businesses named in APOLLO_TENANTS, LUSHA_TENANTS and TREG_TENANTS (Rulebook 1 and
+ * terms.ts: their terms allow the owner's own internal use only until a partner or reseller agreement is signed, so
+ * turning the adapter on must not hand their data to every business). Everyone else gets the next provider or demo data.
+ */
 registerAdapter({
-  key: "Apollo", version: "1.2.0", flag: "APOLLO_ADAPTER", ownership: "platform",
+  key: "Apollo", version: "1.2.0", flag: "APOLLO_ADAPTER", ownership: "platform", tenantsEnv: "APOLLO_TENANTS",
   ports: { data: (d) => apolloAdapter(d) }, unsupported: ["getSignals"],
   limits: { perMinute: 90, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
   creditCents: APOLLO_CREDIT_CENTS,
@@ -177,7 +184,7 @@ registerAdapter({
  * and is reported in its headers; 40 a minute stays under the lowest plan we have seen. Off until LUSHA_ADAPTER=live.
  */
 registerAdapter({
-  key: "Lusha", version: "1.0.0", flag: "LUSHA_ADAPTER", ownership: "platform",
+  key: "Lusha", version: "1.0.0", flag: "LUSHA_ADAPTER", ownership: "platform", tenantsEnv: "LUSHA_TENANTS",
   ports: { data: (d) => lushaAdapter(d) }, unsupported: ["findCompanies", "findContacts", "enrichCompany", "getSignals"],
   limits: { perMinute: 40, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 },
   creditCents: LUSHA_CREDIT_CENTS,
@@ -189,7 +196,7 @@ registerAdapter({
  * an idempotency key makes the runtime's retry free. Off until TREG_ADAPTER=live. Key = a Treg team API key, on the console.
  */
 registerAdapter({
-  key: "treg", version: "1.0.0", flag: "TREG_ADAPTER", ownership: "platform",
+  key: "treg", version: "1.0.0", flag: "TREG_ADAPTER", ownership: "platform", tenantsEnv: "TREG_TENANTS",
   ports: { data: (d) => tregAdapter(d) }, unsupported: ["findCompanies", "findContacts", "enrichCompany", "getSignals"],
   limits: { perMinute: 60, timeoutMs: 20_000, maxAttempts: 2, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 30_000 },
   creditCents: TREG_CREDIT_CENTS,

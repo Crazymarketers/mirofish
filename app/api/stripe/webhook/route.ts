@@ -1,4 +1,4 @@
-import { handleStripeEvent, verifyWebhook } from "@/modules/billing/stripe";
+import { handleStripeEvent, reportPaymentsFailure, verifyWebhook } from "@/modules/billing/stripe";
 
 /**
  * Stripe's webhook. The signature is checked against the raw body with STRIPE_WEBHOOK_SECRET before
@@ -18,6 +18,8 @@ export async function POST(req: Request) {
     return Response.json({ received: true, outcome });
   } catch (e) {
     console.error(JSON.stringify({ level: "error", msg: "stripe webhook failed", type: event.type, id: event.id, error: (e as Error).message }));
+    // Stripe retries for three days; the super admin hears about it now rather than when a business notices.
+    await reportPaymentsFailure(`A Stripe event (${event.type}) couldn’t be applied and Stripe will resend it. Last error: ${(e as Error).message.slice(0, 200)}`);
     return new Response("Try again", { status: 500 });
   }
 }

@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { runScheduled } from "@/modules/integrations/live";
 import { checkDeadlines } from "@/modules/privacy";
 import { deliverAlerts } from "@/modules/admin/notify";
+import { retryDueSubscriptions } from "@/modules/billing/stripe";
 import { refreshSignalSearches, syncDueMeetings } from "@/modules/sales";
 import { dispatchEvents } from "@/shared/events/consume";
 import "@/modules/sales"; // registers the sales timeline consumer
@@ -25,13 +26,15 @@ export async function POST(req: Request) {
     // Two-way calendar sync: anyone whose calendar sent a notice, or is due a check, and channel renewals.
     const meetings = await syncDueMeetings().catch((e: Error) => { console.error(JSON.stringify({ level: "error", msg: "meeting sync failed", error: e.message.slice(0, 200) })); return { people: 0, changed: 0, failed: 1 }; });
     const searches = await refreshSignalSearches();
+    // Subscriptions a Stripe outage left behind a plan change.
+    const subs = await retryDueSubscriptions().catch((e: Error) => { console.error(JSON.stringify({ level: "error", msg: "subscription retry failed", error: e.message.slice(0, 200) })); return { synced: 0, failed: 1 }; });
     const privacy = await checkDeadlines();
     const delivered = await deliverAlerts();
     const events = await dispatchEvents();
     // Call summaries queued by the events just applied, then their own events (the summary appears on the lead).
     const summaries = await AI.runCallSummaries(10);
     if (summaries.written) await dispatchEvents(50);
-    return Response.json({ ...jobs, searchesRefreshed: searches.ran, searchMatches: searches.matches, callSummaries: summaries.written, meetingsSynced: meetings.people, meetingsChanged: meetings.changed, privacyAlerts: privacy.alerts, alertsSent: delivered.sent, alertsFailed: delivered.failed, eventsApplied: events.applied, eventsFailed: events.failed });
+    return Response.json({ ...jobs, subscriptionsSynced: subs.synced, searchesRefreshed: searches.ran, searchMatches: searches.matches, callSummaries: summaries.written, meetingsSynced: meetings.people, meetingsChanged: meetings.changed, privacyAlerts: privacy.alerts, alertsSent: delivered.sent, alertsFailed: delivered.failed, eventsApplied: events.applied, eventsFailed: events.failed });
   } catch (e) {
     console.error(JSON.stringify({ level: "error", msg: "scheduled jobs failed", error: (e as Error).message }));
     return new Response("Try again", { status: 500 });

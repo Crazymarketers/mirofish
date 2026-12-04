@@ -30,10 +30,10 @@ export async function getAccount(q: Queryable, tenantId: string): Promise<Billin
 }
 
 type AccountPatch = Partial<{ stripeCustomerId: string; subscriptionId: string | null; cardBrand: string; cardLast4: string; planChosenAt: Date;
-  paymentFailedAt: Date | null; failedAmountCents: number | null; subscriptionStatus: string | null; currentPeriodEnd: Date | null }>;
+  paymentFailedAt: Date | null; failedAmountCents: number | null; subscriptionStatus: string | null; currentPeriodEnd: Date | null; subscriptionSyncDue: boolean }>;
 const COLS: Record<keyof AccountPatch, string> = { stripeCustomerId: "stripe_customer_id", subscriptionId: "subscription_id", cardBrand: "card_brand",
   cardLast4: "card_last4", planChosenAt: "plan_chosen_at", paymentFailedAt: "payment_failed_at", failedAmountCents: "failed_amount_cents",
-  subscriptionStatus: "subscription_status", currentPeriodEnd: "current_period_end" };
+  subscriptionStatus: "subscription_status", currentPeriodEnd: "current_period_end", subscriptionSyncDue: "subscription_sync_due" };
 export async function updateAccount(q: Queryable, tenantId: string, patch: AccountPatch): Promise<void> {
   const keys = (Object.keys(patch) as (keyof AccountPatch)[]).filter((k) => patch[k] !== undefined);
   if (!keys.length) return;
@@ -41,6 +41,11 @@ export async function updateAccount(q: Queryable, tenantId: string, patch: Accou
   // Column names come from the fixed map above, never from input.
   await q.query(`update billing.accounts set ${keys.map((k, i) => `${COLS[k]} = $${i + 2}`).join(", ")}, updated_at = now() where tenant_id = $1`,
     [tenantId, ...keys.map((k) => patch[k])]);
+}
+
+/** Platform transaction: businesses whose subscription is waiting to be brought in line with a plan change. */
+export async function subscriptionsDue(q: Queryable, max: number): Promise<string[]> {
+  return (await q.query<{ tenant_id: string }>("select tenant_id from billing.accounts where subscription_sync_due order by updated_at limit $1", [max])).rows.map((r) => r.tenant_id);
 }
 
 export async function tenantForCustomer(q: Queryable, customerId: string): Promise<string | null> {

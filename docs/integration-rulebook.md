@@ -80,7 +80,7 @@ Not confirmed. Terms read 2026-12-02 (apollo.io/terms, apollo.io/terms/api): int
 
 Privacy, suppression
 
-Adapter built, switched off (APOLLO_ADAPTER=off). Blocked on the agreement and super admin sign-off
+Adapter built, switched off (APOLLO_ADAPTER=off). When on, serves only the businesses in APOLLO_TENANTS (empty serves nobody; set it to the owner's business). Blocked on the agreement and super admin sign-off
 
 Lusha
 
@@ -90,9 +90,9 @@ Emails and phones (per business only; source, retrieved and verified dates on ev
 
 Not confirmed. Terms read 2026-12-03 (lusha.com/legal/terms, November 2026 version; API legal notices at docs.lusha.com): internal business use only for B2B sales and marketing, no sharing or remote access for third parties, platforms may not embed or expose Lusha data in their product without Lusha's written consent, Lusha must not be named as the source, data must be deleted when Lusha passes on a removal request, no giving the data to an outside AI system that may train on it. No caching clause. Needs Lusha's written consent before other businesses use it. Until then: contact details re-checked after 90 days, never shared across businesses (modules/integrations/terms.ts)
 
-Privacy, suppression, DNC (Lusha flags do-not-call numbers; a DNC number is never charged), Lusha opt-out notifications not yet subscribed
+Privacy, suppression, DNC (Lusha flags do-not-call numbers; a DNC number is never charged). A removal request Lusha passes on is logged in the console as a deletion request "Passed on by a data provider" (30-day clock, alerts before the deadline); subscribing to Lusha's notification feed is still owed at go-live
 
-Adapter built, switched off (LUSHA_ADAPTER=off). Blocked on Lusha's written consent and super admin sign-off
+Adapter built, switched off (LUSHA_ADAPTER=off). When on, serves only the businesses in LUSHA_TENANTS. Blocked on Lusha's written consent and super admin sign-off
 
 TheirStack
 
@@ -102,7 +102,7 @@ Companies and signals only, no people (company id, name, domain, industry, size,
 
 Not confirmed. Terms read 2026-12-03 (theirstack.com/en/docs/legal/terms-and-conditions): reselling through our product is allowed (4.12) if each business is bound by terms that bar reselling the data as a dataset, feed or API or building a competing product (4.11); one request's results are never shown to another business (4.12); data from a free plan or trial is never shown to customers (4.12); TheirStack is named as the source where businesses see the data (4.5); erasure notices handled within 30 days (4.10); no AI training on it. Decision 2026-12-03: owner's own business only (THEIRSTACK_TENANTS) until TheirStack waives the credit line in writing, because provider names are never shown to businesses. Searches reused for 1 day, companies for 30 days, never across businesses (modules/integrations/terms.ts)
 
-Privacy, suppression (do-not-contact companies are left out of saved-search matches), erasure notices not yet wired
+Privacy, suppression (do-not-contact companies are left out of saved-search matches). Erasure notices are logged as deletion requests "Passed on by a data provider" (30-day clock)
 
 Adapter built, switched off (THEIRSTACK_ADAPTER=off, THEIRSTACK_TENANTS empty). Blocked on the waiver, a paid plan, the customer-terms clause and super admin sign-off. Go-live report: theirstack/go-live-checklist.md in the project files
 
@@ -114,9 +114,9 @@ Emails and phones (per business only; source, retrieved and verified dates on ev
 
 Not confirmed. Terms read 2026-12-03 (treg.to/terms, last updated 2026-11-20): calling the hosted API from our own product is allowed (sections 07 and 11); Treg doesn't mine or resell what passes through; each underlying vendor's limits on reselling, redistributing or storing its data still apply to us (section 05). The ~35 vendors behind each routed tool are not all reviewed, so until they are (or Treg is pinned to reviewed vendors): owner's own business only, contact details re-checked after 90 days, never shared across businesses (modules/integrations/terms.ts). Apollo and Lusha are excluded from every Treg call. Early-access service, no SLA, prepaid balance
 
-Privacy, suppression (Treg also answers 451 for people on its opt-out list; nothing is charged). Treg reports no do-not-call status, so DNC checks happen before dialing. Treg needs to learn about our deletion requests for vendors that require it (not yet arranged)
+Privacy, suppression (Treg also answers 451 for people on its opt-out list; nothing is charged). Treg reports no do-not-call status, so DNC checks happen before dialing. Removal requests from Treg or its vendors are logged as deletion requests "Passed on by a data provider"; telling Treg about our own deletion requests is not yet arranged (go-live)
 
-Adapter built, switched off (TREG_ADAPTER=off). Blocked on the vendor review, a live check (needs the owner's OK to spend), and super admin sign-off
+Adapter built, switched off (TREG_ADAPTER=off). When on, serves only the businesses in TREG_TENANTS. Blocked on the vendor review, a live check (needs the owner's OK to spend), and super admin sign-off
 
 Saleshandy
 
@@ -126,7 +126,7 @@ Enrolment status and event times only; prospects linked by email fingerprint, no
 
 Own key: the business's own account and terms. Lending the platform account: not confirmed (public terms updated 2026-05-05 silent on API/resale); get written confirmation first
 
-CAN-SPAM (unsubscribe enforced, address confirmed by rep), SPF/DKIM/DMARC per business domain, sending limits shown, suppression
+CAN-SPAM (unsubscribe enforced, address confirmed by rep), SPF/DKIM/DMARC per business domain, sending limits shown, suppression (anyone added to the shared opt-out list is removed from running sequences in every business on the next scheduled run)
 
 Adapter built, switched off (SALESHANDY_ADAPTER=off). Checklist: /mnt/project-files/saleshandy/go-live-checklist.md
 
@@ -141,18 +141,6 @@ Not confirmed. Platform account, used to carry each business's calls and texts o
 TCPA (rep-placed calls only, no autodialer), recording disclosure before every recorded call, national DNC (fresh within 31 days) and suppression list, calling hours 8am to 9pm in the lead's time zone, A2P 10DLC before any text, STOP honoured on every message
 
 Adapter built, switched off (TELNYX_ADAPTER=off). Checklist: /mnt/project-files/telnyx/go-live-checklist.md
-
-RingCentral (or other)
-
-Calls, recording, transcripts
-
-Call logs, transcripts
-
-To confirm
-
-TCPA, recording consent, DNC
-
-Under consideration
 
 Google Calendar (each person's own)
 
@@ -188,7 +176,7 @@ Yes (standard Stripe Services Agreement; accepted when the live account is activ
 
 PCI (SAQ A: card entry only on Stripe-hosted pages), tax and invoice records kept by Stripe
 
-Built in test mode (live keys refused by code). Checklist: /mnt/project-files/stripe/go-live-checklist.md
+Built in test mode (live keys refused by code). A Stripe outage or refused key tells the owner nothing was charged, opens one console incident, and never undoes a plan change (the subscription catches up on the next run). Checklist: /mnt/project-files/stripe/go-live-checklist.md
 
 RingCentral
 
@@ -215,6 +203,8 @@ Platform ad policies
 Later
 
 Shared foundation (2026-12-03, modules/integrations): contracts for data, outreach, calling and calendar; an adapter registry (`catalog.ts`); per-business OAuth tokens, encrypted and refreshed server-side; a signed, once-only webhook receiver per provider (`/api/webhooks/<provider>`); a normalised per-business store checked first; a lookup ledger. A new provider = one adapter registered in `catalog.ts` plus its entry in `terms.ts` and this register. No provider's status above changes until it passes the checklist below.
+
+Rulebook check 2026-12-04 (every provider above, tests/integrations/rulebook.test.ts and tests/billing/stripe-outage.test.ts): each real adapter was run through a simulated outage (503 and 429) and retries, trips its own breaker, alerts the super admin once with the area businesses lose, and stops calling during the cool-down. Platform keys past their 90-day rotate-by date open a console incident.
 
 ### 7. Go-live checklist (every integration)
 - ☐ Terms reviewed; caching and resale rights confirmed in writing

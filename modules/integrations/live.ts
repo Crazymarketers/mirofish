@@ -11,6 +11,7 @@ import type { DataProvider } from "./ports";
 import { ProviderError, asPlatform, drain, enqueue, runProviderJob } from "./runtime";
 import { TERMS } from "./terms";
 import { pollOutreach } from "./outreach-poll";
+import { stopOptedOutEnrolments } from "./outreach";
 import { saveRecordingJob } from "./telephony";
 import { chargeDueNumbers, settleOrders } from "./numbers";
 import { checkRegistrations } from "./texting";
@@ -68,7 +69,7 @@ export async function syncProvider(key: string): Promise<{ ok: true; balanceLabe
 }
 
 /** Scheduled work: sync every live provider, retry due jobs, and drop cached searches older than their terms allow. */
-export async function runScheduled(): Promise<{ done: number; failed: number; outreachPolled?: number; numbersCharged?: number; numbersSuspended?: number }> {
+export async function runScheduled(): Promise<{ done: number; failed: number; outreachPolled?: number; sequencesStoppedForOptOut?: number; keysDueForRotation?: number; numbersCharged?: number; numbersSuspended?: number }> {
   await asPlatform(async (q) => {
     for (const key of realAdapters().map((d) => d.key).filter((k) => isLive(k) && !!liveAdapter(k))) {
       const pending = (await q.query<{ n: number }>("select count(*)::int n from integrations.jobs where provider_key = $1 and operation = 'sync' and status = 'queued'", [key])).rows[0].n;
@@ -95,7 +96,26 @@ export async function runScheduled(): Promise<{ done: number; failed: number; ou
   });
   // Email sequences whose webhooks aren't delivering: read their activity instead.
   const polled = await pollOutreach();
-  return { ...jobs, outreachPolled: polled.events, numbersCharged: numbers.charged, numbersSuspended: numbers.suspended };
+  // Anyone added to the shared opt-out list since the last run: their sequences stop in every business.
+  const optOuts = await stopOptedOutEnrolments().catch((e: Error) => { console.error(JSON.stringify({ level: "error", msg: "opt-out sweep failed", error: e.message.slice(0, 200) })); return { stopped: 0, failed: 1 }; });
+  // Platform keys past their rotate-by date (Rulebook 5: rotate at least every 90 days).
+  const keysDue = await alertKeysDue().catch((e: Error) => { console.error(JSON.stringify({ level: "error", msg: "key rotation check failed", error: e.message.slice(0, 200) })); return 0; });
+  return { ...jobs, outreachPolled: polled.events, sequencesStoppedForOptOut: optOuts.stopped, keysDueForRotation: keysDue, numbersCharged: numbers.charged, numbersSuspended: numbers.suspended };
+}
+
+/**
+ * Rulebook 5: platform keys are rotated at least every 90 days. A key past its rotate-by date opens one incident per
+ * provider for the super admin (the console's key card shows the date too). Returns how many keys are overdue.
+ */
+export async function alertKeysDue(): Promise<number> {
+  return asPlatform(async (q) => {
+    const due = (await q.query<{ key: string; name: string; rotate_by: Date }>(`select p.key, p.display_name name, k.rotate_by from integrations.provider_keys k
+      join integrations.providers p on p.id = k.provider_id where k.revoked_at is null and k.rotate_by < now()`)).rows;
+    for (const d of due)
+      await openSystemIncident(q, { title: `${d.name} key is due for rotation`, affected: ["Integrations"],
+        summary: `The ${d.name} key passed its rotate-by date (${d.rotate_by.toISOString().slice(0, 10)}). Rotate it in Integrations → ${d.name}; the new key gets a fresh 90-day date.` });
+    return due.length;
+  });
 }
 
 /** Deletes cached search results past their provider's reuse window, or from providers whose terms don't allow caching. */

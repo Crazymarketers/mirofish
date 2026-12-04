@@ -37,6 +37,7 @@ async function run(actor: Actor, perm: Permission, fn: (q: Queryable, tenantId: 
     if (e instanceof UserError) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
     if (e instanceof Pay.NotConnected) return { ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask ProveAndLaunch to connect them." };
+    if (e instanceof Pay.PaymentsUnavailable) return { ok: false, error: e.message };
     if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
     throw e;
   }
@@ -279,7 +280,9 @@ export function changePlan(actor: Actor, meta: Meta, input: { planKey: string })
       label: `Plan changed · ${cur?.name ?? "—"} → ${next.name}` });
     await publish(q, { type: "plan.changed", tenantId, payload: { businessId: tenantId, fromPlanId: cur?.id ?? null, toPlanId: next.id } });
     // Starts with the next invoice; with no card yet, the subscription begins when one is added.
-    if (Pay.stripeConnected()) await Pay.syncSubscription(q, tenantId);
+    // A Stripe outage doesn't undo the change: the subscription catches up on the next scheduled run.
+    if (Pay.stripeConnected() && !(await Pay.syncSubscriptionOrLater(q, tenantId)))
+      return ok(`You’re on ${next.name} now. Your next invoice will update in a few minutes.`, { from: cur?.key ?? null });
     return ok(`You’re on ${next.name} now`, { from: cur?.key ?? null });
   });
 }

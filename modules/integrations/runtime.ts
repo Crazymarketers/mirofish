@@ -5,7 +5,7 @@ import { publish } from "@/shared/events/outbox";
 import { openSystemIncident } from "@/modules/admin/alerts";
 import { DEFAULT_LIMITS, getAdapter } from "./catalog";
 import { ProviderError, type FailureKind } from "./errors";
-import type { Limits } from "./ports";
+import type { Limits, Port } from "./ports";
 
 export { ProviderError, type FailureKind } from "./errors";
 export type { Limits } from "./ports";
@@ -82,6 +82,16 @@ async function admit(key: string, ctx: CallCtx, operation: string, payload: unkn
   });
 }
 
+/** What the super admin's incident names as affected, from the contracts the provider serves (never a business's words). */
+const AREA: Record<Port, string> = { data: "Prospect data", outreach: "Email sequences", calling: "Calls and texts", calendar: "Calendar booking" };
+export const affectedBy = (key: string): string[] => {
+  const ports = Object.keys(getAdapter(key)?.ports ?? {}) as Port[];
+  return ports.length ? ports.map((p) => AREA[p]) : ["Integrations"];
+};
+const fallbackNote = (key: string) => getAdapter(key)?.ports.data
+  ? "Businesses get the next provider on their route, or stored data where there is some."
+  : "Businesses see a plain “try again” message; nothing is charged for calls that didn’t go through.";
+
 /** Records the outcome on the job, the breaker and the provider's status, and alerts the console when it goes down. */
 async function settle(key: string, providerId_: string, job: number, attempts: number, err: ProviderError | null, lim: Limits, accountScoped = false) {
   await asPlatform(async (q) => {
@@ -113,8 +123,8 @@ async function settle(key: string, providerId_: string, job: number, attempts: n
     if (was !== status) {
       await publish(q, { type: "integration.status_changed", tenantId: null, payload: { providerKey: key, from: was ?? "connected", to: status } });
       // The super admin sees this on the console overview and status page.
-      await openSystemIncident(q, { title: `${key} ${status === "disconnected" ? "rejected our key" : "is failing"}`, affected: ["Prospect data"],
-        summary: `Calls are paused for ${Math.round(lim.coolDownMs / 1000)} s, then retried. Businesses get stored data where there is some. Last error: ${clean(err.message)}` });
+      await openSystemIncident(q, { title: `${key} ${status === "disconnected" ? "rejected our key" : "is failing"}`, affected: affectedBy(key),
+        summary: `Calls are paused for ${Math.round(lim.coolDownMs / 1000)} s, then retried. ${fallbackNote(key)} Last error: ${clean(err.message)}` });
     }
   });
 }

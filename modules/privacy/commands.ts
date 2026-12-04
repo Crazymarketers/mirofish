@@ -28,8 +28,8 @@ const refuse = (msg: string, field?: string): never => { throw new UserError(msg
 /** Days before the deadline when the super admin is alerted. */
 export const WARN_DAYS = 7;
 export const DEADLINE_DAYS = 30;
-const CHANNELS = ["email", "phone", "web", "business", "other"] as const;
-export const CHANNEL_LABEL: Record<string, string> = { email: "Email", phone: "Phone call", web: "Opt-out page", business: "Passed on by a business", other: "Other" };
+const CHANNELS = ["email", "phone", "web", "business", "provider", "other"] as const;
+export const CHANNEL_LABEL: Record<string, string> = { email: "Email", phone: "Phone call", web: "Opt-out page", business: "Passed on by a business", provider: "Passed on by a data provider", other: "Other" };
 export const SOURCE_LABEL: Record<string, string> = { person: "The person, on the opt-out page", business: "A business", console: "Platform staff", deletion: "Deleted on request" };
 
 async function guarded<T>(fn: () => Promise<Result<T>>): Promise<Result<T>> {
