@@ -272,7 +272,7 @@ fixed-scale questions are parsed as numbers or scale labels only; anything else 
 synthesis is checked by the adapter: no links, emails or phone numbers the inputs didn't contain, no fence tags, length
 limits.
 
-### Database (migration, numbered after whatever lands before it; currently `0035_research_idea_test.sql`)
+### Database (migration, numbered after whatever lands before it; currently `0037_research_idea_test.sql`)
 
 - `research.experiments.model_type` check: `scenario_simulation` replaced by `idea_test` (and `ad_test` if the Ad test
   has landed). No new tables: the Idea test stores nothing beyond the experiment row and its result.
