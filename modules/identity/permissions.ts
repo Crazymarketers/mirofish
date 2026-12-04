@@ -28,6 +28,8 @@ const RULES = {
   "playbooks.read": ["owner", "cmo", "sales"],
   /** Revenue influenced by research, credits spent and return. */
   "research.owner_summary": ["owner"],
+  /** Log post-launch observations by hand on the Learning page. Marketing lead (and owner) only, never a marketing member. */
+  "learning.record_signal": ["owner", "cmo"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof RULES;

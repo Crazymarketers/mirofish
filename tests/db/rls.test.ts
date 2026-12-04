@@ -52,6 +52,7 @@ const TENANT_TABLES = [
   "learning.accuracy",
   "learning.changes",
   "learning.grounding_state",
+  "learning.manual_signals",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",
