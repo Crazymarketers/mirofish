@@ -77,6 +77,14 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>): Promise<
 const statusOf = (e: R.Experiment): ExperimentStatus => ({ status: e.status, label: STATUS_LABELS[e.status], percent: e.percent, error: e.error, updatedAt: e.updatedAt });
 const mustGet = async (c: Ctx, id: string, lock = false) => (await R.get(c.q, c.tenantId, id, lock)) ?? refuse(NOT_FOUND);
 
+/** Counts only: what was set up, never the business's words or prices. */
+function auditShape(p: z.output<typeof CreateExperimentSchema>): Record<string, string | number> {
+  if (p.modelType === "idea_test")
+    return { modelType: p.modelType, personaCount: p.inputs.personaCount, market: p.inputs.market, pricePoints: p.inputs.pricing.pricePoints.length,
+      alternatives: p.inputs.alternatives.length, features: p.inputs.features.length, horizonMonths: p.inputs.horizonMonths };
+  return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, options: p.inputs.options.length };
+}
+
 // ---------- The contract ----------
 
 /** Saves a new experiment as a draft. Nothing runs until run(). Returns our experiment id. */
@@ -89,7 +97,7 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
-      metadata: { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, options: p.inputs.options.length } });
+      metadata: auditShape(p) });
     await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: p.modelType } });
     return ok({ experimentId: id }, "Experiment saved");
   });

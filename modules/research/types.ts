@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IdeaTestInputsSchema, type IdeaTestInputs } from "./models/idea-test/inputs";
 
 /**
  * The research module's shared shapes: the four research models, the run stages, what a business sends in, and the
@@ -11,13 +12,17 @@ import { z } from "zod";
 
 // ---------- Research models ----------
 
-export const MODEL_TYPES = ["buyer_panel", "scenario_simulation", "social_reaction", "market_simulation"] as const;
+/**
+ * idea_test replaced scenario_simulation on 2026-12-04 (the business-facing models are Ad, Idea, Reaction and Market).
+ * Scenario simulation never ran in production, so nothing was migrated.
+ */
+export const MODEL_TYPES = ["buyer_panel", "idea_test", "social_reaction", "market_simulation"] as const;
 export type ModelType = (typeof MODEL_TYPES)[number];
 
 /** What each model is called and does, in the words a business sees. */
 export const MODEL_LABELS: Record<ModelType, { name: string; summary: string }> = {
   buyer_panel: { name: "Buyer panel", summary: "Simulated buyers react to your offer one by one, then discuss it as a group." },
-  scenario_simulation: { name: "Scenario simulation", summary: "Simulated buyers play out a sales or buying situation step by step." },
+  idea_test: { name: "Idea test", summary: "Simulated buyers decide whether to buy a new product or offer, at what price, and whether they'd stay." },
   social_reaction: { name: "Social reaction", summary: "Simulated people react to your message and to each other, as they would online." },
   market_simulation: { name: "Market simulation", summary: "A larger simulated market shows which segments take up your offer, and why." },
 };
@@ -83,12 +88,29 @@ export const InputsSchema = z.object({
 export type Audience = z.output<typeof AudienceSchema>;
 export type Inputs = z.output<typeof InputsSchema>;
 
-export const CreateExperimentSchema = z.object({
-  modelType: z.enum(MODEL_TYPES, { message: "Pick a research model" }),
-  brief: BriefSchema,
-  audience: AudienceSchema,
-  inputs: InputsSchema.default(InputsSchema.parse({})),
-}).strict();
+/** Inputs as stored: the general shape, or a model's own shape for models that have one (Idea test). */
+export type ExperimentInputs = Inputs | IdeaTestInputs;
+export type { IdeaTestInputs };
+/** How many personas the run uses, whichever input shape it has. */
+export const panelSize = (i: ExperimentInputs): number => i.personaCount;
+
+const GENERAL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, "idea_test"> => m !== "idea_test");
+export const CreateExperimentSchema = z.discriminatedUnion("modelType", [
+  z.object({
+    modelType: z.enum(GENERAL_MODELS as [Exclude<ModelType, "idea_test">, ...Exclude<ModelType, "idea_test">[]]),
+    brief: BriefSchema,
+    audience: AudienceSchema,
+    inputs: InputsSchema.default(InputsSchema.parse({})),
+  }).strict(),
+  z.object({
+    modelType: z.literal("idea_test"),
+    /** The idea itself. */
+    brief: BriefSchema,
+    /** The target customer. */
+    audience: AudienceSchema,
+    inputs: IdeaTestInputsSchema,
+  }).strict(),
+], { error: (i) => (i.code === "invalid_union" ? "Pick a research model" : undefined) });
 
 // ---------- The standard ResearchResult ----------
 

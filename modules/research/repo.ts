@@ -1,5 +1,5 @@
 import type { Queryable } from "@/shared/db/client";
-import type { Audience, Inputs, ModelType, ResearchResult, Status } from "./types";
+import type { Audience, ExperimentInputs as Inputs, ModelType, ResearchResult, Status } from "./types";
 
 /**
  * SQL for the research schema only. Business-facing reads run inside withTenant (row-level security keeps each business

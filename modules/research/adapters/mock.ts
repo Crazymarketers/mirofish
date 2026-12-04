@@ -16,7 +16,7 @@ export const MOCK_DURATION_MS = 120_000;
 /** The stages each model goes through. Models skip stages they don't use, as the real engines will. */
 export const MOCK_STAGES: Record<ModelType, readonly Stage[]> = {
   buyer_panel: ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"],
-  scenario_simulation: ["building_personas", "individual_evaluation", "adversarial_review", "interviews", "synthesising"],
+  idea_test: ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"],
   social_reaction: ["building_personas", "individual_evaluation", "group_discussion", "synthesising"],
   market_simulation: ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "synthesising"],
 };
@@ -227,7 +227,7 @@ export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): Res
       // Seeded by the brief plus a random part, so two runs of the same brief differ a little, like real simulations.
       const seed = createHash("sha256").update(brief).update(randomBytes(8)).digest().readUInt32BE(0);
       return encode({
-        v: 1, t: tenantId, m: modelType, s: seed, c: now(), o: inputs.options, g: inputs.segments, pc: inputs.personaCount, r: inputs.rounds,
+        v: 1, t: tenantId, m: modelType, s: seed, c: now(), o: "options" in inputs ? inputs.options : [], g: inputs.segments, pc: inputs.personaCount, r: "rounds" in inputs ? inputs.rounds : 2,
         a: { i: audience.industries, z: audience.companySizes, l: audience.locations, j: audience.jobTitles },
       });
     },
