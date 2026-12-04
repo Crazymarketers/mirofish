@@ -233,3 +233,12 @@ Integration Rulebook go-live item "Monitoring and alerts live". `modules/admin/n
 - **Secrets:** `npx wrangler secret put` for `CONTEXT_SIGNING_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (and `DATABASE_URL` if Hyperdrive isn't used). Plain settings go in `vars`.
 - **Stripe webhook:** verified with `constructEventAsync` (Web Crypto), which works on both runtimes. Point the Stripe endpoint at `https://<domain>/api/stripe/webhook`.
 - **Known limits:** `proxy.ts` runs as Node.js middleware, which OpenNext marks experimental on Cloudflare. It works in local workerd tests; recheck on each OpenNext upgrade. Background jobs will use Cloudflare Queues or Cron Triggers when the job queue lands.
+
+## Email sequences (Saleshandy adapter)
+
+Integration Rulebook 3 (email). `modules/integrations` (outreach contract, `adapters/saleshandy.ts`, `outreach.ts`, `outreach-poll.ts`), `modules/sales/sequences.ts`, migration 0022.
+
+- **Accounts.** Each owner connects the business's own key in Company settings → Connections. It is checked with the service, stored encrypted for that business, and never sent back to the browser. The super admin can lend the platform account to a business (console → business → Usage), optionally limited to one client. The business's own account always comes first.
+- **From the sales app.** A rep puts their lead, or up to 25 people from a list, into a sequence, and pauses, resumes or removes them. Before starting, they see the mailboxes, daily limit, emails left today and whether the sequence has an unsubscribe link, and confirm the sending rules. The server refuses a sequence with no unsubscribe link, a paused sequence, and any address that is opted out, suppressed, or has bounced or unsubscribed before.
+- **Activity back.** A secret webhook URL and token header per business (Saleshandy doesn't sign webhooks) bring in sent, opened, clicked, replied, bounced, unsubscribed, outcome changed and finished. If the webhook isn't delivering, activity is polled every 15 minutes instead. Both paths publish once-only internal events (`email.*`, `prospect.unsubscribed`, `sequence.*`).
+- **Events into sales.** `shared/events/consume.ts` delivers outbox events to registered consumers, each with its own cursor, inside the business's own transaction, with a receipt so redelivery changes nothing. `sales.sequence-events` writes the timeline entry, moves new leads to contacted, and adds bounces and unsubscribes to the suppression list (unsubscribes also go on the shared opt-out list and close the lead).

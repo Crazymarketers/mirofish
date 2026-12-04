@@ -1,4 +1,6 @@
 import { receiveWebhook } from "@/modules/integrations";
+import { dispatchEvents } from "@/shared/events/consume";
+import "@/modules/sales"; // registers the sales timeline consumer
 
 /** Webhooks from an account a business connected. The last path segment is that account's private webhook address. */
 export async function POST(req: Request, ctx: { params: Promise<{ provider: string; connection: string }> }) {
@@ -8,5 +10,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ provider: stri
     console.error(JSON.stringify({ level: "error", msg: "webhook failed", provider: provider.slice(0, 60), error: e.message.slice(0, 200) }));
     return { status: 500 as const };
   });
+  // Put what just arrived on the leads' timelines now rather than at the next scheduled run. Best effort: the scheduler retries.
+  if (r.status === 200 && (r as { outcome?: string }).outcome !== "duplicate") await dispatchEvents(50).catch((e: Error) => console.warn(JSON.stringify({ level: "warn", msg: "event dispatch failed", error: e.message.slice(0, 200) })));
   return new Response(null, { status: r.status });
 }

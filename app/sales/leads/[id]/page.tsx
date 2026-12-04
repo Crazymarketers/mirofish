@@ -6,6 +6,7 @@ import { due, whenWithTime } from "@/shared/format";
 import { data, salesPage } from "../../page-guard";
 import { LeadView } from "./LeadView";
 import type { AssistantData } from "./AssistantPanel";
+import type { SequenceData } from "./SequencePanel";
 
 export const metadata: Metadata = { title: "Lead" };
 
@@ -25,6 +26,11 @@ export default async function Lead({ params }: { params: Promise<{ id: string }>
     followUp: ai.followUp && { ...(ai.followUp.content as AI.FollowUp), ...((ai.followUp.content as { approved?: { subject: string; body: string } }).approved ?? {}), ...base(ai.followUp) },
     summary: ai.summary && { ...(ai.summary.content as AI.Summary), ...base(ai.summary) },
   };
+  const sqr = await S.sequencePanel(actor, id).catch(() => null); // a sequence failure shows in its panel, not over the whole page
+  const sq = sqr?.ok ? sqr.data : null;
+  const sequences: SequenceData = sq && { mode: sq.status.mode, needsReconnect: sq.status.needsReconnect, liveUpdates: sq.status.liveUpdates, unreachable: sq.unreachable,
+    blocked: sq.blocked, sequences: sq.sequences, rules: sq.rules,
+    enrolments: sq.enrolments.map((e) => ({ sequenceId: e.sequenceId, sequenceName: e.sequenceName, status: e.status, label: e.label, started: whenWithTime(new Date(e.startedAt)) })) };
   const insight = ai?.brief ? (ai.brief.content as AI.Brief).research[0]?.text ?? "" : "";
   return (
     <LeadView
@@ -37,6 +43,8 @@ export default async function Lead({ params }: { params: Promise<{ id: string }>
       history={d.activity.map((a) => ({ id: a.id, when: whenWithTime(a.at), text: [S.KIND_LABEL[a.kind] ?? a.kind, a.outcome ? S.OUTCOME_LABEL[a.outcome] : "", a.notes].filter(Boolean).join(" · "), by: a.by }))}
       outcomes={S.OUTCOMES.map((o) => [o, S.OUTCOME_LABEL[o]])}
       team={team}
+      sequences={sequences}
+      isOwner={actor.role === "owner"}
     />
   );
 }

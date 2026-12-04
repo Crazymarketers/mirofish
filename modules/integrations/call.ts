@@ -1,10 +1,10 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
-import { getAdapter, mockFor, resolve, supports } from "./catalog";
-import { accessToken } from "./connections";
+import { getAdapter, isSwitchedOn, listAdapters, mockFor, resolve, supports } from "./catalog";
+import { accessToken, accountRejected, hasActiveConnection, platformAccess } from "./connections";
 import { ProviderUnavailable } from "./contract";
 import { ProviderError } from "./errors";
-import type { CallOpts, OpsOf, Port, PortImpl } from "./ports";
+import type { CallOpts, OpsOf, Port, PortImpl, PlatformAccount } from "./ports";
 import { asPlatform, runProviderJob, type Bill, type CallCtx } from "./runtime";
 
 /**
@@ -44,7 +44,11 @@ export function parseRoute(choice: string | null): string[] {
 }
 
 export async function routeFor(q: Queryable, port: Port, op: string): Promise<string[]> {
-  return parseRoute((await q.query<{ c: string | null }>("select integrations.route_for($1) c", [capabilityFor(port, op)])).rows[0]?.c ?? null);
+  const chosen = parseRoute((await q.query<{ c: string | null }>("select integrations.route_for($1) c", [capabilityFor(port, op)])).rows[0]?.c ?? null);
+  // Email sequences run on the sequencer the business connected (or the platform account lent to it) unless the console
+  // set a route: every switched-on business-owned sequencer adapter, tried in turn; with none switched on, demo data.
+  if (port === "outreach" && !chosen.length) return listAdapters().filter((d) => d.key !== "mock" && d.ownership === "tenant" && d.ports.outreach && isSwitchedOn(d)).map((d) => d.key);
+  return chosen;
 }
 
 export async function callerOf(q: Queryable): Promise<CallCtx & { tenantId: string }> {
@@ -62,23 +66,32 @@ export async function invoke<P extends Port, O extends OpsOf<P>>(q: Queryable, p
   if (!keys.length) return { value: await call(mockFor(port), { signal: new AbortController().signal }), providerKey: "mock", servedFrom: "mock" };
 
   const ctx = await callerOf(q);
+  let lastError: ProviderError | null = null;
   for (const key of keys) {
     const def = getAdapter(key)!;
     const impl = resolve(port, key)!;
     let token: string | undefined;
+    let account: PlatformAccount | undefined;
     if (def.ownership === "tenant") {
-      try { token = await accessToken(q, key); } catch (e) { if (e instanceof ProviderError) continue; throw e; }
+      // The business's own account first; else the platform account the super admin lent it, if the provider allows that.
+      const lent = def.platformAccount && !(await hasActiveConnection(q, key)) ? await platformAccess(q, key) : null;
+      if (lent) account = lent;
+      else try { token = await accessToken(q, key); } catch (e) { if (e instanceof ProviderError) continue; throw e; }
     }
     try {
-      const value = await runProviderJob(key, ctx, op, opts.payload ?? {}, (signal) => call(impl, { signal, token }),
-        (r) => opts.bill?.(r, def.creditCents) ?? { credits: 0, costCents: 0 });
+      const value = await runProviderJob(key, ctx, op, opts.payload ?? {}, (signal) => call(impl, { signal, token, account }),
+        (r) => opts.bill?.(r, def.creditCents) ?? { credits: 0, costCents: 0 }, { accountScoped: !!token });
       return { value, providerKey: key, servedFrom: "provider" };
     } catch (e) {
       if (!(e instanceof ProviderError)) throw e;
+      if (e.kind === "auth" && token) await accountRejected(q, key);
+      lastError = e;
     }
   }
   const stored = opts.fallback ? await opts.fallback() : null;
   if (stored !== null && stored !== undefined) return { value: stored, providerKey: keys[0], servedFrom: "store" };
+  // A request the provider refused as wrong (a sequence that no longer exists) is the caller's to explain, not an outage.
+  if (port === "outreach" && lastError?.kind === "bad_request") throw lastError;
   throw new ProviderUnavailable(op);
 }
 

@@ -60,11 +60,16 @@ export async function twoTenants() {
       await q.query("insert into sales.suppressions(tenant_id, value) values ($1, $2)", [t, `no-${tag}@example.test`]);
       await q.query("insert into sales.setup(tenant_id) values ($1)", [t]);
       await q.query("insert into sales.transfers(tenant_id, from_user, to_user, reason, created_by) values ($1, $2, $3, 'resigned', $2)", [t, u, repOf[t]]);
+      await q.query("insert into integrations.outreach_enrolments(tenant_id, lead_id, provider_key, external_id, sequence_id, subject_hash, created_by) values ($1, $2, 'saleshandy', $3, 'seq-1', $4, $5)",
+        [t, ld, "sh-" + tag, tag.padEnd(64, "0"), u]);
+      await q.query("insert into integrations.outreach_platform_access(tenant_id, provider_key, enabled_by) values ($1, 'saleshandy', $2)", [t, u]);
+      await q.query("insert into sales.event_receipts(tenant_id, event_id, consumer) values ($1, $2, 'test')", [t, Math.floor(Math.random() * 1e9)]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
     await q.query("insert into privacy.opt_outs(kind, hash, masked, source) values ('email', $1, 'te•••@example.test', 'console')", [randomUUID().replace(/-/g, "").padEnd(64, "0")]);
     await q.query("insert into integrations.providers(key, display_name, category) values ($1,'Test provider','contacts')", ["p-" + randomUUID().slice(0, 6)]);
+    await q.query("insert into platform.event_cursors(consumer) values ($1) on conflict do nothing", ["test-" + randomUUID().slice(0, 6)]);
   });
   return { a, b, ownerA, ownerB };
 }

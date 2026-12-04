@@ -50,3 +50,10 @@ export async function searchCompanies(i: Parameters<typeof S.searchCompanies>[1]
 export async function findMorePeople(i: { companyId: string }) {
   return act(async (a) => { const r = await S.companyDetail(a, i.companyId, { refresh: true }); return r.ok ? { ok: true, message: r.data ? `${r.data.people.length} people found` : "That company no longer exists.", data: undefined } : r; });
 }
+
+// Email sequences. The rep sees the sending limits and the unsubscribe rule and confirms them before anyone is added.
+export async function sequenceReadiness(i: { leadId: string; sequenceId: string }) { return act((a) => S.sequenceReadiness(a, i)); }
+export async function startSequence(i: { leadId: string; sequenceId: string; confirmed: true }) { return act((a, m) => S.startSequence(a, m, i)); }
+export async function startSequenceForList(i: { listId: string; sequenceId: string; confirmed: true }) { return act((a, m) => S.startSequenceForList(a, m, i)); }
+export async function changeSequence(i: { leadId: string; sequenceId: string; change: "pause" | "resume" | "remove" }) { return act((a, m) => S.changeSequence(a, m, i)); }
+export async function listSequenceReadiness(i: { listId: string; sequenceId: string }) { return act((a) => S.listSequenceReadiness(a, i)); }

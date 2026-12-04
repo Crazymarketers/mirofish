@@ -5,7 +5,9 @@ import { ProviderError } from "../errors";
  * for an account the business owns (their calendar, phone system or sequencer), its OAuth access token. The token is
  * read server-side from the encrypted store per call and never leaves the server.
  */
-export type CallOpts = { signal: AbortSignal; token?: string };
+export type CallOpts = { signal: AbortSignal; token?: string; account?: PlatformAccount };
+/** When the platform's own account serves a business: the provider's sub-account ("client") that holds that business's work. */
+export type PlatformAccount = { clientId: string | null };
 /** A provider's answer and how many of the provider's own credits it used (for cost tracking). */
 export type Metered<T> = { value: T; units: number };
 

@@ -3,6 +3,8 @@ import { revalidatePath } from "next/cache";
 import * as C from "@/modules/admin/commands";
 import type { Permission } from "@/modules/identity/permissions";
 import { requireActor, requestMeta } from "@/shared/security/request-context";
+import { withPlatform } from "@/shared/db/tenant";
+import * as I from "@/modules/integrations";
 
 /**
  * Server actions for the console. Each one checks the permission on the server (requireActor) before
@@ -49,3 +51,19 @@ export async function postIncidentUpdate(i: Parameters<typeof C.postIncidentUpda
 export async function setIncidentNotify(i: Parameters<typeof C.setIncidentNotify>[2]) { return action("platform.console", C.setIncidentNotify)(i); }
 export async function advanceIncident(i: Parameters<typeof C.advanceIncident>[2]) { return action("platform.console", C.advanceIncident)(i); }
 export async function exportAudit(i: Parameters<typeof C.exportAudit>[2]) { return action("audit.read_all", C.exportAudit)(i); }
+
+/** Lends (or withdraws) the platform's email sequence account to one business, optionally limited to one of its clients. Audited. */
+export async function setPlatformSequences(i: { tenantId: string; providerKey: string; on: boolean; clientId?: string }): Promise<C.Result> {
+  const actor = await requireActor("integrations.manage");
+  if (typeof i?.tenantId !== "string" || !/^[0-9a-f-]{36}$/i.test(i.tenantId)) return { ok: false, error: "That business no longer exists." };
+  try {
+    await withPlatform({ userId: actor.userId }, (q) => i.on
+      ? I.outreach.lendPlatformAccount(q, actor, { tenantId: i.tenantId, providerKey: String(i.providerKey ?? ""), clientId: i.clientId ?? null })
+      : I.outreach.withdrawPlatformAccount(q, actor, { tenantId: i.tenantId }));
+  } catch (e) {
+    const m = e instanceof Error ? e.message : "";
+    return { ok: false, error: /client id|platform account/.test(m) ? m : "That didn’t go through. Nothing was changed. Try again." };
+  }
+  revalidatePath("/console", "layout");
+  return { ok: true, message: i.on ? "The business can use the platform’s sequence account now." : "The platform’s sequence account is no longer lent to this business." };
+}

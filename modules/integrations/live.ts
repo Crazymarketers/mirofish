@@ -8,6 +8,7 @@ import { getAdapter, isSwitchedOn, listAdapters, resolve, setCatalogHttp } from 
 import type { DataProvider } from "./ports";
 import { ProviderError, asPlatform, drain, enqueue, runProviderJob } from "./runtime";
 import { TERMS } from "./terms";
+import { pollOutreach } from "./outreach-poll";
 
 /**
  * Which providers are live. Each live adapter is behind its own feature flag (APOLLO_ADAPTER=live) and also needs a
@@ -28,10 +29,20 @@ export function liveAdapter(key: string): DataProvider | null {
 /** Switched on by its flag (any contract). */
 export const isLive = (key: string) => { const d = getAdapter(key); return !!d && d.key !== "mock" && d.flag !== null && isSwitchedOn(d); };
 /** Providers with a real adapter: their key is pasted on the console, never generated. */
-export const hasLiveAdapter = (key: string) => realAdapters().some((d) => d.key === key && d.ownership === "platform");
+export const hasLiveAdapter = (key: string) => realAdapters().some((d) => d.key === key && (d.ownership === "platform" || !!d.platformAccount));
 
 /** Checks the key and reads the credit balance and rate-limit use, then records them as the last sync. */
 export async function syncProvider(key: string): Promise<{ ok: true; balanceLabel: string } | { ok: false; error: string }> {
+  const seq = getAdapter(key)?.platformAccount && isLive(key) ? resolve("outreach", key) : null;
+  if (seq) {
+    // A sequencer's platform account has no credits: checking the key is reading its sequences.
+    try {
+      const n = (await runProviderJob(key, { tenantId: null, userId: null }, "sync", {}, (signal) => seq.listSequences({ signal }))).length;
+      const label = `Key works · ${n} sequence${n === 1 ? "" : "s"}`;
+      await asPlatform((q) => q.query("update integrations.providers set credit_label = $2, last_sync_at = now(), adapter_version = $3 where key = $1", [key, label, getAdapter(key)?.version ?? "1.0.0"]));
+      return { ok: true, balanceLabel: label };
+    } catch (e) { return { ok: false, error: e instanceof ProviderError ? e.message : "Sync failed" }; }
+  }
   const a = liveAdapter(key);
   if (!a) return { ok: false, error: `${key} isn’t switched on. Set ${getAdapter(key)?.flag ?? "its flag"}=live first.` };
   try {
@@ -48,7 +59,7 @@ export async function syncProvider(key: string): Promise<{ ok: true; balanceLabe
 }
 
 /** Scheduled work: sync every live provider, retry due jobs, and drop cached searches older than their terms allow. */
-export async function runScheduled(): Promise<{ done: number; failed: number }> {
+export async function runScheduled(): Promise<{ done: number; failed: number; outreachPolled?: number }> {
   await asPlatform(async (q) => {
     for (const key of realAdapters().map((d) => d.key).filter((k) => isLive(k) && !!liveAdapter(k))) {
       const pending = (await q.query<{ n: number }>("select count(*)::int n from integrations.jobs where provider_key = $1 and operation = 'sync' and status = 'queued'", [key])).rows[0].n;
@@ -56,10 +67,13 @@ export async function runScheduled(): Promise<{ done: number; failed: number }> 
     }
     await enqueue(q, { providerKey: "all", operation: "retention", maxAttempts: 1 });
   });
-  return drain({
+  const jobs = await drain({
     sync: async (j) => { const r = await syncProvider(j.providerKey); if (!r.ok) throw new Error(r.error); },
     retention: async () => { await asPlatform((q) => purgeCache(q)); },
   });
+  // Email sequences whose webhooks aren't delivering: read their activity instead.
+  const polled = await pollOutreach();
+  return { ...jobs, outreachPolled: polled.events };
 }
 
 /** Deletes cached search results past their provider's reuse window, or from providers whose terms don't allow caching. */

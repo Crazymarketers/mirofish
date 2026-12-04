@@ -82,7 +82,7 @@ export async function suppressions(q: Queryable, tenantId: string) {
   return (await q.query<{ id: string; value: string; reason: string; created_at: Date }>("select id, value::text, reason, created_at from sales.suppressions where tenant_id = $1 order by created_at desc", [tenantId])).rows
     .map((r) => ({ id: r.id, value: r.value, reason: r.reason, createdAt: r.created_at }));
 }
-export async function addSuppression(q: Queryable, tenantId: string, value: string, reason: string, by: string): Promise<boolean> {
+export async function addSuppression(q: Queryable, tenantId: string, value: string, reason: string, by: string | null): Promise<boolean> {
   return ((await q.query("insert into sales.suppressions(tenant_id, value, reason, added_by) values ($1,$2,$3,$4) on conflict do nothing", [tenantId, value, reason, by])).rowCount ?? 0) > 0;
 }
 export async function removeSuppression(q: Queryable, tenantId: string, id: string): Promise<string | null> {
@@ -172,8 +172,8 @@ export async function reassignOpenLeads(q: Queryable, tenantId: string, from: st
 
 // ---------- Activity ----------
 
-export type ActivityRow = { id: number; leadId: string; userId: string; kind: string; outcome: Outcome | null; notes: string; at: Date; lead?: string; company?: string };
-export async function addActivity(q: Queryable, tenantId: string, a: { leadId: string; userId: string; kind: string; outcome: Outcome | null; notes: string }) {
+export type ActivityRow = { id: number; leadId: string; userId: string | null; kind: string; outcome: Outcome | null; notes: string; at: Date; lead?: string; company?: string };
+export async function addActivity(q: Queryable, tenantId: string, a: { leadId: string; userId: string | null; kind: string; outcome: Outcome | null; notes: string }) {
   await q.query("insert into sales.activities(tenant_id, lead_id, user_id, kind, outcome, notes) values ($1,$2,$3,$4,$5,$6)", [tenantId, a.leadId, a.userId, a.kind, a.outcome, a.notes]);
 }
 export async function activityFor(q: Queryable, tenantId: string, leadId: string, limit = 100): Promise<ActivityRow[]> {

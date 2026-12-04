@@ -51,6 +51,18 @@ export type EventPayloads = {
   "call.completed": { leadId: string; callId: string; durationSec: number; outcome: string };
   /** Never the person's address: the opt-out list holds that, hashed. */
   "prospect.unsubscribed": { leadId: string | null; channel: "email" | "sms" | "call" };
+  // Email sequences (outreach). Never the person's address or any message text.
+  "sequence.enrolled": { leadId: string; sequenceId: string };
+  "sequence.paused": { leadId: string; sequenceId: string };
+  "sequence.resumed": { leadId: string; sequenceId: string };
+  "sequence.removed": { leadId: string; sequenceId: string };
+  "sequence.finished": { leadId: string };
+  "sequence.outcome_changed": { leadId: string; outcome: string };
+  "email.sent": { leadId: string; step: number | null };
+  "email.opened": { leadId: string };
+  "email.clicked": { leadId: string };
+  /** The address bounced. leadId is null when no lead of this business matches. */
+  "email.bounced": { leadId: string | null };
   "meeting.booked": { leadId: string; meetingId: string; at: string };
   "outcome.tagged": { leadId: string; tag: string };
   "deal.won": { dealId: string; value: number };

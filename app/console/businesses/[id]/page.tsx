@@ -4,6 +4,7 @@ import { requireActor } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
 import { businessDetail, businesses, monthRange, priceBook } from "@/modules/admin/console";
 import { CAPABILITIES, LABELS } from "@/modules/integrations/routing";
+import * as I from "@/modules/integrations";
 import { ago, money, monthLong, num, when } from "@/shared/format";
 import { BusinessView, type DetailProps } from "./BusinessView";
 
@@ -50,6 +51,7 @@ export default async function Business({ params }: PageProps<"/console/businesse
       people: d.people.map((p) => ({ id: p.id, name: p.name, role: p.role, seen: p.lastSeen ? ago(p.lastSeen) : "—", mfa: p.status === "Invited" ? "—" : p.mfa ? "On" : "Off", status: p.status })),
       activity: d.activity.map((a) => ({ id: a.id, when: when(a.at), who: a.who, what: a.action, why: a.reason })),
       options: all.map((x) => ({ id: x.id, name: x.name })),
+      sequencers: await I.outreach.sequencersForBusiness(q, b.id),
     };
   });
   if (!props) notFound();

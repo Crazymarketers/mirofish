@@ -11,6 +11,7 @@ import type { Company } from "./models";
 import { hitOf, normaliseCompanies } from "./models";
 import { linkExternal } from "./webhooks";
 import * as Prospects from "./prospects";
+import * as O from "./outreach";
 import type { CompanyHit } from "./contract";
 
 /**
@@ -22,7 +23,10 @@ import type { CompanyHit } from "./contract";
 export { eraseSubjects } from "./store";
 export { receiveWebhook, linkExternal, setupWebhook, setWebhookSecret, type WebhookResult } from "./webhooks";
 export { ProviderUnavailable } from "./contract";
+export { ProviderError } from "./errors";
 export { usageForTenant } from "./ledger";
+export { OutreachRefused, type OutreachStatus, type OutreachMode, type Enrolment, type EnrolmentStatus, type SequencerConnection, type ConnectResult } from "./outreach";
+export type { SequenceReadiness } from "./ports";
 
 /** The person asked not to be contacted (the shared opt-out list). Nothing was sent to any provider. */
 export class OptedOut extends Error {
@@ -36,7 +40,7 @@ const dated = (c: Company): DatedCompany => ({ ...hitOf(c), retrievedAt: c.retri
 /** The provider and id that hold one of our records, from the links written when it was pushed. */
 async function refFor(q: Queryable, entity: "lead" | "call", ourId: string | null, externalId?: string) {
   const r = (await q.query<{ provider_key: string; external_id: string; subject_hashes: string[] }>(`select provider_key, external_id, subject_hashes from integrations.external_refs
-    where entity = $1 and ($2::uuid is null or our_id = $2) and ($3::text is null or external_id = $3) order by created_at desc limit 1`, [entity, ourId, externalId ?? null])).rows[0];
+    where entity = $1 and ($2::uuid is null or our_id = $2) and ($3::text is null or external_id = $3) and external_id not like 'eh:%' order by created_at desc limit 1`, [entity, ourId, externalId ?? null])).rows[0];
   if (!r) throw new Error(entity === "lead" ? "That lead hasn't been added to a sequence yet" : "Unknown call");
   return r;
 }
@@ -89,10 +93,22 @@ export const outreach = {
     if (await isOptedOutHashed(q, ref.subject_hashes)) throw new OptedOut();
     await invoke(q, "outreach", "addToSequence", [ref.external_id, p.sequenceId], { only: ref.provider_key, payload: { leadId: p.leadId } });
   },
-  async pauseProspect(q: Queryable, p: { leadId: string }): Promise<void> {
+  async pauseProspect(q: Queryable, p: { leadId: string; sequenceId?: string }): Promise<void> {
     const ref = await refFor(q, "lead", p.leadId);
-    await invoke(q, "outreach", "pauseProspect", [ref.external_id], { only: ref.provider_key, payload: { leadId: p.leadId } });
+    await invoke(q, "outreach", "pauseProspect", [ref.external_id, p.sequenceId ?? ""], { only: ref.provider_key, payload: { leadId: p.leadId } });
   },
+  status: O.outreachStatus,
+  sequences: O.listSequences,
+  readiness: O.readiness,
+  isBlocked: O.isBlocked,
+  enrolmentsFor: O.enrolmentsFor,
+  enrol: O.enrol,
+  changeEnrolment: O.changeEnrolment,
+  sequencerConnections: O.sequencerConnections,
+  connectSequencer: O.connectSequencer,
+  disconnectSequencer: O.disconnectSequencer,
+  lendPlatformAccount: O.lendPlatformAccount, sequencersForBusiness: O.sequencersForBusiness,
+  withdrawPlatformAccount: O.withdrawPlatformAccount,
   async getActivity(q: Queryable, p: { leadId: string; since: string }): Promise<OutreachActivity[]> {
     const ref = await refFor(q, "lead", p.leadId);
     return (await invoke(q, "outreach", "getActivity", [ref.external_id, p.since], { only: ref.provider_key, payload: { leadId: p.leadId } })).value;

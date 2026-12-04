@@ -26,6 +26,9 @@ const TENANT_TABLES = [
   "sales.transfers",
   "ai.suggestions",
   "privacy.deletion_requests",
+  "integrations.outreach_enrolments",
+  "integrations.outreach_platform_access",
+  "sales.event_receipts",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",
@@ -40,6 +43,7 @@ const PLATFORM_ONLY = [
   "platform.webhook_deliveries",
   "platform.queues",
   "privacy.opt_outs",
+  "platform.event_cursors",
 ];
 
 let f: Awaited<ReturnType<typeof twoTenants>>;
@@ -184,7 +188,9 @@ describe("database roles and RLS coverage", () => {
             -- Before a business exists, or keyed by user: no grants at all for the app role (checked below).
             'identity.signups','identity.password_resets','privacy.public_hits',
             -- Provider secrets and breaker state: platform-only RLS, invisible to businesses (tests/integrations/apollo.test.ts).
-            'integrations.vault_secrets','integrations.provider_state')
+            'integrations.vault_secrets','integrations.provider_state',
+            -- Where each event consumer has read up to: platform-only, no tenant data (listed in PLATFORM_ONLY).
+            'platform.event_cursors')
           and not exists (select 1 from information_schema.columns c where c.table_schema = tables.table_schema and c.table_name = tables.table_name and c.column_name = 'tenant_id')`);
       expect(r.rows.map((x) => x.t)).toEqual([]);
     } finally {

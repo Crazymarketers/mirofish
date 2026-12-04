@@ -118,6 +118,18 @@ To define
 
 Planned
 
+Saleshandy
+
+Email sequences (each business's own account; platform account optional)
+
+Enrolment status and event times only; prospects linked by email fingerprint, no message text
+
+Own key: the business's own account and terms. Lending the platform account: not confirmed (public terms updated 2026-05-05 silent on API/resale); get written confirmation first
+
+CAN-SPAM (unsubscribe enforced, address confirmed by rep), SPF/DKIM/DMARC per business domain, sending limits shown, suppression
+
+Adapter built, switched off (SALESHANDY_ADAPTER=off). Checklist: /mnt/project-files/saleshandy/go-live-checklist.md
+
 RingCentral (or other)
 
 Calls, recording, transcripts

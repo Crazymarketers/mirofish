@@ -8,6 +8,7 @@ import { assertCan, type Actor } from "@/modules/identity/permissions";
 import { hashSubject, recordOptOut } from "@/modules/privacy";
 import { getAdapter, type NormalizedWebhook } from "./catalog";
 import { asPlatform } from "./runtime";
+import { invoke } from "./call";
 
 /**
  * Provider webhooks. One endpoint per provider: /api/webhooks/<provider> for our own (platform) accounts and
@@ -68,31 +69,68 @@ const refused = (providerKey: string, why: string): WebhookResult => {
   return { status: 401 };
 };
 
+/** Events about a lead's sequence emails: only published when the lead is known and the record isn't shared. */
+const LEAD_EVENTS = new Set(["email.sent", "email.opened", "email.clicked", "email.replied", "sequence.outcome_changed", "sequence.finished"]);
+/** Where an event leaves the person's place in the sequence. */
+const ENDS: Partial<Record<NormalizedWebhook["kind"], string>> = { "email.replied": "replied", "email.bounced": "bounced", "prospect.unsubscribed": "unsubscribed", "sequence.finished": "finished" };
+
 /**
  * Runs as the business: looks the event up in that business's links only, claims it once, then publishes. `shared` is set
- * when several businesses hold the same provider record on our own account: a reply or call result can't be told apart
- * then, so it is only recorded, while an unsubscribe still reaches every one of them.
+ * when several businesses hold the same provider record on our own account: a reply, open or call result can't be told
+ * apart then, so it is only recorded, while an unsubscribe or a bounce (true of the address for everyone) still reaches
+ * every one of them. `via` says whether it came by webhook or by the polling fallback.
  */
-async function processEvent(q: Queryable, providerKey: string, tenantId: string, e: NormalizedWebhook, claimKey = e.eventId, shared = false): Promise<"published" | "ignored" | "duplicate"> {
+export async function processEvent(q: Queryable, providerKey: string, tenantId: string, e: NormalizedWebhook, claimKey = e.eventId, shared = false,
+  via: "webhook" | "poll" = "webhook"): Promise<"published" | "ignored" | "duplicate"> {
   const ref = (await q.query<{ entity: string; our_id: string }>("select entity, our_id from integrations.external_refs where provider_key = $1 and external_id = $2",
     [providerKey, e.externalId])).rows[0];
   const leadId = ref?.entity === "lead" ? ref.our_id : null;
   const callId = ref?.entity === "call" ? ref.our_id : null;
   // An unsubscribe is honoured even for someone we can't match: the opt-out list is what keeps them from being contacted.
-  const publishable = e.kind === "prospect.unsubscribed" || (!shared && ((e.kind === "email.replied" && leadId) || (e.kind === "call.completed" && callId)));
+  const publishable = e.kind === "prospect.unsubscribed" || e.kind === "email.bounced"
+    || (!shared && ((LEAD_EVENTS.has(e.kind) && !!leadId) || (e.kind === "call.completed" && !!callId)));
   const outcome = publishable ? "published" : "ignored";
   const claimed = (await q.query<{ ok: boolean }>("select integrations.claim_webhook($1, $2, $3, $4, $5) ok", [providerKey, claimKey, tenantId, e.kind, outcome])).rows[0].ok;
   if (!claimed) return "duplicate";
+  if (via === "webhook" && getAdapter(providerKey)?.ownership === "tenant")
+    await q.query("update integrations.tenant_connections set webhook_last_event_at = now(), webhook_ok = true where provider_key = $1 and status = 'active'", [providerKey]);
   if (!publishable) return "ignored";
-  if (e.kind === "email.replied") await publish(q, { type: "email.replied", payload: { leadId: leadId!, threadId: (e.detail.threadId ?? e.eventId).slice(0, 200) } });
-  if (e.kind === "call.completed")
-    await publish(q, { type: "call.completed", payload: { leadId: callId!, callId: e.externalId, durationSec: e.detail.durationSec ?? 0, outcome: (e.detail.outcome ?? "unknown").slice(0, 40) } });
-  if (e.kind === "prospect.unsubscribed") {
-    if (e.detail.email || e.detail.phone)
-      await recordOptOut(q, { email: e.detail.email, phone: e.detail.phone, note: e.detail.channel === "email" || !e.detail.channel ? "Unsubscribed via an email sequence" : `Opted out by ${e.detail.channel}` });
-    await publish(q, { type: "prospect.unsubscribed", payload: { leadId, channel: e.detail.channel ?? "email" } });
+  if (leadId && !shared) {
+    const end = ENDS[e.kind];
+    await q.query(`update integrations.outreach_enrolments set last_event_at = greatest(coalesce(last_event_at, $3::timestamptz), $3::timestamptz), updated_at = now(),
+      status = case when $4::text is null or status in ('removed','bounced','unsubscribed') then status else $4 end
+      where lead_id = $1 and provider_key = $2`, [leadId, providerKey, e.at, end ?? null]);
+  } else if (e.kind === "email.bounced" || e.kind === "prospect.unsubscribed") {
+    // A shared record: the address itself bounced or opted out, so every enrolment of it here stops too.
+    if (leadId) await q.query("update integrations.outreach_enrolments set status = $3, updated_at = now() where lead_id = $1 and provider_key = $2 and status not in ('removed','bounced','unsubscribed')",
+      [leadId, providerKey, ENDS[e.kind]]);
+  }
+  const L = leadId!;
+  switch (e.kind) {
+    case "email.replied": await publish(q, { type: "email.replied", payload: { leadId: L, threadId: (e.detail.threadId ?? e.eventId).slice(0, 200) } }); break;
+    case "email.sent": await publish(q, { type: "email.sent", payload: { leadId: L, step: e.detail.step ?? null } }); break;
+    case "email.opened": await publish(q, { type: "email.opened", payload: { leadId: L } }); break;
+    case "email.clicked": await publish(q, { type: "email.clicked", payload: { leadId: L } }); break;
+    case "sequence.finished": await publish(q, { type: "sequence.finished", payload: { leadId: L } }); break;
+    case "sequence.outcome_changed": await publish(q, { type: "sequence.outcome_changed", payload: { leadId: L, outcome: (e.detail.outcome ?? "Unknown").slice(0, 40) } }); break;
+    case "email.bounced": await publish(q, { type: "email.bounced", payload: { leadId } }); break;
+    case "call.completed":
+      await publish(q, { type: "call.completed", payload: { leadId: callId!, callId: e.externalId, durationSec: e.detail.durationSec ?? 0, outcome: (e.detail.outcome ?? "unknown").slice(0, 40) } });
+      break;
+    case "prospect.unsubscribed":
+      if (e.detail.email || e.detail.phone)
+        await recordOptOut(q, { email: e.detail.email, phone: e.detail.phone, note: e.detail.channel === "email" || !e.detail.channel ? "Unsubscribed via an email sequence" : `Opted out by ${e.detail.channel}` });
+      await publish(q, { type: "prospect.unsubscribed", payload: { leadId, channel: e.detail.channel ?? "email" } });
+      break;
   }
   return "published";
+}
+
+/** After a bounce, the address goes on the sequencer's own do-not-contact list too, so sequences started there skip it. Best effort. */
+async function blockAtProvider(providerKey: string, tenantId: string, e: NormalizedWebhook): Promise<void> {
+  if (e.kind !== "email.bounced" || !e.detail.email || !getAdapter(providerKey)?.ports.outreach) return;
+  try { await withSystem(tenantId, (q) => invoke(q, "outreach", "blockAddress", [e.detail.email!], { only: providerKey, payload: { reason: "bounce" } })); }
+  catch (err) { console.warn(JSON.stringify({ level: "warn", msg: "couldn't add a bounced address to the sequencer's do-not-contact list", provider: providerKey.slice(0, 60), error: (err as Error).message.slice(0, 120) })); }
 }
 
 export async function receiveWebhook(input: { providerKey: string; connectionToken?: string; raw: string; headers: Headers }): Promise<WebhookResult> {
@@ -125,7 +163,12 @@ export async function receiveWebhook(input: { providerKey: string; connectionTok
 
   const outcomes: string[] = [];
   for (const e of events) {
-    if (tenantId) { outcomes.push(await withSystem(tenantId, (q) => processEvent(q, providerKey, tenantId!, e))); continue; }
+    if (tenantId) {
+      const o = await withSystem(tenantId, (q) => processEvent(q, providerKey, tenantId!, e));
+      if (o === "published") await blockAtProvider(providerKey, tenantId, e);
+      outcomes.push(o);
+      continue;
+    }
     // Our own account serves many businesses, and several may hold the same provider record: each is told separately,
     // with its own claim, so one business's event never lands in another's records.
     const tenants = await asPlatform(async (q) => (await q.query<{ tenant_id: string }>("select distinct tenant_id from integrations.external_refs where provider_key = $1 and external_id = $2",
@@ -137,6 +180,7 @@ export async function receiveWebhook(input: { providerKey: string; connectionTok
     }
     const each: string[] = [];
     for (const t of tenants) each.push(await withSystem(t, (q) => processEvent(q, providerKey, t, e, tenants.length > 1 ? `${e.eventId.slice(0, 160)}:${t}` : e.eventId, tenants.length > 1)));
+    if (each.includes("published")) await blockAtProvider(providerKey, tenants[0], e);
     outcomes.push(each.includes("published") ? "published" : each.every((o) => o === "duplicate") ? "duplicate" : "ignored");
   }
   return { status: 200, outcome: (outcomes.length === 1 ? outcomes[0] : "processed") as WebhookResult["outcome"] };
