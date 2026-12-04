@@ -15,6 +15,18 @@ const TIMEOUT_MS = 10_000;
 /** A run's time budget on the engine: the module stops runs after 2 hours too. */
 export const MAX_SECONDS = 7200;
 const DEFAULT_MAX_TOKENS = 2_000_000;
+/**
+ * Engine services carry a bearer token, so they are reached over https, except on this machine or on a private service
+ * name with no dots (a container network, never the public internet).
+ */
+export function engineUrlOk(u: string): boolean {
+  let x: URL;
+  try { x = new URL(u); } catch { return false; }
+  if (x.username || x.password) return false;
+  if (x.protocol === "https:") return true;
+  return x.protocol === "http:" && (["localhost", "127.0.0.1", "[::1]"].includes(x.hostname) || /^[a-z0-9-]+$/i.test(x.hostname));
+}
+
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What a scenario returns in `result`: the research (a ResearchResult without runMetadata) and facts about the run. */
@@ -44,7 +56,7 @@ export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): Resear
   const conf = () => {
     const baseUrl = (o.baseUrl ?? process.env[cfg.urlEnv] ?? "").replace(/\/+$/, "");
     const token = o.token ?? process.env.ENGINE_SERVICE_TOKEN ?? "";
-    if (!/^https?:\/\//.test(baseUrl) || token.length < 32) throw new Error(`Research engine "${cfg.key}" is not configured`);
+    if (!engineUrlOk(baseUrl) || token.length < 32) throw new Error(`Research engine "${cfg.key}" is not configured`);
     return { baseUrl, token };
   };
 
@@ -77,7 +89,12 @@ export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): Resear
       const maxTokens = ctx.maxTokens ?? (Number(process.env.RESEARCH_MAX_TOKENS_DEFAULT) || DEFAULT_MAX_TOKENS);
       const { data } = await call<{ run_id?: unknown }>("POST", "/runs", null, {
         tenant_id: tenantId, scenario: cfg.scenario, start: false,
-        inputs: { brief, audience, inputs, ...(ctx.figures ? { figures: ctx.figures } : {}) },
+        inputs: {
+          brief, audience, inputs,
+          ...(ctx.figures ? { figures: ctx.figures } : {}),
+          ...(ctx.yearlyUsd !== undefined ? { yearlyUsd: ctx.yearlyUsd } : {}),
+          ...(ctx.affordability ? { affordability: ctx.affordability } : {}),
+        },
         limits: { max_tokens: maxTokens, max_seconds: MAX_SECONDS },
       });
       const id = data?.run_id;
@@ -104,10 +121,13 @@ export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): Resear
       const u = data!.usage ?? {};
       const prompt = int(u.prompt_tokens), completion = int(u.completion_tokens);
       const centsPer1k = Number(process.env.RESEARCH_TOKEN_COST_CENTS_PER_1K) || 0;
+      if (a.meta.model_type !== cfg.modelType) throw new Error("The research engine returned another model's result");
       let r: ResearchResultInput = {
         ...a.research,
+        // Engines don't browse: a link they supply could point anywhere, so it is dropped. Our own sources are added after.
+        evidence: Array.isArray(a.research.evidence) ? a.research.evidence.map((e) => ({ ...e, url: null })) : a.research.evidence,
         runMetadata: {
-          modelType: cfg.modelType, // the adapter serves one model; a result claiming another is rejected by the module
+          modelType: cfg.modelType,
           engine: cfg.key,
           engineCommit: String(a.meta.engine_commit ?? "unknown").slice(0, 64),
           llmModel: String(a.meta.llm_model ?? "unknown").slice(0, 80),
@@ -118,7 +138,6 @@ export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): Resear
           durationMs: int(a.meta.duration_ms),
         },
       };
-      if (a.meta.model_type !== cfg.modelType) r.runMetadata = { ...r.runMetadata, modelType: String(a.meta.model_type) as ModelType };
       // Stopped at its token or time budget with a usable partial result: kept, but says so.
       if (data!.status === "stopped" && r.confidence) {
         r = { ...r, confidence: { level: "low", reasons: [...(r.confidence.reasons ?? []).slice(0, 4), "The run hit its budget and stopped early, so this result is partial."] } };

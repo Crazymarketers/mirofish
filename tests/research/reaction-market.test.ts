@@ -201,7 +201,63 @@ describe("Scenario D: three markets compared", () => {
   });
 });
 
+describe("results are checked against what the business asked", () => {
+  async function tampered(input: Record<string, unknown>, tamper: (r: any) => void, which: "market" | "reaction" = "market") { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const opts = fakeEngineOptions({ tamper });
+    setEngineForTests(which === "market" ? agentsocietyEngine(opts) : mirofishEngine(opts));
+    const id = await runToEnd(owner, input);
+    return ok(await Research.getStatus(owner, id));
+  }
+  const INCOMPLETE = "The research run came back incomplete. Try running it again.";
+
+  it("fails a Market result whose markets aren't the ones asked about", async () => {
+    const s = await tampered(MARKET, (r) => { r.market.markets.find((m: { name: string }) => m.name === "Kenya").countryCode = "NG"; });
+    expect([s.status, s.error]).toEqual(["failed", INCOMPLETE]);
+  });
+
+  it("fails a Market result with a different horizon", async () => {
+    const s = await tampered(MARKET, (r) => { r.market.horizonMonths = 36; });
+    expect([s.status, s.error]).toEqual(["failed", INCOMPLETE]);
+  });
+
+  it("fails a Market result that invents buyers for a consumer product", async () => {
+    const b2c = { ...MARKET, inputs: { ...MARKET.inputs, product: { ...MARKET.inputs.product, sells: "b2c" } } };
+    const s = await tampered(b2c, (r) => { r.buyerProfile = { industries: [], companySize: { minEmployees: 1, maxEmployees: null, label: "Any" }, locations: [], jobTitles: ["Parent"], signals: [] }; });
+    expect([s.status, s.error]).toEqual(["failed", INCOMPLETE]);
+  });
+
+  it("uses the price the business entered, not the engine's", async () => {
+    const opts = fakeEngineOptions({ tamper: (r: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+      r.market.price = { amount: 1, currency: "USD", period: "monthly", yearlyUsd: 12 }; } });
+    setEngineForTests(agentsocietyEngine(opts));
+    const id = await runToEnd(owner, MARKET);
+    expect(ok(await Research.getResults(owner, id)).market!.price).toEqual({ amount: 49, currency: "USD", period: "monthly", yearlyUsd: 588 });
+    expect((opts.fake.requests[0].body as { inputs: { yearlyUsd: number } }).inputs.yearlyUsd).toBe(588);
+  });
+
+  it("fails a Reaction result whose groups aren't the stakeholders asked about", async () => {
+    process.env.RESEARCH_REACTION_LIVE = "true";
+    const s = await tampered(REACTION, (r) => { r.reaction.groups[0].label = "Shareholders"; }, "reaction");
+    expect([s.status, s.error]).toEqual(["failed", INCOMPLETE]);
+  });
+
+  it("fails a Reaction result about a different kind of announcement", async () => {
+    const s = await tampered(REACTION, (r) => { r.reaction.announcementType = "launch"; }, "reaction");
+    expect([s.status, s.error]).toEqual(["failed", INCOMPLETE]);
+  });
+});
+
 describe("an engine that isn't set up", () => {
+  it("fails at once when the start is refused as not set up", async () => {
+    const opts = fakeEngineOptions();
+    const engine = mirofishEngine(opts);
+    setEngineForTests({ ...engine, run: async () => { throw new (await import("@/modules/research/contract")).EngineNotConfigured(); } });
+    const id = ok(await Research.createExperiment(owner, meta, REACTION as never)).experimentId;
+    ok(await Research.run(owner, meta, id));
+    await Research.runResearchJobs(1);
+    expect(ok(await Research.getStatus(owner, id)).status).toBe("failed");
+  });
+
   it("fails the run straight away with a plain message, without retrying or falling back to demo data", async () => {
     setEngineForTests(mirofishEngine(fakeEngineOptions({ notConfigured: true })));
     const id = ok(await Research.createExperiment(owner, meta, REACTION as never)).experimentId;

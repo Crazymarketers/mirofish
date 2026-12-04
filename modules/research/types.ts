@@ -310,7 +310,7 @@ const ResultBaseSchema = z.object({
     title: Short(200),
     url: WebLink.nullable(),
     kind: z.enum(["web", "document", "dataset", "business_data", "simulation"]),
-  })).min(1).max(30),
+  })).min(1).max(30).refine(uniqueBy((e: { id: string }) => e.id), "Evidence ids must be unique"),
   runMetadata: z.object({
     modelType: z.enum(MODEL_TYPES),
     /** Server and super admin only: removed from what a business sees (businessView). */

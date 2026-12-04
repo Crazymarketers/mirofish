@@ -1,9 +1,14 @@
--- Reaction and Market research models (replacing the generic social_reaction and market_simulation, which never held rows
--- outside tests), and the cache of public World Bank figures the Market model uses.
+-- Reaction and Market research models (replacing the generic social_reaction and market_simulation), and the cache of public World Bank figures the Market model uses.
 
 alter table research.experiments drop constraint if exists experiments_model_type_check;
-update research.experiments set model_type = 'reaction' where model_type = 'social_reaction';
-update research.experiments set model_type = 'market' where model_type = 'market_simulation';
+-- Old rows hold the generic inputs, which the new models can't run or show. They are ended, not converted: their jobs
+-- are dropped and they read as failed, with a message asking the business to set the experiment up again.
+delete from research.jobs where experiment_id in (select id from research.experiments where model_type in ('social_reaction','market_simulation'));
+update research.experiments
+   set model_type = case model_type when 'social_reaction' then 'reaction' else 'market' end,
+       status = 'failed', percent = 0, result = null, error = 'This research model has changed. Set the experiment up again.',
+       finished_at = coalesce(finished_at, now()), updated_at = now()
+ where model_type in ('social_reaction','market_simulation');
 alter table research.experiments add constraint experiments_model_type_check
   check (model_type in ('buyer_panel','scenario_simulation','reaction','market'));
 

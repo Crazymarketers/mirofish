@@ -234,6 +234,7 @@ describe("Market result block", () => {
     ["an unknown verdict", (r: J) => { r.market.markets[0].verdict = "maybe"; }],
     ["a dimension missing", (r: J) => { delete r.market.markets[0].dimensions.regulation; }],
     ["an unknown basis", (r: J) => { r.market.markets[0].reasons[1].basis = "gut_feel"; }],
+    ["two evidence items with the same id", (r: J) => { r.evidence.push({ id: "WB-KE", title: "Copy", url: null, kind: "web" }); }],
   ])("rejects %s", async (_l, spoil) => {
     const r = await marketResult();
     spoil(r);

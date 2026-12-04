@@ -36,7 +36,8 @@ let fetchOverride: Fetch | null = null;
 /** Tests only: answer World Bank requests with this instead of the network (null puts the network back). */
 export function setFiguresFetchForTests(f: ((input: string | URL | Request, init?: RequestInit) => Promise<Response>) | null) { fetchOverride = f as Fetch | null; }
 
-type Opts = { now?: () => number };
+/** cacheOnly: read what is cached, never ask the World Bank (used when results come back, so figures match what was sent). */
+type Opts = { now?: () => number; cacheOnly?: boolean };
 type Row = { country_code: string; indicator: string; value: number | null; year: number | null; country_name: string | null; fetched_at: Date };
 const asSystem = <T>(fn: Parameters<typeof withPlatform<T>>[1]) => withPlatform<T>({ userId: SYSTEM_USER_ID }, fn);
 const CODE = /^[A-Z]{2}$/;
@@ -78,7 +79,7 @@ export async function loadFigures(countryCodes: string[], o: Opts = {}): Promise
   const fresh = (r: Row) => now() - r.fetched_at.getTime() < FIGURES_MAX_AGE_MS;
   const stale = codes.filter((cc) => INDICATORS.some((i) => { const r = rows.find((x) => x.country_code === cc && x.indicator === i.code); return !r || !fresh(r); }));
 
-  if (stale.length) {
+  if (stale.length && !o.cacheOnly) {
     const answers = await Promise.all(INDICATORS.map(async (i) => ({ code: i.code, rows: await fetchIndicator(i.code, stale) })));
     const writes = answers.flatMap((a) => a.rows.map((r) => ({ ...r, indicator: a.code })));
     if (writes.length) {

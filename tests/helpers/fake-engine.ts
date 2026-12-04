@@ -8,7 +8,7 @@ import type { ModelType } from "@/modules/research/types";
  * adapters are tested against realistic results without any engine, network or LLM.
  */
 export const FAKE_TOKEN = "fake-engine-service-token-0123456789abcdef";
-export const FAKE_URL = "http://engine.test";
+export const FAKE_URL = "http://engine-service";
 
 type Run = { id: string; tenant: string; scenario: string; body: Record<string, unknown>; status: string; polls: number; result?: unknown; partial: boolean };
 export type FakeEngineOptions = {

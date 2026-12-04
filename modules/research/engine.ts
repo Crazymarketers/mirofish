@@ -3,6 +3,7 @@ import type { EngineFactory, ResearchEngine } from "./contract";
 import { mockEngine } from "./adapters/mock";
 import { mirofishEngine } from "./adapters/mirofish";
 import { agentsocietyEngine } from "./adapters/agentsociety";
+import { engineUrlOk } from "./adapters/http";
 
 /** Picks the engine adapter for each research model. Server-side only: which engine ran is never shown to a business. */
 
@@ -30,7 +31,7 @@ const SERVICES: Partial<Record<ModelType, { key: string; urlEnv: string; liveEnv
 export function routeFor(modelType: ModelType): string {
   const s = SERVICES[modelType];
   if (!s) return "mock";
-  const configured = /^https?:\/\//.test(process.env[s.urlEnv] ?? "") && (process.env.ENGINE_SERVICE_TOKEN ?? "").length >= 32;
+  const configured = engineUrlOk(process.env[s.urlEnv] ?? "") && (process.env.ENGINE_SERVICE_TOKEN ?? "").length >= 32;
   if (!configured || (s.liveEnv && process.env[s.liveEnv] !== "true")) return "mock";
   return s.key;
 }

@@ -7,7 +7,8 @@ import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import { EngineNotConfigured, EngineNotFound, type EngineContext, type EngineRef } from "./contract";
-import { loadFigures } from "./figures";
+import { affordability, loadFigures, priceInUsd } from "./figures";
+import { checkAgainstInputs, withEnteredPrice } from "./checks";
 import { engineByKey, engineFor } from "./engine";
 import * as R from "./repo";
 import {
@@ -203,13 +204,19 @@ async function failRun(tenantId: string, id: string, error: string) {
   });
 }
 
+async function marketContext(x: MarketInputs): Promise<EngineContext> {
+  const figures = await loadFigures(x.markets.map((m) => m.countryCode));
+  const yearlyUsd = await priceInUsd(x.product.price);
+  return { figures, yearlyUsd, affordability: Object.fromEntries(figures.map((c) => [c.countryCode, affordability(yearlyUsd, c)])) };
+}
+
 async function start(e: R.Experiment): Promise<Again> {
   if (e.status !== "queued") return; // cancelled before it started: nothing to do
   const engine = e.engineKey ? engineByKey(e.engineKey) : engineFor(e.modelType);
   let ref = e.engineRef;
   if (!ref) {
     // Market runs take the markets' public figures with them, fetched here in the background, never in a request.
-    const ctx: EngineContext = e.modelType === "market" ? { figures: await loadFigures((e.inputs as MarketInputs).markets.map((m) => m.countryCode)) } : {};
+    const ctx = e.modelType === "market" ? await marketContext(e.inputs as MarketInputs) : {};
     try { ref = await engine.createExperiment(e.tenantId, e.modelType, e.brief, e.audience, e.inputs, ctx); }
     catch (err) {
       // Not set up for this model: retrying won't help, and a demo result in its place would mislead. Fail it now.
@@ -218,7 +225,11 @@ async function start(e: R.Experiment): Promise<Again> {
     }
     if (!(await withSystem(e.tenantId, (q) => R.saveEngineRef(q, e.tenantId, e.id, engine.key, ref!)))) return;
   }
-  await engine.run({ tenantId: e.tenantId, experimentId: ref });
+  try { await engine.run({ tenantId: e.tenantId, experimentId: ref }); }
+  catch (err) {
+    if (err instanceof EngineNotConfigured || err instanceof EngineNotFound) { log("research engine refused the start", { experimentId: e.id, engine: engine.key }); return failRun(e.tenantId, e.id, FAILED); }
+    throw err;
+  }
   const begun = await withSystem(e.tenantId, async (q) => {
     if (!(await R.markStarted(q, e.tenantId, e.id, "building_personas", 0))) return false;
     await R.enqueue(q, e.tenantId, { experimentId: e.id, operation: "poll", afterMs: timing.pollMs, maxAttempts: MAX_ATTEMPTS });
@@ -251,10 +262,13 @@ async function poll(e: R.Experiment): Promise<Again> {
     if (!v.ok) { log("research engine returned an invalid result", { experimentId: e.id, engine: engine.key, issues: v.issues.map(clean) }); return failRun(e.tenantId, e.id, INCOMPLETE); }
     // The result must say which model and engine produced it; anything else means it isn't this run's.
     if (v.result.runMetadata.modelType !== e.modelType) { log("research engine returned another model's result", { experimentId: e.id, engine: engine.key }); return failRun(e.tenantId, e.id, INCOMPLETE); }
+    const off = checkAgainstInputs(e.modelType, e.inputs, e.audience, v.result);
+    if (off.length) { log("research engine answered a different question", { experimentId: e.id, engine: engine.key, issues: off }); return failRun(e.tenantId, e.id, INCOMPLETE); }
+    const result = e.modelType === "market" ? withEnteredPrice(v.result, e.inputs as MarketInputs, await priceInUsd((e.inputs as MarketInputs).product.price, { cacheOnly: true })) : v.result;
     await withSystem(e.tenantId, async (q) => {
       const cur = await R.get(q, e.tenantId, e.id, true);
       if (!cur || isFinal(cur.status)) return;
-      await R.finish(q, e.tenantId, e.id, { status: "complete", result: v.result });
+      await R.finish(q, e.tenantId, e.id, { status: "complete", result });
       await publish(q, { type: "research.experiment_completed", payload: { experimentId: e.id, modelType: e.modelType, confidence: v.result.confidence.level } });
     });
     return;

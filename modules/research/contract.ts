@@ -33,7 +33,13 @@ export type EngineStatus =
   | { status: "failed"; percent: number; error: string };
 
 /** What the background job adds for a run: public figures for Market, and the token cap from the cost estimate. */
-export type EngineContext = { figures?: CountryFigures[]; maxTokens?: number };
+export type EngineContext = {
+  figures?: CountryFigures[];
+  /** Market: the price in US dollars a year, and per country the yearly price as a share of GDP per person (null: unknown). */
+  yearlyUsd?: number | null;
+  affordability?: Record<string, number | null>;
+  maxTokens?: number;
+};
 
 /** The engine has no such experiment for this business. */
 export class EngineNotFound extends Error { constructor() { super("No such experiment on this engine"); } }

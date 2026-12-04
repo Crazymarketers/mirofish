@@ -58,7 +58,7 @@ describe("engine service adapters", () => {
     await runToEnd(engine, tenantId, "reaction");
     const [create, start, ...rest] = fake.requests;
     expect(create.method).toBe("POST");
-    expect(create.url).toBe("http://engine.test/runs");
+    expect(create.url).toBe("http://engine-service/runs");
     expect(create.body).toMatchObject({ scenario: "reaction", tenant_id: tenantId, start: false });
     expect((create.body as { limits: { max_tokens: number; max_seconds: number } }).limits.max_seconds).toBe(7200);
     expect(start.url).toMatch(/\/runs\/[0-9a-f-]+\/start$/);
@@ -95,7 +95,7 @@ describe("engine service adapters", () => {
     await runToEnd(engine, randomUUID(), "reaction");
     const withSeed = fake.requests.filter((r) => JSON.stringify(r.body ?? "").includes("SECRET-SEED-TEXT"));
     expect(withSeed).toHaveLength(1);
-    expect(withSeed[0].url).toBe("http://engine.test/runs");
+    expect(withSeed[0].url).toBe("http://engine-service/runs");
   });
 
   it("answers not found when another business asks about the run", async () => {
@@ -163,14 +163,82 @@ describe("market adapter and figures", () => {
     expect(r.market!.markets.flatMap((m) => m.figures).some((f) => f.label === "Made up")).toBe(false);
   });
 
-  it("drops engine-supplied dataset evidence, so a reason can only cite figures we sent", async () => {
+  it("turns a figure-based reason into AI judgement when it cites anything but that market's own figures", async () => {
     const { engine } = setup("agentsociety", {
       tamper: (r: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
         r.evidence.push({ id: "WB-GH", title: "World Bank: Ghana", url: "https://data.worldbank.org/country/GH", kind: "dataset" });
-        r.market.markets.find((m: { name: string }) => m.name === "Ghana").reasons.unshift({ text: "Incomes are high.", basis: "figure", evidenceId: "WB-GH" });
+        const by = (n: string) => r.market.markets.find((m: { name: string }) => m.name === n);
+        by("Ghana").reasons.unshift({ text: "Incomes are high.", basis: "figure", evidenceId: "WB-GH" }); // Ghana has no figures
+        by("Ghana").reasons.unshift({ text: "Kenya's numbers apply here.", basis: "figure", evidenceId: "WB-KE" }); // another country's
+        by("Lagos").reasons.unshift({ text: "The simulation is a statistic.", basis: "figure", evidenceId: "E1" }); // not a figure
+        by("Ghana").dimensions.affordability = { score: 90, basis: "figure" };
+        by("Ghana").economicRisks.push({ risk: "Inflation", level: "high", basis: "figure" });
       },
     });
     const { ref } = await runToEnd(engine, randomUUID(), "market");
-    expect(validateResult(await engine.getResults(ref)).ok).toBe(false);
+    const v = validateResult(await engine.getResults(ref));
+    expect(v.ok ? [] : v.issues).toEqual([]);
+    const r = v.ok ? v.result : null!;
+    const ghana = r.market!.markets.find((m) => m.name === "Ghana")!;
+    expect(ghana.reasons.every((x) => x.basis !== "figure" && !x.evidenceId)).toBe(true);
+    expect(ghana.dimensions.affordability.basis).toBe("ai_judgement");
+    expect(ghana.economicRisks.every((x) => x.basis !== "figure")).toBe(true);
+    const lagos = r.market!.markets.find((m) => m.name === "Lagos")!;
+    expect(lagos.reasons.filter((x) => x.basis === "figure").every((x) => x.evidenceId === "WB-NG")).toBe(true);
+    expect(r.evidence.filter((e) => e.id === "WB-GH")).toEqual([]);
+  });
+
+  it("removes links from evidence the engine supplies itself", async () => {
+    const { engine } = setup("agentsociety", { tamper: (r: any) => { r.evidence.push({ id: "X9", title: "Looks official", url: "https://evil.example/phish", kind: "web" }); } }); // eslint-disable-line @typescript-eslint/no-explicit-any
+    const { ref } = await runToEnd(engine, randomUUID(), "market");
+    const r = ResearchResultSchema.parse(await engine.getResults(ref));
+    expect(r.evidence.find((e) => e.id === "X9")!.url).toBeNull();
+    expect(r.evidence.filter((e) => e.kind === "dataset").every((e) => e.url!.startsWith("https://data.worldbank.org/"))).toBe(true);
+  });
+
+  it("keeps within the evidence limit, dropping uncited engine evidence first", async () => {
+    const { engine } = setup("agentsociety", {
+      tamper: (r: any) => { for (let i = 0; i < 27; i++) r.evidence.push({ id: `S${i}`, title: `Source ${i}`, url: null, kind: "simulation" }); }, // eslint-disable-line @typescript-eslint/no-explicit-any
+    });
+    const { ref } = await runToEnd(engine, randomUUID(), "market");
+    const v = validateResult(await engine.getResults(ref));
+    expect(v.ok ? [] : v.issues).toEqual([]);
+    expect(v.ok && v.result.evidence.filter((e) => e.kind === "dataset").length).toBe(2);
+  });
+});
+
+describe("engine service edge cases", () => {
+  it("keeps a run that stopped at its budget with a partial result, marked partial and low confidence", async () => {
+    const opts = fakeEngineOptions();
+    const engine = mirofishEngine(opts);
+    const tenantId = randomUUID();
+    const { ref } = await runToEnd(engine, tenantId, "reaction");
+    const run = opts.fake.runs.get(ref.experimentId)!;
+    run.status = "stopped"; run.partial = true;
+    expect((await engine.getStatus(ref)).status).toBe("complete");
+    const r = ResearchResultSchema.parse(await engine.getResults(ref));
+    expect(r.confidence.level).toBe("low");
+    expect(r.confidence.reasons.at(-1)).toMatch(/partial/);
+    run.partial = false;
+    expect((await engine.getStatus(ref)).status).toBe("failed");
+  });
+
+  it("refuses a result that says it is another model's", async () => {
+    const opts = fakeEngineOptions();
+    const engine = mirofishEngine(opts);
+    const { ref } = await runToEnd(engine, randomUUID(), "reaction");
+    (opts.fake.runs.get(ref.experimentId)!.result as { meta: { model_type: string } }).meta.model_type = "market";
+    await expect(engine.getResults(ref)).rejects.toThrow();
+  });
+
+  it("only talks to an engine service over https, except on this machine or a private service name", () => {
+    const make = (baseUrl: string) => mirofishEngine({ baseUrl, token: FAKE_TOKEN, fetch: async () => new Response("{}") });
+    const tenantId = randomUUID();
+    return Promise.all([
+      expect(make("http://engines.example.com").createExperiment(tenantId, "reaction", BRIEF, audience, reaction)).rejects.toThrow(/not configured/),
+      expect(make("http://127.0.0.1:8103").createExperiment(tenantId, "reaction", BRIEF, audience, reaction)).rejects.toThrow(/run id/),
+      expect(make("http://mirofish:8000").createExperiment(tenantId, "reaction", BRIEF, audience, reaction)).rejects.toThrow(/run id/),
+      expect(make("https://engines.example.com").createExperiment(tenantId, "reaction", BRIEF, audience, reaction)).rejects.toThrow(/run id/),
+    ]);
   });
 });
