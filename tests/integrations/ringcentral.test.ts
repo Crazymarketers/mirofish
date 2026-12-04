@@ -109,7 +109,7 @@ const ledger: CallLedger = {
 const of = (op: string) => seen.filter((s) => s.op === op).map((s) => s.p);
 
 // ---------- Fixtures ----------
-let a: string, b: string, ownerA: Actor, repA: Actor, rep2A: Actor, cmoA: Actor, repB: Actor, admin: Actor;
+let a: string, b: string, ownerA: Actor, ownerB: Actor, repA: Actor, rep2A: Actor, cmoA: Actor, repB: Actor, admin: Actor;
 async function makeLead(tenant: string, owner: string, phone: string, name = "Pat Lead") {
   return withPlatform(PLATFORM_ACTOR, async (q) => {
     const co = (await q.query<{ id: string }>("insert into sales.companies(tenant_id, ref, name, industry) values ($1,$2,'Northlake Dental','Dental clinics') returning id", [tenant, "co-" + randomUUID()])).rows[0].id;
@@ -154,6 +154,7 @@ beforeAll(async () => {
   rep2A = { userId: await makeUser(a, "sales"), tenantId: a, role: "sales" };
   cmoA = { userId: await makeUser(a, "cmo"), tenantId: a, role: "cmo" };
   repB = { userId: await makeUser(b, "sales"), tenantId: b, role: "sales" };
+  ownerB = { userId: await makeUser(b, "owner"), tenantId: b, role: "owner" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
   await db("update integrations.provider_state set breaker = 'closed', failures = 0, window_count = 0 where provider_id = (select id from integrations.providers where key = 'RingCentral')");
   const r = await C.setProviderKey(admin, meta, { key: "RingCentral", secret: "rc~client~secret~0123456789", reason: "RingCentral app for reps" });
@@ -249,6 +250,17 @@ describe("RingCentral adapter (recorded responses)", () => {
 });
 
 describe("RingCentral for a business's reps", () => {
+  it("lets only the owner turn RingCentral on for the business; until then reps can't call from here", async () => {
+    expect(await as(repA, (q) => RC.myLine(q))).toEqual({ connected: false, available: false });
+    await expect(as(repA, (q) => RC.setBusinessUsesRingCentral(q, repA, true))).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(as(cmoA, (q) => RC.setBusinessUsesRingCentral(q, cmoA, true))).rejects.toBeInstanceOf(ForbiddenError);
+    await as(ownerA, (q) => RC.setBusinessUsesRingCentral(q, ownerA, true));
+    await as(ownerB, (q) => RC.setBusinessUsesRingCentral(q, ownerB, true));
+    expect(await as(repA, (q) => RC.myLine(q))).toEqual({ connected: false, available: true });
+    expect(await as(ownerA, (q) => RC.announcementStatus(q))).toEqual({ available: true, enabled: true, confirmedAt: null });
+    expect((await db("select 1 from platform.audit_log where tenant_id = $1 and action = 'calling.ringcentral_enabled'", [a])).length).toBe(1);
+  });
+
   it("connects a rep: client secret from the vault, their numbers, and a validated call-events subscription", async () => {
     expect(await connect(repA, "400100")).toBe("ok");
     expect(reqs.find((r) => r.url.endsWith("/oauth/token"))!.headers.authorization).toBe(`Basic ${Buffer.from("rc-client-id-test:rc~client~secret~0123456789").toString("base64")}`);
@@ -389,6 +401,18 @@ describe("RingCentral for a business's reps", () => {
     expect(reqs.some((r) => r.url.endsWith("/restapi/oauth/revoke"))).toBe(true);
     expect(await as(rep2A, (q) => RC.myLine(q))).toEqual({ connected: false, available: true });
     expect(await post(addr, event({ session: "s-after", ext: "400200", code: "Setup", from: "+16505550200", to: "+15125550142" }))).toEqual({ status: 404 });
+  });
+
+  it("stops click-to-call and call intake when the owner turns RingCentral off", async () => {
+    const lead = await makeLead(a, repA.userId, "+15125550177");
+    await as(ownerA, (q) => RC.setBusinessUsesRingCentral(q, ownerA, false));
+    try {
+      await expect(as(repA, (q) => RC.placeCall(q, repA, { leadId: lead, to: "+15125550177" }))).rejects.toThrow(/turned on/);
+      const addr = await addressOf(repA);
+      await post(addr, event({ session: "s-off", ext: "400100", code: "Answered", from: "+16505550100", to: "+15125550177" }));
+      expect(of("startCall")).toEqual([]);
+      expect(of("recordExternalCall")).toEqual([]);
+    } finally { await as(ownerA, (q) => RC.setBusinessUsesRingCentral(q, ownerA, true)); }
   });
 
   it("tells reps it isn't available while switched off", async () => {

@@ -11,8 +11,9 @@ const TABS: [Tab, string][] = [["p", "Profile"], ["b", "Branding"], ["s", "Secur
 const TAB_OF: Partial<Record<string, Tab>> = { name: "p", website: "p", industry: "p", logo: "b", accent: "b", allowedDomain: "s", signOutAfter: "s", keepRecordings: "s" };
 const FOCUS: Partial<Record<string, string>> = { name: "sn", website: "sw", industry: "si", logo: "sl", accent: "sc", allowedDomain: "sd", signOutAfter: "so", keepRecordings: "sk" };
 
-export function SettingsView({ base, requireMfa, closing, options }: {
+export function SettingsView({ base, requireMfa, closing, options, ringCentral = null }: {
   base: V; requireMfa: boolean; closing: string | null; options: { industries: string[]; signOut: string[]; keep: string[] };
+  ringCentral?: { enabled: boolean; confirmed: boolean; confirmedOn: string | null } | null;
 }) {
   const { run, fire, pending } = useRun();
   const toast = useToast();
@@ -98,6 +99,7 @@ export function SettingsView({ base, requireMfa, closing, options }: {
               <Field id="so" label="Sign people out after" error={fe("signOutAfter")}><select id="so" className="select" value={v.signOutAfter} onChange={set("signOutAfter")}>{options.signOut.map((o) => <option key={o}>{o}</option>)}</select></Field>
               <Field id="sk" label="Keep call recordings for" error={fe("keepRecordings")}><select id="sk" className="select" value={v.keepRecordings} onChange={set("keepRecordings")}>{options.keep.map((o) => <option key={o}>{o}</option>)}</select></Field>
             </div>
+            {ringCentral && <RingCentralSettings rc={ringCentral} pending={pending} fire={fire} ask={ask} run={run} />}
           </section>
         )}
         {tab === "d" && (
@@ -117,6 +119,40 @@ export function SettingsView({ base, requireMfa, closing, options }: {
       )}
       {dialog}
     </>
+  );
+}
+
+/**
+ * The business's own RingCentral. The owner turns it on for the team, and is reminded to switch on RingCentral's
+ * automatic recording announcement; nothing recorded comes in until they confirm it (consent on every recorded call).
+ */
+function RingCentralSettings({ rc, pending, fire, ask, run }: { rc: { enabled: boolean; confirmed: boolean; confirmedOn: string | null }; pending: boolean;
+  fire: ReturnType<typeof useRun>["fire"]; run: ReturnType<typeof useRun>["run"]; ask: ReturnType<typeof useConfirm>["ask"] }) {
+  const toggleUse = () => rc.enabled
+    ? ask({ title: "Turn off RingCentral calling?", danger: true, verb: "Turn off calling", description: "Your team can’t press Call on a lead any more, and new RingCentral calls stop showing on leads. Calls already logged stay." },
+      () => run(A.setUsesRingCentral({ on: false })))
+    : fire(A.setUsesRingCentral({ on: true }));
+  const toggleAnn = () => rc.confirmed
+    ? ask({ title: "Stop bringing in recordings?", verb: "Stop recordings", description: "New RingCentral recordings and transcripts won’t be added to your leads. Calls still show with their length and outcome." },
+      () => run(A.setRecordingAnnouncement({ on: false })))
+    : fire(A.setRecordingAnnouncement({ on: true }));
+  return (
+    <div className="list" style={{ borderTop: "1px solid var(--line2)" }}>
+      <div className="li"><span className="grow"><b>Your team uses RingCentral</b><small>Each salesperson connects their own RingCentral in Your settings, then calls leads from ProveAndLaunch</small></span>
+        <button type="button" className={"toggle" + (rc.enabled ? " on" : "")} role="switch" aria-checked={rc.enabled} aria-label="Your team uses RingCentral" disabled={pending} onClick={toggleUse} /></div>
+      {rc.enabled && (
+        <div className="pad stack" style={{ gap: 12 }}>
+          {!rc.confirmed && (
+            <div className="notice alert" role="note">
+              <span><b>Turn on RingCentral’s automatic recording announcement.</b> In the RingCentral Admin Portal, open Phone System, then Auto-Receptionist, then Call Recording. Turn on automatic recording with its announcement for your salespeople. It needs a RingCentral plan that includes automatic recording. Until you confirm it below, we don’t bring in any recordings or transcripts.</span>
+            </div>
+          )}
+          <div className="li" style={{ padding: 0 }}><span className="grow"><b>RingCentral plays a recording announcement on every call</b>
+            <small>{rc.confirmed ? `You confirmed this on ${rc.confirmedOn}. Recordings and transcripts show on your leads.` : "Confirm once it’s on. You’re responsible for telling callers they’re recorded."}</small></span>
+            <button type="button" className={"toggle" + (rc.confirmed ? " on" : "")} role="switch" aria-checked={rc.confirmed} aria-label="RingCentral plays a recording announcement on every call" disabled={pending} onClick={toggleAnn} /></div>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -53,6 +53,9 @@ grant select, insert, update, delete on integrations.ringcentral_dials to provea
 -- confirms it here. Until then RingCentral recordings and transcripts are not brought into ProveAndLaunch.
 create table integrations.ringcentral_settings (
   tenant_id uuid primary key references identity.tenants(id),
+  -- The owner says the business uses RingCentral; only then can reps connect their own accounts and call from here.
+  enabled_at timestamptz,
+  enabled_by uuid,
   announcement_confirmed_at timestamptz,
   announcement_confirmed_by uuid,
   updated_at timestamptz not null default now()
