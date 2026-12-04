@@ -2,7 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Queryable } from "@/shared/db/client";
-import { INDUSTRIES, SIGNALS, SIZE_BANDS, ProviderUnavailable, type CompanyFilters, type CompanyHit, type ContactHit, type EnrichedContact, type ProspectAdapter } from "./contract";
+import { INDUSTRIES, SIGNALS, SIZE_BANDS, ProviderUnavailable, isSignalSearch, type CompanyFilters, type CompanyHit, type ContactHit, type EnrichedContact, type ProspectAdapter } from "./contract";
 import { mockProspects } from "./adapters/mock-prospects";
 import { COST } from "./routing";
 import { CREDIT_CENTS, liveAdapter } from "./live";
@@ -12,6 +12,8 @@ import { termsFor } from "./terms";
 import { hitOf, normaliseCompanies, normaliseContact, type Contact } from "./models";
 import { findStored, storeRecord } from "./store";
 import { recordLookup } from "./ledger";
+import { servesTenant } from "./catalog";
+import { parseRoute } from "./call";
 
 export { ProviderUnavailable } from "./contract";
 export type { CompanyFilters, CompanyHit, ContactHit, EnrichedContact } from "./contract";
@@ -35,6 +37,10 @@ export const Filters = z.object({
   size: z.enum(SIZE_BANDS).optional(),
   keywords: Text(120).optional(),
   signals: z.array(z.enum(SIGNALS)).max(SIGNALS.length).optional(),
+  hiringFor: z.array(Text(80).pipe(z.string().min(1, "Name the role."))).max(5, "Up to five roles.").optional(),
+  technologies: z.array(Text(80).pipe(z.string().min(1, "Name the technology."))).max(5, "Up to five technologies.").optional(),
+  postedWithinDays: z.number().int().min(1).max(90).optional(),
+  excludeRefs: z.array(z.string().trim().min(1).max(200)).max(1000).optional(),
 }).strict();
 const Ref = z.string().trim().min(1).max(200);
 
@@ -54,7 +60,17 @@ async function route(q: Queryable, cap: Cap): Promise<string> {
 /** "Apollo → Lusha" → the live adapters in that order. Empty means demo data. */
 async function liveChain(q: Queryable): Promise<{ key: string; a: DataProvider & { source: string } }[]> {
   const keys = (await route(q, "con")).split("→").map((s) => s.replace(/ only$/, "").trim()).filter(Boolean);
-  return keys.flatMap((key) => { const a = liveAdapter(key); return a ? [{ key, a: Object.assign(Object.create(a), { source: key.toLowerCase() }) }] : []; });
+  return allowed(q, keys.flatMap((key) => { const a = liveAdapter(key); return a ? [{ key, a: Object.assign(Object.create(a), { source: key.toLowerCase() }) }] : []; }));
+}
+/** The signals route ("TheirStack", "TheirStack + Trigify", "Off") → the live adapters in order. */
+async function signalChain(q: Queryable): Promise<{ key: string; a: DataProvider & { source: string } }[]> {
+  return parseRoute(await route(q, "sig")).flatMap((key) => { const a = liveAdapter(key); return a ? [{ key, a: Object.assign(Object.create(a), { source: key.toLowerCase() }) }] : []; });
+}
+/** Providers this business may use: some are limited to named businesses (catalog tenantsEnv). */
+async function allowed<T extends { key: string }>(q: Queryable, chain: T[]): Promise<T[]> {
+  if (!chain.length) return chain;
+  const t = (await q.query<{ t: string | null }>("select app.current_tenant() t")).rows[0]?.t ?? null;
+  return chain.filter((c) => servesTenant(c.key, t));
 }
 async function caller(q: Queryable): Promise<CallCtx & { tenantId: string }> {
   const r = (await q.query<{ t: string | null; u: string | null }>("select app.current_tenant() t, app.current_user_id() u")).rows[0];
@@ -97,27 +113,34 @@ async function logCached(ctx: CallCtx, key: string, operation: string) {
 
 // ---------- The contract ----------
 
-export async function findCompanies(q: Queryable, filters: CompanyFilters): Promise<Sourced<CompanyHit>[]> {
+/**
+ * Company search. Searches by buying signal (hiring for a role, a technology, new job postings) go to the signals route;
+ * the rest go to the contact-data route, then the signals route if those fail. `fresh` skips reading the search cache
+ * (a saved search refreshing on its schedule); its answer is still cached for the business.
+ */
+export async function findCompanies(q: Queryable, filters: CompanyFilters, opts: { fresh?: boolean } = {}): Promise<Sourced<CompanyHit>[]> {
   const f = Filters.parse(filters);
-  const chain = await liveChain(q);
+  const signalSearch = isSignalSearch(f);
+  const sig = await allowed(q, await signalChain(q));
+  const chain = signalSearch ? sig : [...(await liveChain(q)), ...sig.filter((s) => !s.key.startsWith("Apollo"))];
   if (!chain.length) return stamp(await demo(q, "sig", "search", () => adapter.findCompanies(f), () => 0), "demo");
   const ctx = await caller(q);
   const hash = keyOf(f);
   const hit = await cached(ctx.tenantId, "search", hash, null);
-  if (hit && termsFor(hit.provider_key).cacheAllowed && +hit.retrieved_at > Date.now() - termsFor(hit.provider_key).searchReuseDays * 86400000) {
+  if (hit && !opts.fresh && termsFor(hit.provider_key).cacheAllowed && +hit.retrieved_at > Date.now() - termsFor(hit.provider_key).searchReuseDays * 86400000) {
     await logCached(ctx, chain[0].key, "search");
     return stamp(hit.result, hit.provider_key, hit.retrieved_at.toISOString());
   }
   for (const { key, a } of chain) {
     try {
-      const m = await runProviderJob(key, ctx, "search", f, (signal) => a.findCompanies(f, { signal }), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
+      const m = await runProviderJob(key, ctx, "search", { ...f, excludeRefs: f.excludeRefs ? f.excludeRefs.length : undefined }, (signal) => a.findCompanies(f, { signal }), (x) => ({ credits: 0, costCents: x.units * (CREDIT_CENTS[key] ?? 0) }));
       const companies = normaliseCompanies(m.value, a.source);
       for (const c of companies) await storeRecord(q, "company", c);
       const cost = m.units * (CREDIT_CENTS[key] ?? 0);
       if (cost > 0) await recordLookup(q, { operation: "search", subjectRef: hash.slice(0, 32), providerKey: key, servedFrom: "provider", costCents: cost, creditsCharged: 0 });
       const r = { hits: companies.map(hitOf) };
       let at = new Date();
-      if (termsFor(a.source).cacheAllowed)
+      if (termsFor(a.source).cacheAllowed && !f.excludeRefs?.length)
         at = await asPlatform(async (pq) => (await pq.query<{ at: Date }>(`insert into integrations.query_cache(tenant_id, operation, key_hash, provider_key, result) values ($1,'search',$2,$3,$4)
           on conflict (tenant_id, operation, key_hash) do update set provider_key = excluded.provider_key, result = excluded.result, retrieved_at = now() returning retrieved_at at`,
           [ctx.tenantId, hash, a.source, JSON.stringify(r.hits)])).rows[0].at);

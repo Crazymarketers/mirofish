@@ -28,7 +28,7 @@ export const DEMO = true;
 
 export const INDUSTRIES = ["Dental clinics", "Property management", "Freight & logistics", "Med spas", "Software"] as const;
 export const SIZE_BANDS = ["1–10", "11–50", "51–200", "201–1,000"] as const;
-export const SIGNALS = ["hiring", "expanding", "website"] as const;
+export const SIGNALS = ["hiring", "expanding", "website", "tech"] as const;
 export type Industry = (typeof INDUSTRIES)[number];
 export type SizeBand = (typeof SIZE_BANDS)[number];
 export type SignalKind = (typeof SIGNALS)[number];
@@ -40,7 +40,19 @@ export type CompanyFilters = {
   size?: SizeBand;
   keywords?: string;
   signals?: SignalKind[];
+  /** Hiring for these roles ("bookkeeper"): companies with a matching job posting. */
+  hiringFor?: string[];
+  /** Uses these technologies ("quickbooks"), as seen in its job postings. */
+  technologies?: string[];
+  /** Only job postings from the last N days count (new job postings). */
+  postedWithinDays?: number;
+  /** Companies already found by a saved search: left out so a refresh only pays for new ones. Server-side only. */
+  excludeRefs?: string[];
 };
+
+/** A search that needs the buying-signals source (hiring roles, technologies, recent postings) rather than contact data. */
+export const isSignalSearch = (f: Partial<CompanyFilters>) =>
+  !!(f.hiringFor?.length || f.technologies?.length || f.postedWithinDays || f.signals?.some((s) => s === "hiring" || s === "tech"));
 
 export type CompanyHit = {
   ref: string;                 // opaque id for this company at the data source

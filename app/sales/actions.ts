@@ -53,3 +53,20 @@ export async function searchCompanies(i: Parameters<typeof S.searchCompanies>[1]
 export async function findMorePeople(i: { companyId: string }) {
   return act(async (a) => { const r = await S.companyDetail(a, i.companyId, { refresh: true }); return r.ok ? { ok: true, message: r.data ? `${r.data.people.length} people found` : "That company no longer exists.", data: undefined } : r; });
 }
+
+// Saved signal searches. Private to the salesperson who saved them; the module checks ownership and audits.
+export async function saveSignalSearch(i: { name: string; filters: unknown; cadence: "daily" | "weekly"; companyIds: string[] }) { return act((a, m) => S.saveSignalSearch(a, m, i)); }
+export async function addMatchesToList(i: { searchId: string }) { return act((a, m) => S.addMatchesToList(a, m, i)); }
+export async function setSignalSearchPaused(i: { searchId: string; paused: boolean }) { return act((a, m) => S.setSignalSearchPaused(a, m, i)); }
+export async function deleteSignalSearch(i: { searchId: string }) { return act((a, m) => S.deleteSignalSearch(a, m, i)); }
+/** A saved search's matches, newest first. Opening them marks them seen. */
+export async function openSignalSearch(i: { searchId: string }) {
+  const a = await actor();
+  if (!a) return { ok: false as const, error: "Only salespeople and the owner can do this." };
+  const r = await S.searchMatches(a, i.searchId);
+  revalidatePath("/sales", "layout");
+  if (!r.ok) return r;
+  if (!r.data) return { ok: false as const, error: "That saved search no longer exists." };
+  return { ok: true as const, name: r.data.search.name, why: r.data.search.why, rows: r.data.matches.map((c) => ({ id: c.id, name: c.name, industry: c.industry, city: c.city, staff: c.staff,
+    why: c.why, people: c.peopleFound, inList: c.inList || c.isLead, isNew: c.isNew })) };
+}

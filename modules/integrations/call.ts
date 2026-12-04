@@ -1,6 +1,6 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
-import { getAdapter, mockFor, resolve, supports } from "./catalog";
+import { getAdapter, mockFor, resolve, servesTenant, supports } from "./catalog";
 import { accessToken } from "./connections";
 import { ProviderUnavailable } from "./contract";
 import { ProviderError } from "./errors";
@@ -58,7 +58,12 @@ export async function invoke<P extends Port, O extends OpsOf<P>>(q: Queryable, p
   type T = Result<P, O>;
   const call = (impl: PortImpl<P>, o: CallOpts) => (impl[op] as unknown as (...a: unknown[]) => Promise<T>)(...(args as unknown[]), o);
   const route = opts.only ? [opts.only] : await routeFor(q, port, op);
-  const keys = route.filter((k) => k !== "mock" && supports(k, port, op) && resolve(port, k));
+  let keys = route.filter((k) => k !== "mock" && supports(k, port, op) && resolve(port, k));
+  // Some providers may serve only named businesses (catalog tenantsEnv); the rest get the next provider or the demo data.
+  if (keys.some((k) => getAdapter(k)?.tenantsEnv)) {
+    const t = (await q.query<{ t: string | null }>("select app.current_tenant() t")).rows[0]?.t ?? null;
+    keys = keys.filter((k) => servesTenant(k, t));
+  }
   if (!keys.length) return { value: await call(mockFor(port), { signal: new AbortController().signal }), providerKey: "mock", servedFrom: "mock" };
 
   const ctx = await callerOf(q);

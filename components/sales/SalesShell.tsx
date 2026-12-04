@@ -22,7 +22,7 @@ const NAV: Item[] = [
 ];
 
 /** Design: the sales app shell (Prospects-lists and siblings). Salespeople never see the wallet, team, integrations or admin here. */
-export function SalesShell({ business, me, initials, role, showSearch, children }: { business: string; me: string; initials: string; role: "owner" | "sales"; showSearch: boolean; children: ReactNode }) {
+export function SalesShell({ business, me, initials, role, showSearch, newMatches = 0, children }: { business: string; me: string; initials: string; role: "owner" | "sales"; showSearch: boolean; newMatches?: number; children: ReactNode }) {
   const path = usePathname();
   const view = useSearchParams().get("view");
   const [menu, setMenu] = useState(false);
@@ -45,6 +45,7 @@ export function SalesShell({ business, me, initials, role, showSearch, children 
               return (
                 <Link key={n.href} className={"nav-i" + (on ? " on" : "")} href={n.href} aria-current={on ? "page" : undefined} onClick={() => setMenu(false)} title={n.label}>
                   <svg className="i" viewBox="0 0 24 24" aria-hidden="true"><path d={n.icon} /></svg><span className="lbl">{n.label}</span>
+                  {n.href === "/sales/prospects" && newMatches > 0 && <span className="nav-n" style={{ marginLeft: "auto", background: "#D5F500", color: "#111", borderRadius: 3, padding: "0 6px", fontSize: 11, fontWeight: 700, lineHeight: "18px" }}>{newMatches > 99 ? "99+" : newMatches}<span className="sr-only"> new matches from saved searches</span></span>}
                 </Link>
               );
             })}
