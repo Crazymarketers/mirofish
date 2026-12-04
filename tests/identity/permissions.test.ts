@@ -23,6 +23,7 @@ const MATRIX: Record<Permission, Array<Actor["role"]>> = {
   "audit.read_own": ["owner"],
   "integrations.connect": ["owner"],
   "sales.workspace": ["owner", "sales"],
+  "platform.research": ["super_admin"],
   "research.workspace": ["owner", "cmo"],
   "marketing.approve": ["owner", "cmo"],
   "marketing.insight": ["owner", "cmo"],

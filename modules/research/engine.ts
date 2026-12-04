@@ -15,6 +15,15 @@ export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
 /** Which engine runs each research model. All four use the mock until the engine services are live. */
 const ROUTES: Record<ModelType, string> = { buyer_panel: "mock", scenario_simulation: "mock", social_reaction: "mock", market_simulation: "mock" };
 
+/** Which engine key runs a model (server and super admin only). */
+export const engineKeyFor = (modelType: ModelType): string => ROUTES[modelType];
+/** The models each engine key runs today, for the console. */
+export function modelsByEngine(): Map<string, ModelType[]> {
+  const m = new Map<string, ModelType[]>();
+  for (const [t, k] of Object.entries(ROUTES) as [ModelType, string][]) m.set(k, [...(m.get(k) ?? []), t]);
+  return m;
+}
+
 const engines = new Map<string, ResearchEngine>();
 let override: ResearchEngine | null = null;
 
