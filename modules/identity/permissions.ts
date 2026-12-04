@@ -19,6 +19,13 @@ const RULES = {
   "integrations.connect": ["owner"],
   "sales.workspace": ["owner", "sales"],
   "research.workspace": ["owner", "cmo"],
+  // Results, desired outcomes and persona chat. "cmo" stands for the marketing lead until the Marketing department
+  // roles land (marketing_lead / marketing_member); owners can read results but don't run marketing work.
+  "research.results.view": ["owner", "cmo"],
+  "research.outcome.run": ["cmo"],
+  "research.outcome.approve_round": ["cmo"],
+  "research.chat": ["cmo"],
+  "research.ad_copy.approve": ["cmo"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof RULES;
