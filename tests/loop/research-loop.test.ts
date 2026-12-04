@@ -12,6 +12,7 @@ import { dispatchEvents } from "@/shared/events/consume";
 import { publish } from "@/shared/events/outbox";
 import { withPlatform, withSystem } from "@/shared/db/tenant";
 import { PLATFORM_ACTOR, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
+import * as Disclaimer from "@/modules/disclaimer";
 
 /**
  * The research → sales → learning loop, end to end with the mock engine and the demo prospect data:
@@ -100,6 +101,11 @@ beforeAll(async () => {
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
   otherCmo = { userId: await makeUser(o, "cmo"), tenantId: o, role: "cmo" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
+  // Research needs the AI simulation disclaimer accepted (PR 33).
+  for (const a of [owner, cmo, otherOwner, otherCmo]) {
+    const r = await Disclaimer.acceptDisclaimer(a, { ip: "203.0.113.1", userAgent: "vitest" }, { version: Disclaimer.DISCLAIMER.version, understood: true });
+    if (!r.ok) throw new Error(r.error);
+  }
 });
 beforeEach(() => {
   clock = { t: Date.now() };
