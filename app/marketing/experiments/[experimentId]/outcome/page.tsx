@@ -18,6 +18,8 @@ type Props = { params: Promise<{ experimentId: string }>; searchParams: Promise<
  * change after a marketing lead's yes, and a table shows every version against the target until it is reached, stops
  * improving, or hits the plan's round limit.
  */
+const lede = (brief: string) => { const t = brief.split(/\n/)[0].trim(); return t.length > 120 ? t.slice(0, 119).trimEnd() + "…" : t; };
+
 export default async function OutcomePage({ params, searchParams }: Props) {
   const { experimentId } = await params;
   const sp = await searchParams;
@@ -31,7 +33,7 @@ export default async function OutcomePage({ params, searchParams }: Props) {
   const back = `/marketing/experiments/${e.id}/results`;
   const header = (sub: string) => (
     <div className="ph">
-      <div className="ph-l"><span className="eyebrow">Desired outcome · {e.modelName}</span><h1 className="display d-m">{sub}</h1><p className="lede">{e.brief.split(/\n/)[0].slice(0, 120)}</p></div>
+      <div className="ph-l"><span className="eyebrow">Desired outcome · {e.modelName}</span><h1 className="display d-m">{sub}</h1><p className="lede">{lede(e.brief)}</p></div>
       <div className="ph-r"><Link className="btn ghost" href={back}>Back to results</Link></div>
     </div>
   );

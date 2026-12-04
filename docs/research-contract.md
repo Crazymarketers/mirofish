@@ -44,6 +44,9 @@ To add an engine: write the adapter in `modules/research/adapters/`, add it to `
 checks it returns a valid `ResearchResult`. An HTTP adapter maps onto the engine services' contract: `POST /runs`
 (createExperiment + run), `GET /runs/{id}` with the tenant header (getStatus, getResults).
 
+Optional: `ask(ref, personaIds | "all", question)` answers follow-up questions for persona chat after a run. It is only
+called from the job queue (operation `ask`), never while a request waits. Engines without it hide persona chat.
+
 ## The standard ResearchResult (`modules/research/types.ts`)
 
 Checked with `ResearchResultSchema` before anything is stored; an invalid answer fails the run.
@@ -58,6 +61,22 @@ Checked with `ResearchResultSchema` before anything is stored; an invalid answer
 - `buyerProfile`: industries, company size, locations, job titles, signals (for prospect search)
 - `evidence`: sources with http(s) links only
 - `runMetadata`: model, engine, engine commit, LLM model, persona count, rounds, tokens, cost, duration
+
+Optional fields (older results stay valid without them): per persona `segment`, `initialStance`, `reasoning` and
+`interview`; per recommendation `lever` (message, offer, price, feature, audience, timing) and `proposal`; and
+`opinionShift`, counts per stance for each round (2 to 20 entries; the Reaction model gives one per round).
+
+## Results, desired outcomes and persona chat
+
+Screens: `/marketing/experiments/[id]/results` (plus `/results/print` for the PDF export) and `/marketing/experiments/[id]/outcome`.
+Module calls: `resultsPage`, `followUp`, `recordExport`, `startOutcome`, `approveRound`, `stopOutcome`, `getOutcome`,
+`askPersonas`, `listChats`. Tables in migration 0036: `outcome_goals`, `outcome_rounds`, `outcome_variants`,
+`persona_chats`. A desired outcome tests one run per change, up to 3 changes a round, and stops when the target is met,
+when the best result gains under 2 points two rounds running, or at the plan's round limit (3 for now). Each round shows
+an "up to N credits" estimate and only runs when a marketing lead accepts it.
+
+Stand-ins in `modules/research/ports.ts` until the shared research layer and Marketing department land: credit estimates,
+plan round limit and budget check. Nothing is charged yet.
 
 ## Not built yet
 
