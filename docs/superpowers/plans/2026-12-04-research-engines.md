@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Pins: TinyTroupe `v0.7.0` = `a6244b358a1fe1c71bf751f7ba0f8dfa368ec5a4`; Concordia `v2.4.0` = `702998f57da71f87bf4e607abc1325ee51cca21f`; MiroFish engine `v0.1.2` = `985f89f49acbb44ee14d9d680682c741a44eeebe`; AgentSociety `agentsociety2` 2.12.0 = `e7186aad430e4c392b6d1c252120bffea8d9c900`.
+- Pins: TinyTroupe `v0.7.0` = `a6244b358a1fe1c71bf751f7ba0f8dfa368ec5a4`; Concordia `v2.4.0` = `702998f57da71f87bf4e607abc1325ee51cca21f`; MiroFish engine main = `7657031ac01184afe2cb220f5ee3545573b5e843` (ruling: v0.1.2 has no tests); AgentSociety `agentsociety2` 2.12.0 = `e7186aad430e4c392b6d1c252120bffea8d9c900`.
 - Never vendor `packages/agentsociety/agentsociety/commercial` or anything outside `packages/agentsociety2` (plus root `LICENSE`).
 - No MiroFish engine code outside `engines/mirofish`. Every changed MiroFish engine file gets a header `Modified by ProveAndLaunch, <date>: <what>` and a line in `engines/mirofish/CHANGES.md`.
 - Env vars exactly: `ENGINE_SERVICE_TOKEN`, `LLM_MODE` (`mock`|`local`|`live`, default `mock`), `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_EMBEDDING_MODEL`, `ZEP_API_KEY`, `RUN_MAX_TOKENS_DEFAULT` (default 20000), `LOG_LEVEL`.
