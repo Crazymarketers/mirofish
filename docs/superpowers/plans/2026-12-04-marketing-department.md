@@ -42,7 +42,7 @@ Helpers exported from `modules/identity/permissions.ts`:
 | `marketing.workspace` (open the workspace, Research, Experiments, Personas, Campaigns, Learning) | ✓ | ✓ | ✓ | |
 | `research.workspace` (run research; same key PR #31 uses) | ✓ | ✓ | ✓ | |
 | `marketing.submit` (send work for approval) | | ✓ | ✓ | |
-| `marketing.approve` (approve, reject with note, edit and approve) | ✓ * | ✓ | | |
+| `marketing.approve` (approve, reject with note, edit and approve) | ✓ | ✓ | | |
 | `marketing.budget.read` (see what's left) | ✓ | ✓ | ✓ | |
 | `marketing.budget.set` (monthly research credits) | ✓ | | | |
 | `marketing.insight` (aggregated sales outcomes) | ✓ | ✓ | ✓ | |
@@ -50,7 +50,7 @@ Helpers exported from `modules/identity/permissions.ts`:
 | `team.manage` (assign marketing lead / member / sales) | ✓ | | | |
 | `sales.workspace` | ✓ | | | ✓ |
 
-\* See open question A.
+Owners can always approve (decided 2026-12-04).
 
 Role assignment: owners can make anyone in their business a Marketing lead, Marketing member or Sales, and can have several
 leads. Owners can now invite Marketing lead and Marketing member, not only Sales. Self-change stays blocked in code and in the trigger.
@@ -63,7 +63,7 @@ leads. Owners can now invite Marketing lead and Marketing member, not only Sales
 - `marketing.approval_events`: append-only history of every submit, edit and decision (who, when, before/after payload hash).
   Plus an audit log entry in the same transaction for every decision.
 - Rules, enforced in the module **and** in the database:
-  - Members and leads submit. Leads (and owners, see A) decide.
+  - Members and leads submit. Leads and owners decide.
   - **Nobody decides their own submission.** Checked in code, and by a trigger that refuses `decided_by = submitted_by`.
   - Reject needs a note. Edit-and-approve stores the edited payload and keeps the original in history.
   - A decided item can't be decided again.
@@ -76,7 +76,7 @@ leads. Owners can now invite Marketing lead and Marketing member, not only Sales
   per month, written when research charges a run.
 - `budgetStatus(q, actor)` returns limit, spent, left this month. Members see it in the workspace header.
 - `checkRunBudget(q, actor, credits)` returns `ok` or `needs_approval`. A run that would go over creates an `over_budget_run`
-  approval instead of starting; once a lead approves, research may start it. A lead's own over-budget run follows open question A.
+  approval instead of starting; once a lead approves, research may start it. A lead's own over-budget run needs another lead or the owner.
 - No budget set means no cap (the business wallet is still the hard limit). Owner can set 0 to pause research spend.
 
 ### 3.4 Notifications
@@ -121,7 +121,7 @@ Written before code, run against real Postgres as `proveandlaunch_app`:
 - Permission matrix: every role × every permission above, including cross-business targets.
 - Role assignment: owner makes several leads; owner can't change own role; lead and member can't assign roles; super admin assigns owners.
 - Approvals: member submits; member can't approve anything (403); **member can't approve own work**; lead can't approve own work
-  (open question A); reject without note refused; edit-and-approve keeps original; can't decide twice; other business can't see or decide;
+  (decided: another lead or the owner); reject without note refused; edit-and-approve keeps original; can't decide twice; other business can't see or decide;
   every decision writes audit + history in the same transaction; DB trigger blocks self-decision even if code is bypassed.
 - Budget: owner sets, member can't set; member sees remaining; over-budget run becomes an approval; approved run proceeds.
 - Notifications: member told on approve and reject; lead gets inbox item; nobody reads someone else's notifications.
@@ -133,7 +133,6 @@ Then the standing audit (security, engineering, UX checklists), all unit tests a
 
 ## Open questions
 
-A. **Who approves a marketing lead's own work?** Recommended: another lead or the owner (no one approves their own work; owners
-   can always approve, so a business with one lead is never stuck). Alternative: a lead may approve their own work, logged as self-approved.
+A. Decided (Ajibola, 2026-12-04): a lead's own work is approved by another lead or the owner. Nobody approves their own work.
 B. Should the new marketing screens be drawn on the design canvas first (as was done for prospect search)? Default: build them from the
    existing components without new styling, and show screenshots in the PR.
