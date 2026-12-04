@@ -1,6 +1,8 @@
 import type { ModelType } from "./types";
 import type { EngineFactory, ResearchEngine } from "./contract";
 import { mockEngine } from "./adapters/mock";
+import { mirofishEngine } from "./adapters/mirofish";
+import { agentsocietyEngine } from "./adapters/agentsociety";
 
 /** Picks the engine adapter for each research model. Server-side only: which engine ran is never shown to a business. */
 
@@ -10,6 +12,8 @@ import { mockEngine } from "./adapters/mock";
  */
 export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
   mock: (o) => mockEngine(o),
+  mirofish: (o) => mirofishEngine(o),
+  agentsociety: (o) => agentsocietyEngine(o),
 };
 
 /** Which engine runs each research model. All four use the mock until the engine services are live. */

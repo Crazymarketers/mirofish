@@ -1,4 +1,5 @@
-import type { Audience, Inputs, ModelType, Stage, ResearchResultInput } from "./types";
+import type { Audience, ExperimentInputs, ModelType, Stage, ResearchResultInput } from "./types";
+import type { CountryFigures } from "./figures";
 
 /**
  * The one contract every research engine adapter implements, whether it is the mock below or, later, an HTTP client for
@@ -14,7 +15,7 @@ export interface ResearchEngine {
   readonly key: string;
   readonly modelTypes: readonly ModelType[];
   /** Sets the experiment up on the engine and returns the engine's own id for it. Nothing runs yet. */
-  createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: Inputs): Promise<string>;
+  createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: ExperimentInputs, ctx?: EngineContext): Promise<string>;
   /** Starts the run. Returns as soon as the engine has accepted it; the work happens on the engine. */
   run(ref: EngineRef): Promise<void>;
   getStatus(ref: EngineRef): Promise<EngineStatus>;
@@ -31,8 +32,20 @@ export type EngineStatus =
   | { status: "complete"; percent: 100 }
   | { status: "failed"; percent: number; error: string };
 
+/** What the background job adds for a run: public figures for Market, and the token cap from the cost estimate. */
+export type EngineContext = { figures?: CountryFigures[]; maxTokens?: number };
+
 /** The engine has no such experiment for this business. */
 export class EngineNotFound extends Error { constructor() { super("No such experiment on this engine"); } }
 
-export type EngineOptions = { now?: () => number };
+/** The engine service is reachable but not set up for this model (for example, no approved memory-graph service). Not retried. */
+export class EngineNotConfigured extends Error { constructor() { super("This research engine isn't set up"); } }
+
+/** now: a clock for tests. baseUrl, token and fetch: how an HTTP adapter reaches its engine service (defaults from env). */
+export type EngineOptions = {
+  now?: () => number;
+  baseUrl?: string;
+  token?: string;
+  fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+};
 export type EngineFactory = (o?: EngineOptions) => ResearchEngine;

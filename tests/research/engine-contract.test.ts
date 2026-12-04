@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { ENGINE_FACTORIES } from "@/modules/research/engine";
-import { EngineNotFound, type ResearchEngine } from "@/modules/research/contract";
+import { EngineNotFound, type EngineOptions, type ResearchEngine } from "@/modules/research/contract";
+import { fakeEngineOptions } from "../helpers/fake-engine";
 import {
   MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, MarketInputsSchema, ReactionInputsSchema, businessView, validateResult, ResearchResultSchema, runShape,
   type ExperimentInputs, type ModelType, type MarketInputs, type ReactionInputs,
@@ -50,10 +51,13 @@ async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId
   return { ref, seen };
 }
 
+/** HTTP adapters talk to a fake engine service; the mock needs nothing. */
+const optionsFor = (key: string): EngineOptions => (key === "mock" ? {} : fakeEngineOptions());
+
 for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
   describe(`research engine adapter: ${key}`, () => {
     const c = clock();
-    const engine = factory({ now: c.now });
+    const engine = factory({ now: c.now, ...optionsFor(key) });
 
     it("declares at least one research model, all of them real ones", () => {
       expect(engine.modelTypes.length).toBeGreaterThan(0);
