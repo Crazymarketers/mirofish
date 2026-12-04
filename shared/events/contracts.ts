@@ -95,6 +95,13 @@ export type EventPayloads = {
   "ai.suggestion_created": { suggestionId: string; leadId: string; kind: string };
   "ai.draft_approved": { suggestionId: string; leadId: string; kind: string };
   "ai.draft_rejected": { suggestionId: string; leadId: string; kind: string };
+  // Research (never the brief, audience or results in a payload: read them through the research module)
+  "research.experiment_created": { experimentId: string; modelType: string };
+  "research.experiment_queued": { experimentId: string };
+  /** A result is ready. The sales module can read its buyer profile with research.buyerProfileFor(). */
+  "research.experiment_completed": { experimentId: string; modelType: string; confidence: "low" | "medium" | "high" };
+  "research.experiment_failed": { experimentId: string };
+  "research.experiment_cancelled": { experimentId: string };
   // Privacy (never personal data in a payload)
   "privacy.opted_out": { source: "person" | "business" | "console" | "deletion"; added: number };
   "privacy.opt_out_removed": { optOutId: string };

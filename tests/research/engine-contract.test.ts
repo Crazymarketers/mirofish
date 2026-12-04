@@ -1,0 +1,166 @@
+import { describe, it, expect } from "vitest";
+import { randomUUID } from "node:crypto";
+import { ENGINE_FACTORIES } from "@/modules/research/engine";
+import { EngineNotFound, type ResearchEngine } from "@/modules/research/contract";
+import { MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, businessView, validateResult, ResearchResultSchema, type ModelType } from "@/modules/research/types";
+
+/**
+ * Every engine adapter must turn a brief into a valid standard ResearchResult, for every research model it supports,
+ * through the same steps the background job uses. New adapters are picked up from ENGINE_FACTORIES automatically.
+ */
+const audience = AudienceSchema.parse({
+  description: "Owners and office managers of independent dental clinics in Texas",
+  industries: ["Dental clinics"], companySizes: ["11–50"], locations: ["Texas"], jobTitles: ["Practice owner", "Office manager"],
+});
+const inputs = InputsSchema.parse({ options: ["$99 a month, cancel any time", "$899 a year, two months free"], personaCount: 12, rounds: 2 });
+const BRIEF = "We sell an AI receptionist that answers missed calls for dental clinics and books appointments straight into their calendar.";
+const ENGINE_NAMES = /tinytroupe|concordia|mirofish|agentsociety|\bmock\b/i;
+
+/** A clock the test moves by hand, so a run finishes without waiting. */
+function clock() { let t = Date.UTC(2026, 11, 4, 12); return { now: () => t, advance: (ms: number) => { t += ms; } }; }
+
+async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId: string, model: ModelType) {
+  const id = await e.createExperiment(tenantId, model, BRIEF, audience, inputs);
+  const ref = { tenantId, experimentId: id };
+  await e.run(ref);
+  const seen: { status: string; percent: number }[] = [];
+  for (let i = 0; i < 200; i++) {
+    const s = await e.getStatus(ref);
+    seen.push(s);
+    if (s.status === "complete" || s.status === "failed") break;
+    c.advance(5_000);
+  }
+  return { ref, seen };
+}
+
+for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
+  describe(`research engine adapter: ${key}`, () => {
+    const c = clock();
+    const engine = factory({ now: c.now });
+
+    it("declares at least one research model, all of them real ones", () => {
+      expect(engine.modelTypes.length).toBeGreaterThan(0);
+      for (const m of engine.modelTypes) expect(MODEL_TYPES).toContain(m);
+    });
+
+    for (const model of engine.modelTypes) {
+      it(`${model}: runs through its stages in order and returns a valid ResearchResult`, async () => {
+        const tenantId = randomUUID();
+        const { ref, seen } = await runToEnd(engine, c, tenantId, model);
+        expect(seen.at(-1)!.status).toBe("complete");
+        expect(seen.at(-1)!.percent).toBe(100);
+        // Never backwards: stage order and percent only go up.
+        for (let i = 1; i < seen.length; i++) {
+          expect(STATUSES.indexOf(seen[i].status as never)).toBeGreaterThanOrEqual(STATUSES.indexOf(seen[i - 1].status as never));
+          expect(seen[i].percent).toBeGreaterThanOrEqual(seen[i - 1].percent);
+        }
+        for (const s of seen) { expect(s.percent).toBeGreaterThanOrEqual(0); expect(s.percent).toBeLessThanOrEqual(100); }
+        expect(new Set(seen.map((s) => s.status)).size).toBeGreaterThan(2);
+
+        const raw = await engine.getResults(ref);
+        const v = validateResult(raw);
+        expect(v.ok ? [] : v.issues).toEqual([]);
+        const r = ResearchResultSchema.parse(raw);
+        expect(r.runMetadata.modelType).toBe(model);
+        expect(r.runMetadata.engine).toBe(engine.key);
+        expect(r.runMetadata.personaCount).toBe(inputs.personaCount);
+        // Scores are per option when options were given.
+        expect(r.scores.map((s) => s.label)).toEqual(expect.arrayContaining(inputs.options));
+        expect(r.scores.every((s) => s.kind === "option")).toBe(true);
+        expect(r.buyerProfile.jobTitles.length).toBeGreaterThan(0);
+      });
+    }
+
+    it("returns the same result for the same experiment every time", async () => {
+      const { ref } = await runToEnd(engine, c, randomUUID(), engine.modelTypes[0]);
+      expect(await engine.getResults(ref)).toEqual(await engine.getResults(ref));
+    });
+
+    it("scores per segment when no options are given", async () => {
+      const tenantId = randomUUID();
+      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
+      const ref = { tenantId, experimentId: id };
+      await engine.run(ref);
+      c.advance(3_600_000);
+      expect((await engine.getStatus(ref)).status).toBe("complete");
+      const r = ResearchResultSchema.parse(await engine.getResults(ref));
+      expect(r.scores.map((s) => s.kind)).toEqual(["segment", "segment"]);
+      expect(r.scores.map((s) => s.label)).toEqual(["Solo practices", "Groups of 3+ clinics"]);
+    });
+
+    it("answers not found when another business asks about the run", async () => {
+      const { ref } = await runToEnd(engine, c, randomUUID(), engine.modelTypes[0]);
+      const other = { ...ref, tenantId: randomUUID() };
+      await expect(engine.getStatus(other)).rejects.toBeInstanceOf(EngineNotFound);
+      await expect(engine.getResults(other)).rejects.toBeInstanceOf(EngineNotFound);
+      await expect(engine.run(other)).rejects.toBeInstanceOf(EngineNotFound);
+      await expect(engine.getStatus({ ...ref, experimentId: "nonsense" })).rejects.toBeInstanceOf(EngineNotFound);
+    });
+
+    it("refuses results before the run is complete", async () => {
+      const tenantId = randomUUID();
+      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, inputs);
+      await engine.run({ tenantId, experimentId: id });
+      await expect(engine.getResults({ tenantId, experimentId: id })).rejects.toThrow();
+    });
+
+    it("cancel is safe to call more than once and after the end", async () => {
+      const { ref } = await runToEnd(engine, c, randomUUID(), engine.modelTypes[0]);
+      await engine.cancel(ref);
+      await engine.cancel(ref);
+    });
+
+    it("what a business sees never names the engine, its commit, the LLM model or our cost", async () => {
+      const { ref } = await runToEnd(engine, c, randomUUID(), engine.modelTypes[0]);
+      const view = businessView(ResearchResultSchema.parse(await engine.getResults(ref)));
+      expect(view.runMetadata).not.toHaveProperty("engine");
+      expect(view.runMetadata).not.toHaveProperty("engineCommit");
+      expect(view.runMetadata).not.toHaveProperty("llmModel");
+      expect(view.runMetadata).not.toHaveProperty("cost");
+      expect(JSON.stringify(view)).not.toMatch(ENGINE_NAMES);
+    });
+  });
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type J = any;
+
+describe("ResearchResult validation", () => {
+  async function good() {
+    const c = clock();
+    const e = ENGINE_FACTORIES.mock({ now: c.now });
+    const { ref } = await runToEnd(e, c, randomUUID(), "buyer_panel");
+    return structuredClone(await e.getResults(ref)) as J;
+  }
+  const issues = (raw: unknown) => { const v = validateResult(raw); return v.ok ? [] : v.issues; };
+
+  it("accepts a good result", async () => { expect(issues(await good())).toEqual([]); });
+
+  it.each([
+    ["no verdict", (r: J) => { delete r.verdict; }],
+    ["a two-sentence verdict", (r: J) => { r.verdict = "It works. Mostly."; }],
+    ["confidence without reasons", (r: J) => { r.confidence.reasons = []; }],
+    ["an unknown confidence level", (r: J) => { r.confidence.level = "certain"; }],
+    ["a score over 100", (r: J) => { r.scores[0].score = 140; }],
+    ["no persona reactions", (r: J) => { r.personaReactions = []; }],
+    ["recommendations out of rank order", (r: J) => { r.recommendations.reverse(); r.recommendations[0].rank = 2; }],
+    ["objections with a gap in the ranking", (r: J) => { r.objections[0].rank = 3; }],
+    ["a javascript: evidence link", (r: J) => { r.evidence[0].url = "javascript:alert(1)"; }],
+    ["a buyer profile without job titles", (r: J) => { r.buyerProfile.jobTitles = []; }],
+    ["a company size range the wrong way round", (r: J) => { r.buyerProfile.companySize = { minEmployees: 50, maxEmployees: 10, label: "x" }; }],
+    ["tokens that don't add up", (r: J) => { r.runMetadata.tokens.total += 1; }],
+    ["no evidence", (r: J) => { r.evidence = []; }],
+    ["an unknown research model", (r: J) => { r.runMetadata.modelType = "astrology"; }],
+  ])("rejects %s", async (_label, spoil) => {
+    const r = await good();
+    spoil(r);
+    expect(issues(r).length).toBeGreaterThan(0);
+  });
+
+  it("strips control and direction-override characters an engine sends", async () => {
+    const r = await good();
+    r.personaReactions[0].quote = "Fine‮ by me\u0007";
+    const v = validateResult(r);
+    expect(v.ok && v.result.personaReactions[0].quote).toBe("Fine by me");
+  });
+});
