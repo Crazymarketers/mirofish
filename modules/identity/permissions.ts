@@ -26,6 +26,15 @@ const RULES = {
   "research.outcome.approve_round": ["cmo"],
   "research.chat": ["cmo"],
   "research.ad_copy.approve": ["cmo"],
+  // Marketing department keys (the Marketing department change renames cmo to marketing_lead / marketing_member).
+  /** Approve: send a buyer profile to sales, approve a research list and its playbook. */
+  "marketing.approve": ["owner", "cmo"],
+  /** Summarised sales insight and prediction accuracy. Aggregates only, never a single call, email or rep. */
+  "marketing.insight": ["owner", "cmo"],
+  /** Approved playbooks (objections, answers, messaging). Everyone in the business. */
+  "playbooks.read": ["owner", "cmo", "sales"],
+  /** Revenue influenced by research, credits spent and return. */
+  "research.owner_summary": ["owner"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof RULES;
