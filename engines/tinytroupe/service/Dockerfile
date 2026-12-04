@@ -12,6 +12,12 @@ COPY tinytroupe/upstream /app/upstream
 # --no-deps: the dependency list above is TinyTroupe's own, minus torch-pulling extras (see engine-deps.txt).
 RUN pip install --no-deps /app/upstream
 RUN mkdir -p /licenses/tinytroupe && cp /app/upstream/LICENSE /licenses/tinytroupe/LICENSE
+# Bake tiktoken's encodings into the image so token counting works without network access at run time.
+ENV TIKTOKEN_CACHE_DIR=/app/tiktoken-cache
+RUN --mount=type=secret,id=ca,required=false sh -c '[ -s /run/secrets/ca ] && export SSL_CERT_FILE=/run/secrets/ca REQUESTS_CA_BUNDLE=/run/secrets/ca; \
+    pip install -c /app/constraints.txt tiktoken && python -c "import tiktoken; [tiktoken.get_encoding(n) for n in (\"cl100k_base\", \"o200k_base\")]" \
+    || echo "tiktoken encodings not baked (download blocked); token estimates fall back to characters/4"' \
+    && mkdir -p /app/tiktoken-cache && chmod -R a+rX /app/tiktoken-cache
 
 # Runs TinyTroupe's own tests (Task 4 proof). Not used in production.
 FROM base AS proof
