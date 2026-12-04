@@ -6,7 +6,7 @@
 -- ---------- The provider row (super admin console only; businesses never see the name) ----------
 alter table integrations.providers drop constraint providers_category_check;
 alter table integrations.providers add constraint providers_category_check
-  check (category in ('signals','contacts','verification','voice','ai','payments','ads','research','outreach','email'));
+  check (category in ('signals','contacts','verification','voice','ai','payments','ads','research','outreach','calendar','email'));
 insert into integrations.providers(key, display_name, category, status, pillar, business_label, key_type, used_for, backup, sort)
 values ('Resend', 'Resend', 'email', 'connected', 'Platform', 'Account email', 'Platform key', 'Platform email only: invites, codes, password resets, security alerts and receipts. Never sales outreach.', 'None', 70)
 on conflict (key) do nothing;

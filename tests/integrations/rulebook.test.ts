@@ -13,6 +13,9 @@ import type { CallOpts, OutreachProvider } from "@/modules/integrations/ports";
 import { hashSubject, recordOptOut } from "@/modules/privacy";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
 import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
+import * as B from "@/modules/business/commands";
+import { startSignup } from "@/modules/identity/signup";
+import { setMailTransport } from "@/shared/mail/mailer";
 
 /**
  * The Rulebook check (docs/integration-rulebook.md, 2026-12-04), for every real provider adapter in the registry:
@@ -44,7 +47,8 @@ const sig = () => new AbortController().signal;
 const opts = (): CallOpts => ({ signal: sig(), token: "test-access-token", account: { clientId: null } });
 
 /** One representative call per provider, through its real adapter. */
-const CASES: { key: string; port: keyof AdapterDef["ports"]; op: string; call: (impl: Record<string, (...a: unknown[]) => Promise<unknown>>, o: CallOpts) => Promise<unknown> }[] = [
+type PortOrMail = keyof AdapterDef["ports"] | "mail";
+const CASES: { key: string; port: PortOrMail; op: string; call: (impl: Record<string, (...a: unknown[]) => Promise<unknown>>, o: CallOpts) => Promise<unknown> }[] = [
   { key: "Apollo", port: "data", op: "enrichContact", call: (a, o) => a.enrichContact("64a7ff0cc4dfae00013df1a5", o) },
   { key: "Lusha", port: "data", op: "enrichContact", call: (a, o) => a.enrichContact("64a7ff0cc4dfae00013df1a5", o, WHO) },
   { key: "treg", port: "data", op: "enrichContact", call: (a, o) => a.enrichContact("64a7ff0cc4dfae00013df1a5", o, WHO) },
@@ -54,10 +58,15 @@ const CASES: { key: string; port: keyof AdapterDef["ports"]; op: string; call: (
   { key: "RingCentral", port: "calling", op: "startCall", call: (a, o) => a.startCall({ to: "+15125550199", from: "+15125550100", record: false }, o) },
   { key: "GoogleCalendar", port: "calendar", op: "listBusy", call: (a, o) => a.listBusy({ from: "2026-12-07T09:00:00Z", to: "2026-12-07T17:00:00Z" }, o) },
   { key: "Microsoft365", port: "calendar", op: "listBusy", call: (a, o) => a.listBusy({ from: "2026-12-07T09:00:00Z", to: "2026-12-07T17:00:00Z" }, o) },
+  { key: "Resend", port: "mail", op: "sendEmail", call: (a, o) => a.send({ from: "ProveAndLaunch <no-reply@mail.example.com>", to: "owner@clinic.example", subject: "Test",
+    html: "<p>Test</p>", text: "Test", template: "invite", idempotencyKey: "invite:rulebook" }, o.signal) },
 ];
 
-const implFor = (key: string, port: keyof AdapterDef["ports"]) =>
-  getAdapter(key)!.ports[port]!({ apiKey: async () => "test-platform-key", http }) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+const implFor = (key: string, port: PortOrMail) => {
+  const def = getAdapter(key)!;
+  const deps = { apiKey: async () => "test-platform-key", http };
+  return (port === "mail" ? def.mail!(deps) : def.ports[port]!(deps)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+};
 const state = async (key: string) => (await db<{ breaker: string; failures: number; throttled_until: Date | null }>(`select s.breaker, s.failures, s.throttled_until
   from integrations.provider_state s join integrations.providers p on p.id = s.provider_id where p.key = $1`, [key]))[0];
 const reset = (key: string) => db(`update integrations.provider_state set breaker = 'closed', failures = 0, opened_at = null, window_start = now(), window_count = 0, throttled_until = null
@@ -66,7 +75,7 @@ const reset = (key: string) => db(`update integrations.provider_state set breake
 let t: string;
 const ctx = () => ({ tenantId: t, userId: null });
 const flags: Record<string, string | undefined> = {};
-const FLAGS = ["APOLLO_ADAPTER", "LUSHA_ADAPTER", "TREG_ADAPTER", "THEIRSTACK_ADAPTER", "SALESHANDY_ADAPTER", "TELNYX_ADAPTER", "RINGCENTRAL_ADAPTER", "GOOGLE_CALENDAR_ADAPTER", "MICROSOFT_CALENDAR_ADAPTER"];
+const FLAGS = ["RESEND_ADAPTER", "APOLLO_ADAPTER", "LUSHA_ADAPTER", "TREG_ADAPTER", "THEIRSTACK_ADAPTER", "SALESHANDY_ADAPTER", "TELNYX_ADAPTER", "RINGCENTRAL_ADAPTER", "GOOGLE_CALENDAR_ADAPTER", "MICROSOFT_CALENDAR_ADAPTER"];
 
 beforeAll(async () => {
   t = await makeTenant();
@@ -135,6 +144,7 @@ describe("a simulated outage, provider by provider", () => {
     expect(affectedBy("saleshandy")).toEqual(["Email sequences"]);
     expect(affectedBy("Telnyx")).toEqual(["Calls and texts"]);
     expect(affectedBy("GoogleCalendar")).toEqual(["Calendar booking"]);
+    expect(affectedBy("Resend")).toEqual(["Platform email"]);
   });
 });
 
@@ -227,5 +237,20 @@ describe("turning a provider off", () => {
       const r = await withTenant({ tenantId: t, userId: owner, role: "owner" }, (q) => invoke(q, "calling", "searchNumbers", [{ areaCode: "512", limit: 3 }]));
       expect(r.servedFrom).toBe("mock");
     } finally { process.env.TELNYX_ADAPTER = before; }
+  });
+});
+
+// ---------- Platform email down: people are told plainly ----------
+describe("platform email outage", () => {
+  afterAll(() => setMailTransport(null));
+  it("tells the owner the invite was saved but not emailed, and the person signing up that the code didn't go out", async () => {
+    setMailTransport(async () => { throw new ProviderError("server", "Resend answered 503"); });
+    const ownerId = await makeUser(t, "owner");
+    await db("update identity.tenants set seats = 50 where id = $1", [t]);
+    const r = await B.inviteMember({ userId: ownerId, tenantId: t, role: "owner" }, { ip: "203.0.113.20", userAgent: "vitest" },
+      { name: "Sam Rivera", email: `sam-${randomUUID().slice(0, 6)}@clinic.example`, role: "sales" });
+    expect(r).toMatchObject({ ok: true, message: "Invite saved, but the email couldn’t be sent just now. Use “Resend invite” in a few minutes." });
+    const s = await startSignup({ name: "Pat Lee", email: `pat-${randomUUID().slice(0, 6)}@clinic.example`, password: "a long sentence for a password 7", ip: `198.51.100.${Math.floor(Math.random() * 200)}` });
+    expect(s).toMatchObject({ status: "code_sent", mailFailed: true });
   });
 });
