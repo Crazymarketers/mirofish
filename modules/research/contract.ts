@@ -1,4 +1,4 @@
-import type { Audience, Inputs, ModelType, Stage, ResearchResultInput } from "./types";
+import type { Audience, ExperimentInputs, ModelType, Stage, ResearchResultInput } from "./types";
 
 /**
  * The one contract every research engine adapter implements, whether it is the mock below or, later, an HTTP client for
@@ -14,7 +14,7 @@ export interface ResearchEngine {
   readonly key: string;
   readonly modelTypes: readonly ModelType[];
   /** Sets the experiment up on the engine and returns the engine's own id for it. Nothing runs yet. */
-  createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: Inputs): Promise<string>;
+  createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: ExperimentInputs): Promise<string>;
   /** Starts the run. Returns as soon as the engine has accepted it; the work happens on the engine. */
   run(ref: EngineRef): Promise<void>;
   getStatus(ref: EngineRef): Promise<EngineStatus>;

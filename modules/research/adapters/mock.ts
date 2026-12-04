@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EngineNotFound, type EngineOptions, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
-import { MODEL_TYPES, MODEL_LABELS, type Audience, type Inputs, type ModelType, type ResearchResultInput, type Stage } from "../types";
+import { AD_DIMENSIONS, MODEL_TYPES, MODEL_LABELS, isAdTestInputs, type AdDimension, type AdGoal, type Audience, type ExperimentInputs, type ModelType, type ResearchResultInput, type Stage } from "../types";
+import { overallScore } from "../ad-test";
 
 /**
  * Demo engine: realistic made-up results in the standard ResearchResult shape, with no network, no LLM and no cost, so
@@ -19,12 +20,15 @@ export const MOCK_STAGES: Record<ModelType, readonly Stage[]> = {
   scenario_simulation: ["building_personas", "individual_evaluation", "adversarial_review", "interviews", "synthesising"],
   social_reaction: ["building_personas", "individual_evaluation", "group_discussion", "synthesising"],
   market_simulation: ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "synthesising"],
+  ad_test: ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"],
 };
 
 type State = {
   v: 1; t: string; m: ModelType; s: number; c: number;
   o: string[]; g: string[]; pc: number; r: number;
   a: { i: string[]; z: string[]; l: string[]; j: string[] };
+  /** Ad test only: the goal and each ad's id and format (names are in o). No ad copy is kept in the id. */
+  ad?: { g: AdGoal; ids: string[]; f: string[] };
 };
 
 const encode = (s: State) => "rx_" + Buffer.from(JSON.stringify(s)).toString("base64url");
@@ -152,6 +156,11 @@ function build(s: State, durationMs: number): ResearchResultInput {
   const topObjection = objections[0]?.label.toLowerCase() ?? "price";
 
   const prompt = s.pc * s.r * r.int(1400, 2200), completion = s.pc * s.r * r.int(350, 650);
+  const adTest = s.ad ? buildAdTest(s, r, segs) : undefined;
+  if (adTest) {
+    // One overall score per ad, the same numbers as the ad block.
+    for (const sc of scores) sc.score = Math.round(adTest.ads.find((x) => x.name === sc.label)?.overall ?? sc.score);
+  }
   return {
     verdict: `In this demo ${label}, "${plain(best.label)}" did best with a score of ${best.score} out of 100, mainly with ${plain(titles[0], 40).toLowerCase()}s in ${plain(where[0], 40)}.`,
     confidence: {
@@ -207,7 +216,47 @@ function build(s: State, durationMs: number): ResearchResultInput {
       cost: { amountCents: 0, currency: "USD" },
       durationMs,
     },
+    ...(adTest ? { adTest } : {}),
   };
+}
+
+const STRENGTHS = ["Stops the scroll with a clear promise", "Speaks to a pain the buyer feels today", "Easy to understand in two seconds",
+  "The offer feels low-risk", "Sounds like a business they would trust", "Stands apart from what competitors say"];
+const WEAKNESSES = ["The benefit is buried below the fold", "Feels generic next to competitors", "No proof behind the claim",
+  "The call to action is vague", "Too much text for a feed", "The offer is easy to forget"];
+const AD_OBJECTIONS = ["Sounds too good to be true", "Not clear what it costs", "I've seen this claim before", "Doesn't say who it's for", "Worried about the setup"];
+
+/** Demo ad block: seeded dimension scores, goal-weighted overall, rewrites of the top 3, a shortlist of 2 or 3. */
+function buildAdTest(s: State, r: ReturnType<typeof rng>, segs: string[]) {
+  const ad = s.ad!;
+  const scored = ad.ids.map((id, i) => {
+    const dims = Object.fromEntries(AD_DIMENSIONS.map((d) => [d, r.int(30, 92)])) as Record<AdDimension, number>;
+    return { adId: id, name: s.o[i], format: ad.f[i], dims, overall: overallScore(dims, ad.g), objectionRate: Math.round(r.int(10, 70)) / 100 };
+  }).sort((a, b) => b.overall - a.overall);
+  const ads = scored.map((x, i) => ({
+    rank: i + 1, adId: x.adId, name: plain(x.name, 80) || x.adId, overall: x.overall, dimensions: { ...x.dims, objectionRate: x.objectionRate },
+    strengths: r.shuffle(STRENGTHS).slice(0, 2), weaknesses: r.shuffle(WEAKNESSES).slice(0, 2), topObjections: r.shuffle(AD_OBJECTIONS).slice(0, 2),
+    movedInDiscussion: r.pick(["up", "down", "none"] as const),
+  }));
+  const top = ads.slice(0, Math.min(3, ads.length));
+  const rewrites = top.map((a) => ({
+    ofAdId: a.adId,
+    headline: `Demo rewrite of ${plain(a.name, 60)}: lead with the result, not the feature`,
+    body: "Demo rewrite: name the problem in the first line, add one number as proof, then a single clear action.",
+    cta: "See how it works",
+    whatChanged: [`Fixes the weakest point: ${a.weaknesses[0].toLowerCase()}`, `Answers "${a.topObjections[0]}"`],
+  }));
+  const metric = { clicks: "Click-through rate", sign_ups: "Sign-up rate", purchases: "Purchase rate" }[ad.g];
+  const shortlist = [
+    { adId: top[0].adId, why: "Highest overall score in the simulation.", hypothesis: `"${plain(top[0].name, 60)}" beats the others on ${metric.toLowerCase()}.`, successMetric: `${metric} over 1,000 impressions` },
+    { rewriteOf: top[0].adId, why: "The rewrite fixes the top ad's weakest point, so it tests whether that fix matters.", hypothesis: "The rewrite lifts results over the original.", successMetric: `${metric} over 1,000 impressions` },
+    ...(top[1] ? [{ adId: top[1].adId, why: "A different angle from the leader, so the test teaches you something either way.", hypothesis: `"${plain(top[1].name, 60)}" wins with a different segment.`, successMetric: `${metric} by segment` }] : []),
+  ];
+  const segmentDifferences = segs.slice(0, 4).map((g) => {
+    const order = r.shuffle(ads);
+    return { segment: g, bestAdId: order[0].adId, worstAdId: order[order.length - 1].adId, note: `Demo data: ${plain(g, 40)} reacted most to ${plain(order[0].name, 40)}.` };
+  });
+  return { goal: ad.g, ads, segmentDifferences, rewrites, shortlist };
 }
 
 export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): ResearchEngine {
@@ -222,14 +271,20 @@ export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): Res
   return {
     key: "mock",
     modelTypes: MODEL_TYPES,
-    async createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: Inputs) {
+    async createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: ExperimentInputs) {
       if (!MODEL_TYPES.includes(modelType)) throw new Error("Unknown research model");
+      if ((modelType === "ad_test") !== isAdTestInputs(inputs)) throw new Error("These inputs are for another research model");
       // Seeded by the brief plus a random part, so two runs of the same brief differ a little, like real simulations.
       const seed = createHash("sha256").update(brief).update(randomBytes(8)).digest().readUInt32BE(0);
-      return encode({
-        v: 1, t: tenantId, m: modelType, s: seed, c: now(), o: inputs.options, g: inputs.segments, pc: inputs.personaCount, r: inputs.rounds,
-        a: { i: audience.industries, z: audience.companySizes, l: audience.locations, j: audience.jobTitles },
-      });
+      const a = { i: audience.industries, z: audience.companySizes, l: audience.locations, j: audience.jobTitles };
+      if (isAdTestInputs(inputs)) {
+        return encode({
+          v: 1, t: tenantId, m: modelType, s: seed, c: now(), o: inputs.ads.map((x) => x.name), g: inputs.segments,
+          pc: inputs.personas?.length ?? inputs.personaCount, r: inputs.rounds, a,
+          ad: { g: inputs.goal, ids: inputs.ads.map((x) => x.id), f: inputs.ads.map((x) => x.format) },
+        });
+      }
+      return encode({ v: 1, t: tenantId, m: modelType, s: seed, c: now(), o: inputs.options, g: inputs.segments, pc: inputs.personaCount, r: inputs.rounds, a });
     },
     async run(ref) { decode(ref); },
     async getStatus(ref) { return status(decode(ref)); },

@@ -89,7 +89,8 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
-      metadata: { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, options: p.inputs.options.length } });
+      metadata: { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds,
+        ...(p.modelType === "ad_test" ? { ads: p.inputs.ads.length, images: p.inputs.ads.filter((x) => x.format === "image").length } : { options: p.inputs.options.length }) } });
     await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: p.modelType } });
     return ok({ experimentId: id }, "Experiment saved");
   });

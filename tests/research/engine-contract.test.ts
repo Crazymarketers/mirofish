@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { ENGINE_FACTORIES } from "@/modules/research/engine";
 import { EngineNotFound, type ResearchEngine } from "@/modules/research/contract";
-import { MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, businessView, validateResult, ResearchResultSchema, type ModelType } from "@/modules/research/types";
+import { MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, businessView, validateResult, ResearchResultSchema, type ExperimentInputs, type ModelType } from "@/modules/research/types";
+import { AD_TEST_INPUTS } from "../helpers/research-fixtures";
 
 /**
  * Every engine adapter must turn a brief into a valid standard ResearchResult, for every research model it supports,
@@ -14,13 +15,16 @@ const audience = AudienceSchema.parse({
 });
 const inputs = InputsSchema.parse({ options: ["$99 a month, cancel any time", "$899 a year, two months free"], personaCount: 12, rounds: 2 });
 const BRIEF = "We sell an AI receptionist that answers missed calls for dental clinics and books appointments straight into their calendar.";
+function inputsFor(model: ModelType): ExperimentInputs { return model === "ad_test" ? AD_TEST_INPUTS : inputs; }
+const labelsFor = (model: ModelType) => (model === "ad_test" ? AD_TEST_INPUTS.ads.map((a) => a.name) : inputs.options);
+const PANEL = MODEL_TYPES.filter((m) => m !== "ad_test");
 const ENGINE_NAMES = /tinytroupe|concordia|mirofish|agentsociety|\bmock\b/i;
 
 /** A clock the test moves by hand, so a run finishes without waiting. */
 function clock() { let t = Date.UTC(2026, 11, 4, 12); return { now: () => t, advance: (ms: number) => { t += ms; } }; }
 
 async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId: string, model: ModelType) {
-  const id = await e.createExperiment(tenantId, model, BRIEF, audience, inputs);
+  const id = await e.createExperiment(tenantId, model, BRIEF, audience, inputsFor(model));
   const ref = { tenantId, experimentId: id };
   await e.run(ref);
   const seen: { status: string; percent: number }[] = [];
@@ -63,11 +67,18 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
         const r = ResearchResultSchema.parse(raw);
         expect(r.runMetadata.modelType).toBe(model);
         expect(r.runMetadata.engine).toBe(engine.key);
-        expect(r.runMetadata.personaCount).toBe(inputs.personaCount);
-        // Scores are per option when options were given.
-        expect(r.scores.map((s) => s.label)).toEqual(expect.arrayContaining(inputs.options));
+        expect(r.runMetadata.personaCount).toBe(inputsFor(model).personaCount);
+        // Scores are per option (per ad for an Ad test) when options were given.
+        expect(r.scores.map((s) => s.label)).toEqual(expect.arrayContaining(labelsFor(model)));
         expect(r.scores.every((s) => s.kind === "option")).toBe(true);
         expect(r.buyerProfile.jobTitles.length).toBeGreaterThan(0);
+        if (model === "ad_test") {
+          expect(r.adTest!.ads.map((a) => a.adId).sort()).toEqual(AD_TEST_INPUTS.ads.map((a) => a.id).sort());
+          expect(r.adTest!.shortlist.length).toBeGreaterThanOrEqual(2);
+          expect(r.adTest!.shortlist.length).toBeLessThanOrEqual(3);
+          expect(r.adTest!.rewrites.length).toBeLessThanOrEqual(3);
+          expect(r.adTest!.goal).toBe("sign_ups");
+        } else expect(r.adTest).toBeUndefined();
       });
     }
 
@@ -76,9 +87,9 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
       expect(await engine.getResults(ref)).toEqual(await engine.getResults(ref));
     });
 
-    it("scores per segment when no options are given", async () => {
+    it.runIf(engine.modelTypes.some((m) => PANEL.includes(m)))("scores per segment when no options are given", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
+      const id = await engine.createExperiment(tenantId, engine.modelTypes.find((m) => PANEL.includes(m))!, BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
       const ref = { tenantId, experimentId: id };
       await engine.run(ref);
       c.advance(3_600_000);
@@ -99,7 +110,7 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
 
     it("refuses results before the run is complete", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, inputs);
+      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, inputsFor(engine.modelTypes[0]));
       await engine.run({ tenantId, experimentId: id });
       await expect(engine.getResults({ tenantId, experimentId: id })).rejects.toThrow();
     });
