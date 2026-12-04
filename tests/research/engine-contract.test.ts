@@ -2,7 +2,10 @@ import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { ENGINE_FACTORIES } from "@/modules/research/engine";
 import { EngineNotFound, type ResearchEngine } from "@/modules/research/contract";
-import { MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, businessView, validateResult, ResearchResultSchema, type ModelType } from "@/modules/research/types";
+import {
+  MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, MarketInputsSchema, ReactionInputsSchema, businessView, validateResult, ResearchResultSchema, runShape,
+  type ExperimentInputs, type ModelType, type MarketInputs, type ReactionInputs,
+} from "@/modules/research/types";
 
 /**
  * Every engine adapter must turn a brief into a valid standard ResearchResult, for every research model it supports,
@@ -13,6 +16,20 @@ const audience = AudienceSchema.parse({
   industries: ["Dental clinics"], companySizes: ["11–50"], locations: ["Texas"], jobTitles: ["Practice owner", "Office manager"],
 });
 const inputs = InputsSchema.parse({ options: ["$99 a month, cancel any time", "$899 a year, two months free"], personaCount: 12, rounds: 2 });
+const reactionInputs = ReactionInputsSchema.parse({
+  announcementType: "price_rise", rounds: 3, personaCount: 30,
+  stakeholders: [{ kind: "customers", label: "Existing clients", weight: "high" }, { kind: "employees", label: "Front-desk staff" }, { kind: "media", label: "Local press", weight: "low" }],
+  competitors: [{ name: "Smile Desk" }],
+  seedDocuments: [{ title: "Price letter", text: "Dear client, from March our plan costs more because..." }],
+});
+const marketInputs = MarketInputsSchema.parse({
+  product: { name: "Desk AI", category: "AI receptionist", sells: "b2b", price: { amount: 99, currency: "USD", period: "monthly" } },
+  markets: [{ name: "Texas", kind: "state", countryCode: "US" }, { name: "Kenya", kind: "country", countryCode: "KE" }, { name: "Ontario", kind: "state", countryCode: "CA" }],
+  personaCount: 20, horizonMonths: 12,
+});
+/** A valid input for every model, so each adapter is run through every model it supports. */
+export const SAMPLE_INPUTS: Record<ModelType, ExperimentInputs> = { buyer_panel: inputs, scenario_simulation: inputs, reaction: reactionInputs, market: marketInputs };
+const GENERIC: readonly ModelType[] = ["buyer_panel", "scenario_simulation"];
 const BRIEF = "We sell an AI receptionist that answers missed calls for dental clinics and books appointments straight into their calendar.";
 const ENGINE_NAMES = /tinytroupe|concordia|mirofish|agentsociety|\bmock\b/i;
 
@@ -20,7 +37,7 @@ const ENGINE_NAMES = /tinytroupe|concordia|mirofish|agentsociety|\bmock\b/i;
 function clock() { let t = Date.UTC(2026, 11, 4, 12); return { now: () => t, advance: (ms: number) => { t += ms; } }; }
 
 async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId: string, model: ModelType) {
-  const id = await e.createExperiment(tenantId, model, BRIEF, audience, inputs);
+  const id = await e.createExperiment(tenantId, model, BRIEF, audience, SAMPLE_INPUTS[model]);
   const ref = { tenantId, experimentId: id };
   await e.run(ref);
   const seen: { status: string; percent: number }[] = [];
@@ -63,11 +80,29 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
         const r = ResearchResultSchema.parse(raw);
         expect(r.runMetadata.modelType).toBe(model);
         expect(r.runMetadata.engine).toBe(engine.key);
-        expect(r.runMetadata.personaCount).toBe(inputs.personaCount);
-        // Scores are per option when options were given.
-        expect(r.scores.map((s) => s.label)).toEqual(expect.arrayContaining(inputs.options));
-        expect(r.scores.every((s) => s.kind === "option")).toBe(true);
-        expect(r.buyerProfile.jobTitles.length).toBeGreaterThan(0);
+        expect(r.runMetadata.personaCount).toBe(runShape(model, SAMPLE_INPUTS[model]).personaCount);
+        if (GENERIC.includes(model)) {
+          // Scores are per option when options were given.
+          expect(r.scores.map((s) => s.label)).toEqual(expect.arrayContaining(inputs.options));
+          expect(r.scores.every((s) => s.kind === "option")).toBe(true);
+          expect(r.buyerProfile!.jobTitles.length).toBeGreaterThan(0);
+        }
+        if (model === "reaction") {
+          const x = SAMPLE_INPUTS.reaction as ReactionInputs;
+          expect(r.buyerProfile).toBeNull();
+          expect(r.reaction!.groups.map((g) => g.label)).toEqual(x.stakeholders.map((g) => g.label));
+          expect(r.reaction!.timeline).toHaveLength(x.rounds + 1);
+          expect(r.scores.map((s) => s.label)).toEqual(x.stakeholders.map((g) => g.label));
+          expect(r.reaction!.competitorResponses.map((c) => c.competitor)).toEqual(["Smile Desk"]);
+        }
+        if (model === "market") {
+          const x = SAMPLE_INPUTS.market as MarketInputs;
+          expect(r.market!.markets.map((m) => m.name).sort()).toEqual(x.markets.map((m) => m.name).sort());
+          expect(r.market!.markets.map((m) => m.rank)).toEqual([1, 2, 3]);
+          expect(r.market!.horizonMonths).toBe(12);
+          for (const m of r.market!.markets) expect(m.reasons.length).toBeGreaterThan(0);
+          expect(r.buyerProfile!.locations.length).toBeGreaterThan(0);
+        }
       });
     }
 
@@ -76,9 +111,10 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
       expect(await engine.getResults(ref)).toEqual(await engine.getResults(ref));
     });
 
-    it("scores per segment when no options are given", async () => {
+    const generic = engine.modelTypes.find((m) => GENERIC.includes(m));
+    it.skipIf(!generic)("scores per segment when no options are given", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
+      const id = await engine.createExperiment(tenantId, generic!, BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
       const ref = { tenantId, experimentId: id };
       await engine.run(ref);
       c.advance(3_600_000);
@@ -99,7 +135,7 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
 
     it("refuses results before the run is complete", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, inputs);
+      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, SAMPLE_INPUTS[engine.modelTypes[0]]);
       await engine.run({ tenantId, experimentId: id });
       await expect(engine.getResults({ tenantId, experimentId: id })).rejects.toThrow();
     });
@@ -162,5 +198,36 @@ describe("ResearchResult validation", () => {
     r.personaReactions[0].quote = "Fine‮ by me\u0007";
     const v = validateResult(r);
     expect(v.ok && v.result.personaReactions[0].quote).toBe("Fine by me");
+  });
+});
+
+describe("mock engine: Reaction and Market", () => {
+  it("never claims a figure-based reason: demo market reasons are all AI judgement", async () => {
+    const c = clock();
+    const e = ENGINE_FACTORIES.mock({ now: c.now });
+    const { ref } = await runToEnd(e, c, randomUUID(), "market");
+    const r = ResearchResultSchema.parse(await e.getResults(ref));
+    const bases = r.market!.markets.flatMap((m) => [...m.reasons.map((x) => x.basis), ...Object.values(m.dimensions).map((d) => d.basis), ...m.economicRisks.map((x) => x.basis)]);
+    expect(new Set(bases)).toEqual(new Set(["ai_judgement"]));
+    expect(r.market!.markets.every((m) => m.figures.length === 0)).toBe(true);
+    expect(r.confidence.level).toBe("low");
+  });
+
+  it("has no buyer profile for a consumer product", async () => {
+    const c = clock();
+    const e = ENGINE_FACTORIES.mock({ now: c.now });
+    const b2c = MarketInputsSchema.parse({ ...marketInputs, product: { ...marketInputs.product, sells: "b2c" } });
+    const tenantId = randomUUID();
+    const id = await e.createExperiment(tenantId, "market", BRIEF, audience, b2c);
+    c.advance(3_600_000);
+    const r = ResearchResultSchema.parse(await e.getResults({ tenantId, experimentId: id }));
+    expect(r.buyerProfile).toBeNull();
+  });
+
+  it("keeps the engine id small: seed documents are not carried in it", async () => {
+    const e = ENGINE_FACTORIES.mock();
+    const big = ReactionInputsSchema.parse({ ...reactionInputs, seedDocuments: [{ title: "Long", text: "x".repeat(20_000) }] });
+    const id = await e.createExperiment(randomUUID(), "reaction", BRIEF, audience, big);
+    expect(id.length).toBeLessThan(4000);
   });
 });

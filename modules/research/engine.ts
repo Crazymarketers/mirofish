@@ -13,7 +13,7 @@ export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
 };
 
 /** Which engine runs each research model. All four use the mock until the engine services are live. */
-const ROUTES: Record<ModelType, string> = { buyer_panel: "mock", scenario_simulation: "mock", social_reaction: "mock", market_simulation: "mock" };
+const ROUTES: Record<ModelType, string> = { buyer_panel: "mock", scenario_simulation: "mock", reaction: "mock", market: "mock" };
 
 const engines = new Map<string, ResearchEngine>();
 let override: ResearchEngine | null = null;
