@@ -13,6 +13,7 @@ import { hitOf, normaliseCompanies, normaliseContact, type Contact } from "./mod
 import { findStored, storeRecord } from "./store";
 import { recordLookup } from "./ledger";
 import { servesTenant } from "./catalog";
+import { planSearches, rankCompanies, type BuyerProfile } from "./profile-search";
 import { parseRoute } from "./call";
 
 export { ProviderUnavailable } from "./contract";
@@ -415,4 +416,36 @@ export async function research(q: Queryable, ask: ResearchAsk): Promise<Research
     } catch (e) { if (!(e instanceof ProviderError)) throw e; }
   }
   throw new ProviderUnavailable("research");
+}
+
+// ---------- Research buyer profiles → prospect searches ----------
+
+export { mapIndustry, mapLocation, mapSize, planSearches, type BuyerProfile } from "./profile-search";
+export type ProfileSearchResult = { companies: Sourced<CompanyHit>[]; signalRefs: string[]; unmatched: string[]; signals: "used" | "not_available" | "none"; searches: number };
+
+/**
+ * A research buyer profile becomes prospect searches (industry × place × size band), run cache-first through findCompanies.
+ * Hiring signals go to the signals source only where this business may use it (TheirStack's tenant allowlist); with live
+ * contact data on and no signals source, signal searches are skipped rather than mixed with demo data. No reveals happen.
+ */
+export async function searchForProfile(q: Queryable, profile: BuyerProfile, opts: { maxCompanies?: number } = {}): Promise<ProfileSearchResult> {
+  const plan = planSearches(profile);
+  const live = (await liveChain(q)).length > 0;
+  const sigOk = (await allowed(q, await signalChain(q))).length > 0 || !live;
+  const run = async (fs: CompanyFilters[]) => {
+    const out: Sourced<CompanyHit>[] = [];
+    let failed = 0;
+    for (const f of fs) {
+      try { out.push(...await findCompanies(q, f)); } catch (e) { if (e instanceof ProviderUnavailable) failed++; else throw e; }
+    }
+    if (fs.length && failed === fs.length) throw new ProviderUnavailable("search");
+    return out;
+  };
+  const base = await run(plan.searches);
+  const signal = plan.signalSearches.length && sigOk ? await run(plan.signalSearches).catch((e) => { if (e instanceof ProviderUnavailable) return []; throw e; }) : [];
+  const { companies, signalRefs } = rankCompanies(base, signal, opts.maxCompanies ?? 50);
+  return {
+    companies, signalRefs: [...signalRefs], unmatched: plan.unmatched, searches: plan.searches.length + (sigOk ? plan.signalSearches.length : 0),
+    signals: !plan.signalSearches.length ? "none" : sigOk ? "used" : "not_available",
+  };
 }

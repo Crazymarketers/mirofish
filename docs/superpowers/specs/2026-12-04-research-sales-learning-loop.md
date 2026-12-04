@@ -1,4 +1,4 @@
-# Research → sales → learning loop (design, waiting on approval)
+# Research → sales → learning loop (approved 2026-12-04, built)
 
 Thread "Connect research to sales and learning", 2026-12-04. Built on the research module branch (PR 31). "CMO" below means the marketing lead (the Marketing department thread is renaming the role); every check uses a permission name, not a role, so the rename is a one-line change.
 
@@ -100,3 +100,13 @@ Uses the Marketing department thread's permissions (roles owner | marketing_lead
 ## Not in this build
 
 Meta/Google publishing, transcript and email-reply objection mining, AI phrase classification, cross-tenant anonymised accuracy for the console, screens owned by other threads.
+
+## As built (changes from the design above)
+
+- **Sending twice:** research records `sent_to_sales_at` on the experiment and refuses a second send ("already sent"). An experiment with no buyer profile (Reaction runs, B2C Market runs) is refused with "This experiment found no buyers to send to sales."; `hasBuyerProfile()` tells screens whether to show the button.
+- **Ad copy approval** goes through the Marketing department's approvals inbox, events only: ads publishes `ad.draft_created { draftId, experimentId, optionLabel, submittedBy }`; the inbox publishes `marketing.approval_decided` (with `editedPayload` for edited copy); ads applies it. Ads never approves on its own.
+- **Leads** from an approved research list get `source = 'research'` and the experiment id when a rep makes them. `lead.created` on such a lead becomes signal kind `lead_added`, so the funnel counts leads nobody has contacted yet.
+- **Real objections** come from the rep's note on the tagged activity; categories (price, timing, fit, trust, competitor, authority, need, other) by keyword rules in `modules/learning/categories.ts`.
+- **Per-segment accuracy** is stored for the top objection where one segment alone has 20+ contacted leads.
+- **Credits spent** in the owner summary are the billing ledger's research and reveal operations since the first experiment, so the return is a floor.
+- **Screens** are not part of this change: the research screens thread adds "Send buyer profile to sales", the Marketing department's Approvals and Playbooks screens use the sales functions, and the Learning area and results threads build on the learning functions.
