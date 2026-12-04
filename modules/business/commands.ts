@@ -14,6 +14,7 @@ import { okEmail } from "@/modules/identity/signup";
 import * as Dir from "@/modules/identity/directory";
 import * as Billing from "@/modules/billing/accounts";
 import * as Pay from "@/modules/billing/stripe";
+import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
 import { priceBook } from "@/modules/admin/console";
 import { reassignOpenLeads } from "@/modules/sales";
 import { getBranding, saveBranding } from "./settings";
@@ -36,6 +37,7 @@ async function run(actor: Actor, perm: Permission, fn: (q: Queryable, tenantId: 
     if (e instanceof UserError) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
     if (e instanceof Pay.NotConnected) return { ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask ProveAndLaunch to connect them." };
+    if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
     throw e;
   }
 }
@@ -61,6 +63,7 @@ async function member(q: Queryable, tenantId: string, id: string) {
 export function inviteMember(actor: Actor, meta: Meta, input: { name: string; email: string; role: "sales" }) {
   let mailOut: (() => Promise<void>) | null = null;
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const name = String(input.name ?? "").trim().slice(0, 200);
     const email = String(input.email ?? "").trim().toLowerCase();
     if (!name) refuse("Enter their full name.", "name");
@@ -85,6 +88,7 @@ export function inviteMember(actor: Actor, meta: Meta, input: { name: string; em
 export function resendInvite(actor: Actor, meta: Meta, input: { id: string }) {
   let mailOut: (() => Promise<void>) | null = null;
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const inv = await Dir.getInvitation(q, Id.parse(input.id));
     if (!inv || inv.tenantId !== tenantId) refuse("That invite no longer exists.");
     const token = newToken();
@@ -143,6 +147,7 @@ export function removeMember(actor: Actor, meta: Meta, input: { id: string; move
 
 export function restoreMember(actor: Actor, meta: Meta, input: { id: string }) {
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const id = Id.parse(input.id);
     const inv = await Dir.getInvitation(q, id);
     if (inv && inv.tenantId === tenantId) {
@@ -183,6 +188,7 @@ const LABEL: Record<keyof SettingsPatch, string> = { name: "Name", website: "Web
 
 export function saveSettings(actor: Actor, meta: Meta, patch: SettingsPatch) {
   return run(actor, "business.settings", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const keys = (Object.keys(LABEL) as (keyof SettingsPatch)[]).filter((k) => patch[k] !== undefined);
     if (!keys.length) refuse("Nothing changed.");
     const v = Object.fromEntries(keys.map((k) => [k, String(patch[k]).trim()])) as SettingsPatch;
@@ -289,6 +295,17 @@ export function startCheckout(actor: Actor, meta: Meta, input: { kind: "card" } 
     const cents = Math.round(credits * (await priceBook(q)).unit * 100);
     await log(q, meta, { action: "credits.checkout_started", targetType: "business", targetId: tenantId, field: "Credits", after: num(credits), label: `Started buying ${num(credits)} credits` });
     return ok("Opening the secure payment page", { url: await Pay.startCreditCheckout(q, tenantId, actor.userId, who, credits, cents) });
+  });
+}
+
+/** Stripe's customer portal: card, invoices and billing details. Works while the account is read-only, so an owner can always pay. */
+export function openPortal(actor: Actor, meta: Meta) {
+  return run(actor, "billing.manage", async (q, tenantId) => {
+    if (!Pay.stripeConnected()) throw new Pay.NotConnected();
+    const p = (await Dir.getProfile(q, tenantId))!;
+    const url = await Pay.startPortal(q, tenantId, { business: p.name, email: (await Dir.userEmail(q, actor.userId)) ?? "" });
+    await log(q, meta, { action: "billing.portal_opened", targetType: "business", targetId: tenantId, label: "Opened the billing portal" });
+    return ok("Opening your billing portal", { url });
   });
 }
 

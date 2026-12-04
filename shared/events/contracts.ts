@@ -29,6 +29,7 @@ export type EventPayloads = {
   "credits.purchased": { businessId: string; credits: number; amountCents: number };
   "billing.card_updated": { businessId: string; last4: string };
   "billing.payment_failed": { businessId: string; amountCents: number };
+  "billing.subscription_changed": { businessId: string; status: string };
   "integration.status_changed": { providerKey: string; from: string; to: string };
   "integration.key_rotated": { providerKey: string; last4: string };
   "integration.connected": { providerKey: string };

@@ -99,7 +99,7 @@ export async function buyNumber(q: Queryable, actor: Actor, p: { e164: string; c
   const row = (await q.query<Row>(`insert into integrations.phone_numbers(tenant_id, provider_key, external_id, e164, locality, status, texting, monthly_credits, next_charge_at, ordered_by)
     values ($1,$2,$3,$4,'',$5,'unregistered',$6, now() + interval '1 month', $7) returning *`,
     [tenantId, r.providerKey, r.value.orderId.slice(0, 200), p.e164, r.value.status === "success" ? "active" : "ordering", price, actor.userId])).rows[0];
-  if (price) await Ledger.addEntry(q, { tenantId, delta: -price, reason: `Phone number ${p.e164.slice(-4).padStart(8, "•")}: first month`, kind: "usage", actorUserId: actor.userId });
+  if (price) await Ledger.addEntry(q, { tenantId, delta: -price, reason: `Phone number ${p.e164.slice(-4).padStart(8, "•")}: first month`, kind: "usage", actorUserId: actor.userId, op: "number", units: 1 });
   if (reg?.status === "approved" && reg.campaign_id) await assignToCampaign(q, row.id, p.e164, reg.campaign_id);
   await publish(q, { type: "phone_number.provisioned", payload: { numberId: row.id, credits: price } });
   await audit(q, { action: "phone_number.bought", targetType: "phone_number", targetId: row.id, metadata: { last4: p.e164.slice(-4), credits: price } });
@@ -146,7 +146,7 @@ export async function chargeDueNumbers(max = 200): Promise<{ charged: number; su
       if (!n) return null;
       const price = await priceOf(q, "number");
       if ((await Ledger.balance(q, d.tenant_id)) >= price) {
-        if (price) await Ledger.addEntry(q, { tenantId: d.tenant_id, delta: -price, reason: `Phone number ${n.e164.slice(-4).padStart(8, "•")}: monthly`, kind: "usage", actorUserId: null });
+        if (price) await Ledger.addEntry(q, { tenantId: d.tenant_id, delta: -price, reason: `Phone number ${n.e164.slice(-4).padStart(8, "•")}: monthly`, kind: "usage", actorUserId: null, op: "number", units: 1 });
         await q.query("update integrations.phone_numbers set status = 'active', monthly_credits = $2, next_charge_at = greatest(next_charge_at, now() - interval '1 month') + interval '1 month' where id = $1", [n.id, price]);
         return "charged";
       }

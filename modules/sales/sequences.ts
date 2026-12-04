@@ -7,7 +7,7 @@ import { registerConsumer } from "@/shared/events/consume";
 import type { DeliveredEvent } from "@/shared/events/contracts";
 import { isOptedOut, recordOptOut } from "@/modules/privacy";
 import { outreach, OutreachRefused, ProviderError, ProviderUnavailable, type Enrolment, type OutreachStatus, type SequenceReadiness } from "@/modules/integrations";
-import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
+import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result, writable } from "./common";
 import { ownLead } from "./leads";
 import * as R from "./repo";
 
@@ -134,6 +134,7 @@ async function startOne(c: Ctx, meta: Meta, leadId: string, sequenceId: string):
 /** Puts one lead in a sequence after the rep confirmed the sending limits and the unsubscribe rule. */
 export function startSequence(actor: Actor, meta: Meta, input: z.input<typeof Start>): Promise<Result<undefined>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const s = Start.parse(input);
     const e = await startOne(c, meta, s.leadId, s.sequenceId);
     return ok(undefined, `Added to “${e.sequenceName}”. The first email goes out on the sequence’s schedule.`);
@@ -150,6 +151,7 @@ export const LIST_BATCH = 25;
 export function startSequenceForList(actor: Actor, meta: Meta, input: { listId: string; sequenceId: string; confirmed: true }):
   Promise<Result<{ added: number; skipped: number; remaining: number }>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const listId = Id("That list no longer exists.").parse(input.listId);
     const s = Start.omit({ leadId: true }).parse({ sequenceId: input.sequenceId, confirmed: input.confirmed });
     const list = await R.getList(c.q, c.tenantId, listId);

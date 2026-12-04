@@ -4,12 +4,10 @@ import type { Actor } from "@/modules/identity/permissions";
 import * as Data from "@/modules/integrations/prospects";
 import type { CompanyFilters, CompanyHit } from "@/modules/integrations/prospects";
 import * as Ledger from "@/modules/billing/ledger";
-import { getAccount } from "@/modules/billing/accounts";
 import { priceBook } from "@/modules/admin/console";
-import { PAYMENT_GRACE_DAYS } from "@/modules/business/options";
 import { publish } from "@/shared/events/outbox";
 import { isOptedOut } from "@/modules/privacy/optouts";
-import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
+import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result, writable } from "./common";
 import * as R from "./repo";
 
 /** Prospect contact details are re-checked after this long (cache-first). */
@@ -20,6 +18,7 @@ export type CompanyRow = R.CompanyRow & { inList: boolean; isLead: boolean };
 /** Search through the integrations contract, cache the companies for this business, and leave out opt-outs. */
 export function searchCompanies(actor: Actor, filters: CompanyFilters): Promise<Result<CompanyRow[]>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const hits = await Data.findCompanies(c.q, filters);
     const blocked = await R.suppressedValues(c.q, c.tenantId);
     const keep = hits.filter((h) => !h.website || !blocked.has(h.website.toLowerCase()));
@@ -52,11 +51,9 @@ export function companyDetail(actor: Actor, companyId: string, opts: { refresh?:
   });
 }
 
-/** Spending stops when the business is out of credits, or a payment has been overdue past the grace period. */
+/** Spending stops when the account is read-only after an unpaid bill, or the business is out of credits. */
 async function assertCanSpend(c: Ctx, credits: number) {
-  const acct = await getAccount(c.q, c.tenantId);
-  if (acct.paymentFailedAt && acct.paymentFailedAt < new Date(Date.now() - PAYMENT_GRACE_DAYS * 86400000))
-    refuse("A payment is overdue, so new lookups are paused. Ask your owner to update the card.");
+  await writable(c);
   if ((await Ledger.balance(c.q, c.tenantId)) < credits) refuse("Your business is out of credits. Ask your owner to top up.");
 }
 
@@ -92,7 +89,7 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     const charged = verified ? price : 0;
     await R.saveReveal(c.q, c.tenantId, p.id, { email, phone: verified ? r?.phone ?? null : null, verified, by: c.userId,
       name: r?.name ?? null, source: r?.source, retrievedAt: r?.retrievedAt, verifiedAt: verified ? r?.verifiedAt ?? new Date().toISOString() : null });
-    if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Contact lookup: ${p.name}`, kind: "usage", actorUserId: c.userId });
+    if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Contact lookup: ${p.name}`, kind: "usage", actorUserId: c.userId, op: "lookup", units: 1 });
     await log(c, meta, { action: "prospect.revealed", targetType: "contact", targetId: p.id, label: `Revealed contact details for ${p.name}`, field: "Credits", after: String(charged) });
     if (optedOut) return ok({ id: p.id, email: null, phone: null, verified: false, charged: 0 }, `${p.name} has asked not to be contacted, so their details stay hidden. Nothing was charged.`);
     return ok({ id: p.id, email, phone: verified ? r?.phone ?? null : null, verified, charged }, verified ? `Contact details revealed for ${p.name}` : `No verified email for ${p.name}. Nothing was charged.`);
@@ -112,6 +109,7 @@ const AddInput = z.object({
 /** Adds people (or whole companies) to an existing list or a new one. Adding someone twice does nothing. */
 export function addToList(actor: Actor, meta: Meta, input: z.input<typeof AddInput>): Promise<Result<{ listId: string; added: number }>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const i = AddInput.parse(input);
     if (!i.listId && !i.newList) refuse("Pick a list or name a new one.", "newList");
     if (!i.contactIds.length && !i.companyIds.length) refuse("Pick at least one person or company.");

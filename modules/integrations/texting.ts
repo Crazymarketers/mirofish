@@ -73,7 +73,7 @@ export async function sendBusinessText(q: Queryable, p: { leadId: string; userId
     values ($1,$2,$3,$4,$5,'outbound',$6,$7,$8,'pending','sent',$9,$10) returning id`,
     [tenantId, p.leadId, p.userId, r.providerKey, r.value.messageId.slice(0, 200), number.id, hashSubject("phone", p.to), maskPhone(p.to), Math.min(r.value.segments || segments, 20), charged])).rows[0];
   await q.query("update integrations.texts set body_ct = $2 where id = $1", [row.id, encryptForTenant(body, tenantId, `${row.id}:text`)]);
-  if (charged) await Ledger.addEntry(q, { tenantId, delta: -charged, reason: `Text, ${segments} part${segments === 1 ? "" : "s"} (${maskPhone(p.to)})`, kind: "usage", actorUserId: p.userId });
+  if (charged) await Ledger.addEntry(q, { tenantId, delta: -charged, reason: `Text, ${segments} part${segments === 1 ? "" : "s"} (${maskPhone(p.to)})`, kind: "usage", actorUserId: p.userId, op: "sms", units: segments });
   await publish(q, { type: "text.sent", payload: { textId: row.id, leadId: p.leadId } });
   return { textId: row.id, segments, credits: charged };
 }

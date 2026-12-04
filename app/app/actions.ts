@@ -33,6 +33,7 @@ export async function requestClosing(i: Parameters<typeof C.requestClosing>[2]) 
 export async function changePlan(i: Parameters<typeof C.changePlan>[2]) { return action("billing.manage", C.changePlan, i); }
 export async function startCheckout(i: Parameters<typeof C.startCheckout>[2]) { return action("billing.manage", C.startCheckout, i); }
 export async function confirmCheckout(i: Parameters<typeof C.confirmCheckout>[2]) { return action("billing.manage", C.confirmCheckout, i); }
+export async function openPortal() { return action("billing.manage", (a, m) => C.openPortal(a, m), undefined); }
 
 // Company settings → Connections: the business's own email sequence account. The key goes straight to the server,
 // is checked with the service, stored encrypted for this business only, and is never sent back to the browser.

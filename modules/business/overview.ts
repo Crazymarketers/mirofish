@@ -4,6 +4,7 @@ import * as Dir from "@/modules/identity/directory";
 import * as Ledger from "@/modules/billing/ledger";
 import * as Billing from "@/modules/billing/accounts";
 import { stripeConnected } from "@/modules/billing/stripe";
+import { standing } from "@/modules/billing/standing";
 import { actionLabel, priceBook, type PriceBook } from "@/modules/admin/console";
 import { getBranding } from "./settings";
 import { CREDIT_PACKS } from "./options";
@@ -15,7 +16,8 @@ import { CREDIT_PACKS } from "./options";
 
 export async function shell(q: Queryable, tenantId: string, userId: string) {
   const p = (await Dir.getProfile(q, tenantId))!;
-  return { business: p.name, me: (await Dir.userNames(q, [userId])).get(userId) ?? "", credits: await Ledger.balance(q, tenantId) };
+  return { business: p.name, me: (await Dir.userNames(q, [userId])).get(userId) ?? "", credits: await Ledger.balance(q, tenantId),
+    readOnly: (await standing(q, tenantId)).state === "read_only" };
 }
 
 const usedThisMonth = (q: Queryable, tenantId: string) => {
@@ -37,7 +39,7 @@ export async function dashboard(q: Queryable, tenantId: string, userId: string) 
     planName: plan?.name ?? "Starter",
     planChosen: !!acct.planChosenAt,
     trialEndsAt: acct.trialEndsAt,
-    paymentFailedAt: acct.paymentFailedAt,
+    paymentFailedAt: acct.paymentFailedAt, standing: await standing(q, tenantId),
     requireMfa: p.requireMfa,
     noMfa: people.filter((u) => u.status === "active" && !u.mfa && u.role !== "owner").map((u) => ({ id: u.id, name: u.name })),
     invites: invites.map((i) => ({ id: i.id, name: i.name, role: i.role })),
@@ -97,7 +99,10 @@ export async function billing(q: Queryable, tenantId: string) {
     connected: stripeConnected(), plan, unit: pb.unit, used, usedMoney: used * pb.unit, credits, seats, seatLimit: t.seats,
     daysLeft: last30 > 0 ? Math.round(credits / (last30 / 30)) : null,
     trialEndsAt: trial, renewsOn: t.renewsOn, card: acct.cardLast4 ? { brand: acct.cardBrand ?? "Card", last4: acct.cardLast4 } : null,
-    paymentFailedAt: acct.paymentFailedAt, failedAmountCents: acct.failedAmountCents,
+    paymentFailedAt: acct.paymentFailedAt, failedAmountCents: acct.failedAmountCents, standing: await standing(q, tenantId),
+    periodEnd: acct.currentPeriodEnd, hasCustomer: !!acct.stripeCustomerId,
+    usage: (await Ledger.usageByOp(q, tenantId, new Date(now.getFullYear(), now.getMonth(), 1), new Date(now.getFullYear(), now.getMonth() + 1, 1)))
+      .map((u) => ({ ...Ledger.usageKind(u.op), op: u.op, count: u.units, credits: u.credits })),
     invoices: await Billing.listInvoices(q, tenantId),
   };
 }
@@ -137,7 +142,7 @@ export type ActivityRow = { id: string; at: Date; who: string; action: string; d
 const PLATFORM_VISIBLE = ["business.suspended", "business.reactivated", "business.deletion_started", "business.restored", "plan.changed", "seats.changed",
   "credits.added", "credits.corrected", "credits.refunded", "credits.promo_added", "credits.purchased", "owner.changed", "product.turned_on", "product.turned_off",
   "support_access.requested", "support_access.approved", "support_access.opened", "support_access.ended", "support_access.cancelled",
-  "billing.payment_failed", "billing.card_updated"];
+  "billing.payment_failed", "billing.card_updated", "billing.subscription_changed", "billing.payment_recovered"];
 
 /** "Who did what in your business": this business's audit entries, newest first. RLS limits it to the business. */
 export async function activity(q: Queryable, tenantId: string, limit = 500): Promise<ActivityRow[]> {

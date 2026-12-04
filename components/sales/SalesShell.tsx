@@ -22,7 +22,7 @@ const NAV: Item[] = [
 ];
 
 /** Design: the sales app shell (Prospects-lists and siblings). Salespeople never see the wallet, team, integrations or admin here. */
-export function SalesShell({ business, me, initials, role, showSearch, children }: { business: string; me: string; initials: string; role: "owner" | "sales"; showSearch: boolean; children: ReactNode }) {
+export function SalesShell({ business, me, initials, role, showSearch, readOnly = false, children }: { business: string; me: string; initials: string; role: "owner" | "sales"; showSearch: boolean; readOnly?: boolean; children: ReactNode }) {
   const path = usePathname();
   const view = useSearchParams().get("view");
   const [menu, setMenu] = useState(false);
@@ -71,7 +71,14 @@ export function SalesShell({ business, me, initials, role, showSearch, children 
               </div>
             </div>
           </header>
-          <main className="content" id="main">{children}</main>
+          <main className="content" id="main">
+            {readOnly && (
+              <div className="notice alert" role="status"><span className="grow"><b>Your account is read-only.</b> {role === "owner"
+                ? <>A payment is overdue, so selling is paused. Everything is still here. <Link href="/app/billing">Update the card in Billing</Link> to start again.</>
+                : "A payment is overdue, so selling is paused until your owner updates the card. You can still see your leads and notes, and nothing has been deleted."}</span></div>
+            )}
+            {children}
+          </main>
         </div>
       </div>
     </ToastProvider>

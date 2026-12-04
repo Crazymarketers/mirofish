@@ -5,5 +5,5 @@ export const TEAM_SIZES = ["Just me", "2–10", "11–50", "51–200", "More tha
 export const SIGN_OUT_AFTER = { "1 hour": 1, "8 hours": 8 } as const;
 export const KEEP_RECORDINGS = ["90 days", "1 year", "2 years"] as const;
 export const CREDIT_PACKS = [1000, 5000, 20000] as const;
-/** Days selling keeps going after a failed payment, while the card is updated (the design's notice). */
-export const PAYMENT_GRACE_DAYS = 7;
+/** Days selling keeps going after a failed payment, while the card is updated (the design's notice). Billing owns it. */
+export { PAYMENT_GRACE_DAYS } from "@/modules/billing/standing";

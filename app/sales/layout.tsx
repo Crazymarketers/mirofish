@@ -26,7 +26,7 @@ export default async function SalesLayout({ children }: { children: ReactNode })
   }
   const s = await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "sales" }, (q) => shell(q, actor.tenantId!, actor.userId));
   return (
-    <SalesShell business={s.business} me={s.me} initials={initials(s.me || s.business)} role={actor.role === "owner" ? "owner" : "sales"} showSearch={SHOW_SEARCH}>
+    <SalesShell business={s.business} me={s.me} initials={initials(s.me || s.business)} role={actor.role === "owner" ? "owner" : "sales"} showSearch={SHOW_SEARCH} readOnly={s.readOnly}>
       {children}
     </SalesShell>
   );

@@ -147,7 +147,18 @@ async function main() {
       }
       // Wallet: opening purchase, then this month's usage
       await q("insert into billing.credit_ledger(tenant_id, delta, reason, kind, created_at) values ($1,$2,'Opening balance','opening',$3)", [t, bal + used, at(40)]);
-      if (used) await q("insert into billing.credit_ledger(tenant_id, delta, reason, kind, created_at) values ($1,$2,'Usage this month','usage',$3)", [t, -used, new Date(Date.now() - 60_000)]);
+      // This month's usage, split by kind the way the usage writers record it (op + units), so billing shows it by type
+      if (used) {
+        let left = used;
+        for (const [i, [op, share]] of MIX.entries()) {
+          const credits = i === MIX.length - 1 ? left : Math.round(used * share);
+          left -= credits;
+          if (credits <= 0) continue;
+          const per = OPS.find(([k]) => k === op)?.[3] ?? 1;
+          await q("insert into billing.credit_ledger(tenant_id, delta, reason, kind, op, units, created_at) values ($1,$2,$3,'usage',$4,$5,$6)",
+            [t, -credits, `Usage this month: ${op}`, op, Math.max(1, Math.round(credits / per)), new Date(Date.now() - 60_000)]);
+        }
+      }
       await q("insert into integrations.routing(tenant_id, choices) values ($1,$2)", [t, withDefaults(ROUTES[key])]);
       // Provider calls for the last six months (aggregated rows), so revenue and margin come from data
       if (used) {
