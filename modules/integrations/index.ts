@@ -180,3 +180,24 @@ for (const key of ["GoogleCalendar", "Microsoft365"]) {
     try { return (await MyCal.ensureWatch(q)) ? "ok" : "pending"; } catch { return "pending"; }
   }));
 }
+
+// ---------- RingCentral (each rep's own) ----------
+import { asActor } from "@/shared/security/guard";
+import { registerUserWebhookHandler } from "./user-webhooks";
+import * as RC from "./ringcentral";
+import { RC_KEY } from "./adapters/ringcentral";
+registerAfterConnect(RC_KEY, (actor) => RC.afterConnect(actor, (fn) => asActor(actor, fn)));
+registerUserWebhookHandler(RC_KEY, (t, raw) => RC.receiveRcEvent(t, raw));
+/** The rep's own phone line (connect card, click-to-call) and the owner's recording-announcement confirmation. */
+export const phoneLine = {
+  providerKey: RC_KEY,
+  mine: RC.myLine,
+  setRingFrom: RC.setRingFrom,
+  disconnect: RC.disconnectLine,
+  placeCall: RC.placeCall,
+  announcementStatus: RC.announcementStatus,
+  setAnnouncementConfirmed: RC.setAnnouncementConfirmed,
+  fetchRecording: RC.fetchRcRecording,
+};
+export { OptedOutError as CallOptedOut } from "./ringcentral";
+export { setCallLedger, type CallLedger } from "./call-ledger";

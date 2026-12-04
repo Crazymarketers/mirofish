@@ -8,6 +8,8 @@ import { assertCan, type Actor } from "@/modules/identity/permissions";
 import { hashSubject, recordOptOut } from "@/modules/privacy";
 import { getAdapter, type NormalizedWebhook } from "./catalog";
 import { asPlatform } from "./runtime";
+import { userWebhookTarget } from "./user-connections";
+import { userWebhookHandler } from "./user-webhooks";
 
 /**
  * Provider webhooks. One endpoint per provider: /api/webhooks/<provider> for our own (platform) accounts and
@@ -18,7 +20,10 @@ import { asPlatform } from "./runtime";
  */
 
 export const MAX_BODY = 1_000_000;
-export type WebhookResult = { status: 200 | 400 | 401 | 404 | 413; outcome?: "published" | "ignored" | "duplicate" | "processed" };
+export type WebhookResult = { status: 200 | 400 | 401 | 404 | 413; outcome?: "published" | "ignored" | "duplicate" | "processed" | "validated";
+  /** Headers to send back (a provider's address check, e.g. RingCentral's Validation-Token). Never anything from the body. */
+  headers?: Record<string, string> };
+
 
 const platformRef = (providerKey: string) => `vault://webhook/${providerKey}`;
 const webhookAad = (tenantId: string, providerKey: string) => `${tenantId}:${providerKey}:webhook`;
@@ -101,6 +106,19 @@ export async function receiveWebhook(input: { providerKey: string; connectionTok
   if (!def?.webhook) return { status: 404 };
   if (raw.length > MAX_BODY) return { status: 413 };
   const spec = def.webhook;
+
+  // A person's own account: the address names the connection; the provider's own handler takes the verified events.
+  if (input.connectionToken && def.ownership === "user") {
+    const t = await userWebhookTarget(providerKey, input.connectionToken);
+    if (!t) return { status: 404 };
+    const echo = spec.handshake?.(headers);
+    if (echo) return { status: 200, outcome: "validated", headers: echo };
+    if (!spec.verify(raw, headers, t.secret)) return refused(providerKey, "bad verification token");
+    const h = userWebhookHandler(providerKey);
+    if (!h) return { status: 404 };
+    try { return { status: 200, outcome: await h(t, raw) }; }
+    catch (e) { if (e instanceof SyntaxError || (e as Error).name === "ZodError" || /Not a telephony event/.test((e as Error).message)) return { status: 400 }; throw e; }
+  }
 
   // Whose secret signs this address.
   let tenantId: string | null = null;

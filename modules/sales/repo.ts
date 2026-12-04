@@ -264,3 +264,16 @@ export async function activityByUser(q: Queryable, tenantId: string, since: Date
     from sales.activities where tenant_id = $1 and at >= $2 group by user_id`, [tenantId, since])).rows
     .map((r) => ({ userId: r.user_id, calls: r.calls, meetings: r.meetings, tagged: r.tagged, interested: r.interested }));
 }
+
+/**
+ * The lead a phone number belongs to, for matching a call. Compares the last 10 digits of the revealed number.
+ * The rep's own leads come first, then open leads, then the most recently touched.
+ */
+export async function leadByPhone(q: Queryable, tenantId: string, phone: string, repUserId: string | null): Promise<{ id: string; ownerId: string } | null> {
+  const digits = phone.replace(/\D/g, "").slice(-10);
+  if (digits.length < 7) return null;
+  const r = await q.query<{ id: string; owner_id: string }>(`select l.id, l.owner_id from sales.leads l join sales.contacts c on c.tenant_id = l.tenant_id and c.id = l.contact_id
+    where l.tenant_id = $1 and c.phone is not null and right(regexp_replace(c.phone, '\\D', '', 'g'), 10) = $2
+    order by (l.owner_id = $3) desc nulls last, (l.stage not in ('won','lost')) desc, l.updated_at desc limit 1`, [tenantId, digits, repUserId]);
+  return r.rows[0] ? { id: r.rows[0].id, ownerId: r.rows[0].owner_id } : null;
+}

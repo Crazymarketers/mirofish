@@ -1,5 +1,6 @@
 import "server-only";
 import { keepConnectionsAlive } from "./user-connections";
+import { rcJobHandlers, renewSubscriptions } from "./ringcentral";
 import type { Queryable } from "@/shared/db/client";
 import { ago } from "@/shared/format";
 import type { ProviderHealth } from "./contract";
@@ -30,6 +31,8 @@ export function liveAdapter(key: string): DataProvider | null {
 export const isLive = (key: string) => { const d = getAdapter(key); return !!d && d.key !== "mock" && d.flag !== null && isSwitchedOn(d); };
 /** Providers with a real adapter: their key is pasted on the console, never generated. */
 export const hasLiveAdapter = (key: string) => realAdapters().some((d) => d.key === key && d.ownership === "platform");
+/** Providers people sign in to themselves (OAuth): the console holds the OAuth app's client secret, not an API key. */
+export const takesAppSecret = (key: string) => realAdapters().some((d) => d.key === key && d.ownership !== "platform" && !!d.oauth?.authorizeUrl);
 
 /** Checks the key and reads the credit balance and rate-limit use, then records them as the last sync. */
 export async function syncProvider(key: string): Promise<{ ok: true; balanceLabel: string } | { ok: false; error: string }> {
@@ -59,7 +62,9 @@ export async function runScheduled(): Promise<{ done: number; failed: number }> 
   });
   // People's own sign-ins (e.g. a rep's RingCentral) are refreshed before their refresh token lapses.
   await keepConnectionsAlive().catch((e: Error) => console.error(JSON.stringify({ level: "error", msg: "keep-alive failed", error: e.message.slice(0, 200) })));
+  await renewSubscriptions().catch((e: Error) => console.error(JSON.stringify({ level: "error", msg: "subscription renewal failed", error: e.message.slice(0, 200) })));
   return drain({
+    ...rcJobHandlers(),
     sync: async (j) => { const r = await syncProvider(j.providerKey); if (!r.ok) throw new Error(r.error); },
     retention: async () => { await asPlatform((q) => purgeCache(q)); },
   });
