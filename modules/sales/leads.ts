@@ -33,7 +33,7 @@ export function createLead(actor: Actor, meta: Meta, input: { contactId: string;
     const id = Id("That person isn’t in your prospects.").parse(input.contactId);
     const p = await R.getContact(c.q, c.tenantId, id);
     if (!p) return refuse("That person isn’t in your prospects.");
-    if (await R.leadForContact(c.q, c.tenantId, p.id)) refuse("This person is already a lead.");
+    if (await R.contactHasLead(c.q, p.id)) refuse("This person is already a lead.");
     const source = ["search", "ads", "idea", "owner"].includes(input.source ?? "") ? input.source! : "search";
     const leadId = await R.createLead(c.q, c.tenantId, { contactId: p.id, companyId: p.companyId, ownerId: c.userId, source });
     await publish(c.q, { type: "lead.created", payload: { leadId, source } });

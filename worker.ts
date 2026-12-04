@@ -24,23 +24,36 @@ globalThis.__argon2Wasm = { simd, noSimd };
 const scope = new AsyncLocalStorage<Store>();
 globalThis.__dbScope = scope;
 
+/** Runs one request in its own database scope. `linger` keeps its connections open that long after the answer. */
+async function serve(request: Request, env: Env, ctx: Ctx, linger: number): Promise<Response> {
+  if (env.HYPERDRIVE) process.env.DATABASE_URL = env.HYPERDRIVE.connectionString;
+  // Call recordings go to R2 when the bucket is bound (encrypted per business before upload); otherwise to Postgres.
+  if (env.RECORDINGS) (globalThis as { __recordingsBucket?: unknown }).__recordingsBucket = env.RECORDINGS;
+  const store: Store = {};
+  const res: Response = await scope.run(store, () => handler.fetch(request, env, ctx));
+  if (!linger) {
+    // Read the whole answer first, then close: nothing can still be querying.
+    const body = await res.arrayBuffer().catch(() => new ArrayBuffer(0));
+    await store.pool?.end().catch(() => {});
+    return new Response(body, { status: res.status, headers: res.headers });
+  }
+  // A streamed page may still be querying, so close the request's connections a little later.
+  ctx.waitUntil(new Promise((r) => setTimeout(r, linger)).then(() => store.pool?.end()).catch(() => {}));
+  return res;
+}
+
 const worker = {
-  async fetch(request: Request, env: Env, ctx: Ctx): Promise<Response> {
-    if (env.HYPERDRIVE) process.env.DATABASE_URL = env.HYPERDRIVE.connectionString;
-    // Call recordings go to R2 when the bucket is bound (encrypted per business before upload); otherwise to Postgres.
-    if (env.RECORDINGS) (globalThis as { __recordingsBucket?: unknown }).__recordingsBucket = env.RECORDINGS;
-    const store: Store = {};
-    const res: Response = await scope.run(store, () => handler.fetch(request, env, ctx));
-    // A streamed page may still be querying, so close the request's connections a little later.
-    ctx.waitUntil(new Promise((r) => setTimeout(r, 25_000)).then(() => store.pool?.end()).catch(() => {}));
-    return res;
+  fetch(request: Request, env: Env, ctx: Ctx): Promise<Response> {
+    return serve(request, env, ctx, 25_000);
   },
   async scheduled(_event: unknown, env: Env, ctx: Ctx): Promise<void> {
     const secret = typeof env.JOBS_SECRET === "string" ? env.JOBS_SECRET : "";
     if (!secret) return;
     const base = typeof env.APP_URL === "string" ? env.APP_URL : "https://localhost";
     const req = new Request(new URL("/api/jobs/run", base), { method: "POST", headers: { authorization: `Bearer ${secret}` } });
-    const res = await worker.fetch(req, env, ctx);
+    // The jobs answer is plain JSON, read in full, so its connections are closed before the run ends instead of being
+    // left to a timer that outlives the scheduled event.
+    const res = await serve(req, env, ctx, 0);
     if (!res.ok) console.error(JSON.stringify({ level: "error", msg: "cron run failed", status: res.status }));
   },
 };

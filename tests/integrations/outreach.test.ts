@@ -187,7 +187,7 @@ describe("putting a lead in a sequence (rep)", () => {
 
   it("a salesperson can't work another rep's lead", async () => {
     const other = await actor(a, "sales");
-    expect(await S.startSequence(other, meta, { leadId: leadA2, sequenceId: "SEQ1", confirmed: true })).toMatchObject({ ok: false, error: "That lead isn’t yours." });
+    expect(await S.startSequence(other, meta, { leadId: leadA2, sequenceId: "SEQ1", confirmed: true })).toMatchObject({ ok: false, error: "That lead no longer exists." });
   });
 
   it("pauses, resumes and removes through the provider and says so on the timeline", async () => {

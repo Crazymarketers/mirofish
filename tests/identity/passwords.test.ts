@@ -54,20 +54,33 @@ describe("login lockout", () => {
   const fail = (email: string, ip: string) =>
     withAnonymous((q) => q.query("select identity.record_login_attempt($1, $2, false)", [email, ip]));
 
-  it(`locks an email after ${LOCK.maxPerEmail} failures in ${LOCK.windowMinutes} minutes`, async () => {
+  it(`locks an email for the address that failed after ${LOCK.maxPerPair} failures in ${LOCK.windowMinutes} minutes`, async () => {
     const email = `lock-${randomUUID().slice(0, 6)}@example.test`;
-    for (let i = 0; i < LOCK.maxPerEmail - 1; i++) await fail(email, "10.0.0." + i);
-    expect((await checkLock(email, "10.9.9.9")).locked).toBe(false);
-    await fail(email, "10.0.0.99");
-    const s = await checkLock(email, "10.9.9.9");
+    for (let i = 0; i < LOCK.maxPerPair - 1; i++) await fail(email, "10.0.0.1");
+    expect((await checkLock(email, "10.0.0.1")).locked).toBe(false);
+    await fail(email, "10.0.0.1");
+    const s = await checkLock(email, "10.0.0.1");
     expect(s.locked).toBe(true);
     expect(s.until!.getTime()).toBeGreaterThan(Date.now() + 14 * 60_000);
   });
 
+  it("doesn't let wrong passwords from one place lock the real person out elsewhere (ASVS 2.2.1)", async () => {
+    const email = `dos-${randomUUID().slice(0, 6)}@example.test`;
+    for (let i = 0; i < LOCK.maxPerPair + 3; i++) await fail(email, "10.3.0.1");
+    expect((await checkLock(email, "10.3.0.1")).locked).toBe(true);
+    expect((await checkLock(email, "10.9.9.9")).locked).toBe(false);
+  });
+
+  it(`still locks an email everywhere after ${LOCK.maxPerEmail} failures from many addresses`, async () => {
+    const email = `wide-${randomUUID().slice(0, 6)}@example.test`;
+    for (let i = 0; i < LOCK.maxPerEmail; i++) await fail(email, `10.4.${Math.floor(i / 200)}.${i % 200}`);
+    expect((await checkLock(email, "10.9.9.7")).locked).toBe(true);
+  });
+
   it("treats email case and spaces as the same account", async () => {
     const email = `case-${randomUUID().slice(0, 6)}@example.test`;
-    for (let i = 0; i < LOCK.maxPerEmail; i++) await fail(i % 2 ? email.toUpperCase() : ` ${email} `, "10.1.0." + i);
-    expect((await checkLock(email, "10.9.9.8")).locked).toBe(true);
+    for (let i = 0; i < LOCK.maxPerPair; i++) await fail(i % 2 ? email.toUpperCase() : ` ${email} `, "10.1.0.1");
+    expect((await checkLock(email, "10.1.0.1")).locked).toBe(true);
   });
 
   it(`limits one IP to ${LOCK.maxPerIp} failures across many emails`, async () => {

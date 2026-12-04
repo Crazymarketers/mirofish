@@ -41,11 +41,23 @@ describe("sign up", () => {
     expect(row.token_hash).not.toBe((s as { token: string }).token);
   });
 
-  it("says when the email already has an account", async () => {
+  it("never reveals that an email already has an account; the holder is emailed instead (ASVS 2.x enumeration)", async () => {
     const t = await makeTenant();
     const addr = email();
     await makeUser(t, "sales", addr);
-    expect((await startSignup({ name: "Someone", email: addr, password: "a long sentence for a password", ip: "10.9.9.2" })).status).toBe("exists");
+    const s = await startSignup({ name: "Someone", email: addr, password: "a long sentence for a password", ip: "10.9.9.2" });
+    expect(s.status).toBe("code_sent");
+    if (s.status !== "code_sent") throw new Error();
+    const m = lastMailTo(addr)!;
+    expect(m.template).toBe("account_exists");
+    expect(m.text).not.toMatch(/\b\d{6}\b/);
+    // No code can finish it: every guess is "wrong", as for a mistyped code, then locked.
+    expect(await verifySignupCode(s.token, "123456")).toBe("wrong");
+    const [row] = await asOwner<{ password_hash: string }>("select password_hash from identity.signups where email = $1 and existing", [addr]);
+    expect(row.password_hash).toBe("");
+    await asOwner("update identity.signups set last_sent_at = now() - interval '1 minute' where email = $1", [addr]);
+    expect(await resendSignupCode(s.token)).toBe("ok");
+    expect(lastMailTo(addr)!.template).toBe("account_exists");
   });
 
   it("locks the code after too many wrong tries, and a new code unlocks it", async () => {

@@ -193,7 +193,7 @@ describe("lists, leads and activity", () => {
     expect(ok(await S.pipeline(rep2)).leads.map((l) => l.id)).not.toContain(leadId);
     expect(ok(await S.pipeline(owner)).leads.map((l) => l.id)).toContain(leadId);
     expect(ok(await S.leadDetail(rep2, leadId))).toBeNull();
-    expect(await S.logActivity(rep2, meta, { leadId, kind: "call", outcome: "interested", notes: "" })).toEqual({ ok: false, error: "That lead isn’t yours." });
+    expect(await S.logActivity(rep2, meta, { leadId, kind: "call", outcome: "interested", notes: "" })).toEqual({ ok: false, error: "That lead no longer exists." });
     expect(ok(await S.leadDetail(outsider, leadId))).toBeNull();
   });
 

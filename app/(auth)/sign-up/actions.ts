@@ -18,7 +18,6 @@ export async function submitSignup(name: string, email: string, password: string
   const r = await startSignup({ name: String(name ?? ""), email: String(email ?? ""), password: String(password ?? "").slice(0, 1024), ip: meta.ip });
   switch (r.status) {
     case "invalid": return { step: "f", en: r.errors.name, ee: r.errors.email, ep: r.errors.password };
-    case "exists": return { step: "x" };
     case "limited": return { step: "f", ee: "Several accounts were started from this network in the last hour. Try again later." };
     case "code_sent":
       (await cookies()).set(SIGNUP_COOKIE, r.token, { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: SIGNUP.flowHours * 3600 });

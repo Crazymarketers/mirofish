@@ -4,6 +4,7 @@ import { withAnonymous } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { hashToken, newToken } from "@/shared/security/crypto";
 import { sendMail } from "@/shared/mail/mailer";
+import { appUrl } from "@/shared/config";
 import { hashPassword, validateNewPassword } from "./passwords";
 
 /** Self sign-up: an email code proves the address before the business exists. */
@@ -17,7 +18,7 @@ const codeHash = (token: string, code: string) => hashToken(`${token}:${code}`);
 
 export type StartResult =
   | { status: "code_sent"; token: string; mailFailed?: boolean }
-  | { status: "exists" | "limited" }
+  | { status: "limited" }
   | { status: "invalid"; errors: { name?: string; email?: string; password?: string } };
 
 export async function startSignup(input: { name: string; email: string; password: string; ip: string }): Promise<StartResult> {
@@ -42,13 +43,23 @@ export async function startSignup(input: { name: string; email: string; password
     SIGNUP.codeMinutes, SIGNUP.flowHours, SIGNUP.maxPerIpHour,
   ]));
   const s = r.rows[0].s as "ok" | "exists" | "limited";
-  if (s !== "ok") return { status: s };
+  if (s === "limited") return { status: s };
+  // An address that already has an account looks exactly like a new one here (ASVS 2.x enumeration); its owner is
+  // emailed "you already have an account" instead of a code, and no code will ever verify.
+  if (s === "exists") {
+    if (!(await mailExisting(email).then(() => true, logMailFailure))) return { status: "code_sent", token, mailFailed: true };
+    return { status: "code_sent", token };
+  }
   // The account is started either way; when the code couldn't be emailed, the page says so and offers a new code.
   if (!(await mailCode(email, code).then(() => true, logMailFailure))) return { status: "code_sent", token, mailFailed: true };
   return { status: "code_sent", token };
 }
 
 const logMailFailure = (e: Error) => { console.error(JSON.stringify({ level: "error", msg: "sign-up code email not sent", error: e.message.slice(0, 200) })); return false; };
+
+function mailExisting(email: string) {
+  return sendMail({ to: email, template: "account_exists", data: { signInUrl: `${appUrl()}/sign-in`, resetUrl: `${appUrl()}/sign-in` } });
+}
 
 function mailCode(email: string, code: string) {
   return sendMail({ to: email, template: "signup_code", data: { code, minutes: SIGNUP.codeMinutes } });
@@ -80,7 +91,9 @@ export async function resendSignupCode(token: string): Promise<ResendResult> {
   const s = r.rows[0].s;
   if (s === "ok") {
     const st = await signupState(token);
-    if (st && !(await mailCode(st.email, code).then(() => true, logMailFailure))) return "mail_failed";
+    const existing = (await withAnonymous((q) => q.query<{ e: boolean }>("select identity.signup_is_existing($1) e", [hashToken(token)]))).rows[0].e;
+    const send = existing ? () => mailExisting(st!.email) : () => mailCode(st!.email, code);
+    if (st && !(await send().then(() => true, logMailFailure))) return "mail_failed";
   }
   return s;
 }

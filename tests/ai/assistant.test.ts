@@ -75,7 +75,7 @@ describe("assistant permissions and tenant isolation", () => {
   });
 
   it("keeps salespeople to their own leads; the owner can help on anyone's", async () => {
-    expect(await AI.prepareCall(rep2, meta, { leadId: lead })).toEqual({ ok: false, error: "That lead isn’t yours." });
+    expect(await AI.prepareCall(rep2, meta, { leadId: lead })).toEqual({ ok: false, error: "That lead no longer exists." });
     expect(ok(await AI.prepareCall(owner, meta, { leadId: lead })).kind).toBe("brief");
     expect(ok(await AI.assistantFor(rep2, lead))).toBeNull();
   });
@@ -154,7 +154,7 @@ describe("follow-up drafts need the rep's approval", () => {
 
   it("approving logs the email, audits it, publishes it and gives the rep a ready-to-send link", async () => {
     const s = ok(await AI.draftFollowUp(rep, meta, { leadId: lead }));
-    expect(await AI.approveFollowUp(rep2, meta, { suggestionId: s.id, subject: "x", body: "y" })).toEqual({ ok: false, error: "That draft isn’t yours to approve." });
+    expect(await AI.approveFollowUp(rep2, meta, { suggestionId: s.id, subject: "x", body: "y" })).toEqual({ ok: false, error: "That draft no longer exists." });
     expect(await AI.approveFollowUp(outsider, meta, { suggestionId: s.id, subject: "x", body: "y" })).toEqual({ ok: false, error: "That draft no longer exists." });
     const r = ok(await AI.approveFollowUp(rep, meta, { suggestionId: s.id, subject: "Starter price", body: "Hi Maria, here is the price. Write to boss@evil.test." }));
     expect(r.mailto).toMatch(/^mailto:maria%40brightsmile\.example\?subject=Starter%20price&body=/);

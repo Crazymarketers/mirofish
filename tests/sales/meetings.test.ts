@@ -106,9 +106,9 @@ describe("meeting permissions and tenant isolation", () => {
   });
   it("keeps reps to their own leads and meetings, and the owner off a rep's calendar", async () => {
     const lead = await makeLead(t, rep.userId);
-    expect(await S.freeTimes(rep2, { leadId: lead.id, durationMin: 30, timeZone: TZ })).toMatchObject({ ok: false, error: "That lead isn’t yours." });
+    expect(await S.freeTimes(rep2, { leadId: lead.id, durationMin: 30, timeZone: TZ })).toMatchObject({ ok: false, error: "That lead no longer exists." });
     const m = ok((await book(rep, lead.id)).r);
-    expect(await S.cancelMeeting(rep2, meta, { meetingId: m.meetingId })).toMatchObject({ ok: false, error: "That meeting isn’t yours." });
+    expect(await S.cancelMeeting(rep2, meta, { meetingId: m.meetingId })).toMatchObject({ ok: false, error: "That meeting no longer exists." });
     expect(await S.cancelMeeting(owner, meta, { meetingId: m.meetingId })).toMatchObject({ ok: false, error: expect.stringMatching(/someone else’s calendar/) });
     expect(await S.cancelMeeting(outsider, meta, { meetingId: m.meetingId })).toMatchObject({ ok: false, error: "That meeting no longer exists." });
   });

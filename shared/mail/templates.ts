@@ -16,6 +16,8 @@ export type Rendered = { subject: string; text: string; html: string };
 
 export type TemplateData = {
   signup_code: { code: string; minutes: number };
+  /** Sent instead of a sign-up code when the address already has an account, so sign-up never reveals who has one. */
+  account_exists: { signInUrl: string; resetUrl: string };
   invite: { inviter: string; business: string; url: string; days: number };
   password_reset: { url: string; minutes: number; why: "forgot" | "access_reset" };
   password_changed: { url: string };
@@ -86,6 +88,12 @@ export const TEMPLATES: { [K in TemplateKey]: (d: TemplateData[K]) => Rendered }
       note: "If you didn’t try to create a ProveAndLaunch account, ignore this email.",
     });
   },
+  account_exists: (d) => build("You already have a ProveAndLaunch account", {
+    eyebrow: "Sign-up", headline: "You already have an account",
+    paras: ["Someone tried to create a ProveAndLaunch account with this email, but it already has one. Sign in instead, or reset your password if you’ve forgotten it."],
+    button: { label: "Sign in", url: link(d.signInUrl) },
+    note: `Forgot your password? Reset it at ${link(d.resetUrl)}. If this wasn’t you, ignore this email; nothing has changed.`,
+  }),
   invite: (d) => {
     const inviter = line(d.inviter, 80), business = line(d.business, 120);
     return build(`${inviter} invited you to ${business} on ProveAndLaunch`, {
