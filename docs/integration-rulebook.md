@@ -180,15 +180,15 @@ Built, flagged off (MICROSOFT_CALENDAR_ADAPTER)
 
 Stripe
 
-Payments
+Payments: plan subscriptions (seats come with the plan), credit packs, customer portal
 
-Customer and billing IDs only
+Customer, subscription and invoice IDs, invoice amounts and status, card brand and last four digits only (no card numbers; Stripe Checkout and the portal take card details)
 
-Yes
+Yes (standard Stripe Services Agreement; accepted when the live account is activated)
 
-PCI (handled by Stripe)
+PCI (SAQ A: card entry only on Stripe-hosted pages), tax and invoice records kept by Stripe
 
-Planned
+Built in test mode (live keys refused by code). Checklist: /mnt/project-files/stripe/go-live-checklist.md
 
 RingCentral
 

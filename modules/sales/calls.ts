@@ -6,7 +6,7 @@ import { registerConsumer } from "@/shared/events/consume";
 import type { DeliveredEvent } from "@/shared/events/contracts";
 import { hashSubject, isOptedOut, recordOptOut } from "@/modules/privacy";
 import { calling, phoneLine, ProviderError, ProviderUnavailable, TelephonyRefused, CONSENT_MESSAGE, OPT_OUT_LINE, type CallView, type StartedCall, type TextView } from "@/modules/integrations";
-import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
+import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result, writable } from "./common";
 import { ownLead } from "./leads";
 import * as R from "./repo";
 import { toE164 } from "./phone";
@@ -86,6 +86,7 @@ export function callPanel(actor: Actor, leadId: string): Promise<Result<CallPane
 /** Click-to-call. Returns the browser phone's login (live) or plays a demo call through (no provider switched on). */
 export function startCall(actor: Actor, meta: Meta, input: { leadId: string }): Promise<Result<StartedCall>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const l = (await ownLead(c, input.leadId, { forWrite: true }))!;
     const phone = toE164(l.phone);
     if (!phone) return refuse("Reveal this person’s phone number first.");
@@ -144,6 +145,7 @@ const Text = z.object({ leadId: z.string(), body: z.string().trim().min(1, "Writ
 /** Sends a text to the lead. The opt-out line is added to every message. Logged on the timeline and audited. */
 export function sendText(actor: Actor, meta: Meta, input: z.input<typeof Text>): Promise<Result<{ segments: number }>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const p = Text.parse(input);
     const l = (await ownLead(c, p.leadId, { forWrite: true }))!;
     const phone = toE164(l.phone);

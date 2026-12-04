@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Actor } from "@/modules/identity/permissions";
 import { publish } from "@/shared/events/outbox";
 import { recordOptOut } from "@/modules/privacy/optouts";
-import { Id, log, ok, read, refuse, run, type Meta, type Result } from "./common";
+import { Id, log, ok, read, refuse, run, type Meta, type Result, writable } from "./common";
 import * as R from "./repo";
 import { toE164 } from "./phone";
 
@@ -28,6 +28,7 @@ export const getSetup = (actor: Actor) => read(actor, async (c) => (await R.getS
 /** Owner only. Saves one section, audited with the names of the settings that changed. */
 export function saveSetup(actor: Actor, meta: Meta, input: { section: Section; data: Record<string, unknown> }): Promise<Result<undefined>> {
   return run(actor, "business.settings", async (c) => {
+    await writable(c);
     const s = Save.parse(input);
     const before = ((await R.getSetup(c.q, c.tenantId))[s.section] ?? {}) as Record<string, unknown>;
     const changed = Object.keys(s.data).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(s.data[k]));

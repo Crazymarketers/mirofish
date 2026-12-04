@@ -9,6 +9,9 @@ export type Period = {
   rows: { id: string; name: string; plan: string; fee: number; used: number; revenue: number; cost: number; kept: number; margin: number }[];
   providers: { name: string; cost: number }[];
   pillars: { pillar: string; cost: number }[];
+  usage: { op: string; label: string; units: number; unitName: string; credits: number; value: number }[];
+  collected: { invoices: number; packs: number };
+  problems: { id: string; name: string; state: string; detail: string; amount: number }[];
 };
 type SortKey = "kept" | "revenue" | "margin" | "name";
 
@@ -24,7 +27,8 @@ export function RevenueView({ periods }: { periods: Period[] }) {
   ];
   const pil = (n: string) => p.pillars.find((x) => x.pillar === n)?.cost ?? 0;
   const stm = [["Plan fees", money(t.fees)], ["Credits used", money(t.used * p.unit)], ["Revenue", money(t.revenue)], ["Sales data partners", "−" + money(pil("Sales data"))],
-    ["Voice partners", "−" + money(pil("Voice"))], ["AI partners", "−" + money(pil("AI"))], ["Kept", money(t.kept)]];
+    ["Voice partners", "−" + money(pil("Voice"))], ["AI partners", "−" + money(pil("AI"))], ["Kept", money(t.kept)],
+    ["Collected: plan invoices", money(p.collected.invoices)], ["Collected: credit packs", money(p.collected.packs)]];
   return (
     <>
       <nav className="crumbs" aria-label="Breadcrumb"><Link href="/console">Overview</Link></nav>
@@ -43,6 +47,17 @@ export function RevenueView({ periods }: { periods: Period[] }) {
         <section className="panel"><div className="panel-h"><h2 className="h2">Where partner money goes</h2></div><div className="pad stack">
           {p.providers.map((x) => <div className="hbar" key={x.name}><span>{x.name}</span><div className="bar" aria-hidden="true"><span style={{ width: `${Math.round((x.cost / mx) * 100)}%` }}></span></div><span className="num small">{money(x.cost)}</span></div>)}
           {!p.providers.length && <span className="small muted">No partner cost in this period.</span>}</div></section>
+        <section className="panel"><div className="panel-h"><h2 className="h2">Usage by type</h2><span className="tag">{p.label}</span></div>
+          {p.usage.length ? (
+            <div className="tbl-wrap" style={{ border: 0 }} role="region" aria-label="Usage by type" tabIndex={0}><table className="tbl"><thead><tr><th>What</th><th className="r">Used</th><th className="r">Credits</th><th className="r">Value</th></tr></thead><tbody>
+              {p.usage.map((u) => <tr key={u.op}><td>{u.label}</td><td className="r num">{num(u.units)} {u.unitName}</td><td className="r num">{num(u.credits)}</td><td className="r num">{money(u.value)}</td></tr>)}
+            </tbody></table></div>
+          ) : <div className="pad"><span className="small muted">No usage in this period.</span></div>}
+        </section>
+        <section className="panel"><div className="panel-h"><h2 className="h2">Payment problems</h2><span className="tag">{p.problems.length}</span></div>
+          {p.problems.length ? <div className="pad">{p.problems.map((x) => <div className="kv" key={x.id}><span><Link href={`/console/businesses/${x.id}`}>{x.name}</Link> · <span className={"st " + (x.state === "Read-only" ? "bad" : "warn")}>{x.state}</span> <span className="small muted">{x.detail}</span></span><b className="num">{money(x.amount)}</b></div>)}</div>
+            : <div className="pad"><span className="small muted">Every business is paid up.</span></div>}
+        </section>
         <section className="panel"><div className="panel-h"><h2 className="h2">Statement</h2><span className="tag">{p.label}</span></div><div className="pad">{stm.map(([l, v]) => <div className="kv" key={l}><span>{l}</span><b className="num">{v}</b></div>)}</div></section>
       </div>
     </>

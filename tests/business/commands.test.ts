@@ -192,20 +192,27 @@ describe("billing", () => {
 
   describe("with Stripe (stand-in client)", () => {
     const sessions = new Map<string, Stripe.Checkout.Session>();
+    const prices = new Map<string, { unit_amount: number; lookup: string }>();
     const fake: StripeLike = {
       customers: { create: async () => ({ id: "cus_" + randomUUID().slice(0, 8) }), update: async () => ({}) },
       checkout: { sessions: {
         create: async (p) => {
           const id = "cs_test_" + randomUUID().replace(/-/g, "");
           sessions.set(id, { id, object: "checkout.session", metadata: p.metadata, customer: p.customer, mode: p.mode, status: "open", payment_status: "unpaid",
-            amount_total: p.line_items?.[0]?.price_data?.unit_amount ?? null, setup_intent: p.mode === "setup" ? "seti_1" : null } as unknown as Stripe.Checkout.Session);
+            amount_total: prices.get(String(p.line_items?.[0]?.price))?.unit_amount ?? null, setup_intent: p.mode === "setup" ? "seti_1" : null } as unknown as Stripe.Checkout.Session);
           return { id, url: `https://checkout.stripe.test/${id}` };
         },
         retrieve: async (id) => sessions.get(id)!,
       } },
       setupIntents: { retrieve: async () => ({ payment_method: { id: "pm_1", card: { brand: "visa", last4: "4242" } } }) as unknown as Stripe.SetupIntent },
-      prices: { list: async () => ({ data: [] }), create: async () => ({ id: "price_1" }) },
+      prices: {
+        list: async (p) => ({ data: [...prices].filter(([, v]) => p.lookup_keys?.includes(v.lookup)).map(([id]) => ({ id })) }),
+        create: async (p) => { const id = "price_" + randomUUID().slice(0, 8); prices.set(id, { unit_amount: p.unit_amount!, lookup: p.lookup_key! }); return { id }; },
+      },
       subscriptions: { create: async () => ({ id: "sub_1" }), retrieve: async () => ({ items: { data: [{ id: "si_1", price: { id: "price_0" } }] } }) as unknown as Stripe.Subscription, update: async () => ({}) },
+      paymentMethods: { retrieve: async () => ({ id: "pm_1", card: { brand: "visa", last4: "4242" } }) as unknown as Stripe.PaymentMethod },
+      invoices: { list: async () => ({ data: [] }), pay: async () => ({ status: "paid" as const }) },
+      billingPortal: { sessions: { create: async () => ({ id: "bps_1", url: "https://billing.stripe.test/p" }) }, configurations: { list: async () => ({ data: [] }), create: async () => ({ id: "bpc_1" }) } },
     };
     beforeEach(() => setStripeClient(fake));
     const pay = (id: string) => sessions.set(id, { ...sessions.get(id)!, status: "complete", payment_status: "paid" } as Stripe.Checkout.Session);

@@ -9,13 +9,15 @@ type Inv = { id: string; number: string; date: string; amount: string; status: s
 const NOT_CONNECTED = "Payments aren’t connected yet, so nothing can be charged.";
 
 export function BillingView(p: {
-  checkout: string | null; connected: boolean; failed: string | null; kpis: [string, string, string][]; invoices: Inv[]; noInvoices: string;
-  seats: { used: number; limit: number }; credits: string; days: string; card: string;
+  checkout: string | null; connected: boolean; failed: { title: string; text: string } | null; kpis: [string, string, string][]; invoices: Inv[]; noInvoices: string;
+  seats: { used: number; limit: number }; credits: string; days: string; card: string; portal: boolean;
+  usage: { op: string; label: string; count: string; credits: string; money: string }[];
 }) {
   const { run } = useRun();
   const { ask, dialog } = useConfirm();
   const fix = () => ask({ title: "Go to the secure payment page?", description: "You’ll update the card there and come straight back. ProveAndLaunch never sees the card number.", verb: "Open payment page" },
     () => run(A.startCheckout({ kind: "card" }), { onOk: (r) => { if (typeof r.data?.url === "string") window.location.assign(r.data.url); } }));
+  const manage = () => run(A.openPortal(), { onOk: (r) => { if (typeof r.data?.url === "string") window.location.assign(r.data.url); } });
   const full = p.seats.used >= p.seats.limit;
   return (
     <>
@@ -24,7 +26,7 @@ export function BillingView(p: {
         <div className="ph-l"><span className="eyebrow">Account</span><h1 className="display d-m">Billing</h1><p className="lede">Your plan, seats, credits and invoices.</p></div>
         <div className="ph-r"><Link className="btn lime" href="/app/billing/plan">Change plan</Link></div>
       </div>
-      {p.failed && <div className="notice alert" role="status"><span className="grow"><b>Your last payment didn’t go through.</b> {p.failed}</span><button type="button" className="btn sm" onClick={fix}>Update card</button></div>}
+      {p.failed && <div className="notice alert" role="status"><span className="grow"><b>{p.failed.title}</b> {p.failed.text}</span><button type="button" className="btn sm" onClick={p.portal ? manage : fix}>Update card</button></div>}
       <div className="kpis k3">{p.kpis.map(([l, v, d]) => <div key={l} className="kpi"><span className="eyebrow">{l}</span><b>{v}</b><span className="delta">{d}</span></div>)}</div>
       <div className="split">
         <div className="stack" style={{ gap: 24 }}>
@@ -42,6 +44,16 @@ export function BillingView(p: {
               </div>
             ) : <div className="empty"><h3 className="h2">No invoices yet</h3><span className="small">{p.noInvoices}</span><Link className="btn ghost sm" href="/app/billing/plan">Compare plans</Link></div>}
           </section>
+          <section className="panel"><div className="panel-h"><h2 className="h2">Usage this month</h2></div>
+            {p.usage.length ? (
+              <div className="tbl-wrap" style={{ border: 0 }} role="region" aria-label="Usage this month" tabIndex={0}>
+                <table className="tbl">
+                  <thead><tr><th>What</th><th className="r">Used</th><th className="r">Credits</th><th className="r">Value</th></tr></thead>
+                  <tbody>{p.usage.map((u) => <tr key={u.op}><td>{u.label}</td><td className="r num">{u.count}</td><td className="r num">{u.credits}</td><td className="r num">{u.money}</td></tr>)}</tbody>
+                </table>
+              </div>
+            ) : <div className="empty"><h3 className="h2">Nothing used yet this month</h3><span className="small">Lookups, call minutes and texts show here as your team uses them.</span><Link className="btn ghost sm" href="/app/billing/credits">See what each costs</Link></div>}
+          </section>
         </div>
         <div className="stack" style={{ gap: 24 }}>
           <section className="panel"><div className="panel-h"><h2 className="h2">Seats</h2></div>
@@ -55,6 +67,7 @@ export function BillingView(p: {
           <section className="panel"><div className="panel-h"><h2 className="h2">Payment</h2></div>
             <div className="pad stack"><div className="kv"><span>Card</span><b>{p.card}</b></div>
               <button type="button" className="btn ghost" onClick={fix}>Update card</button>
+              {p.portal && <button type="button" className="btn ghost" onClick={manage}>Manage billing details</button>}
               <span className="small muted">{p.connected ? "Cards are entered on our payment partner’s secure page. ProveAndLaunch never sees the number." : NOT_CONNECTED}</span></div>
           </section>
         </div>

@@ -5,12 +5,11 @@ import * as Data from "@/modules/integrations/prospects";
 import { data as Integrations } from "@/modules/integrations";
 import type { CompanyFilters, CompanyHit } from "@/modules/integrations/prospects";
 import * as Ledger from "@/modules/billing/ledger";
-import { getAccount } from "@/modules/billing/accounts";
+import { ReadOnlyAccount } from "@/modules/billing/standing";
 import { priceBook } from "@/modules/admin/console";
-import { PAYMENT_GRACE_DAYS } from "@/modules/business/options";
 import { publish } from "@/shared/events/outbox";
 import { isOptedOut } from "@/modules/privacy/optouts";
-import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
+import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result, writable } from "./common";
 import * as R from "./repo";
 
 /** Prospect contact details are re-checked after this long (cache-first). */
@@ -21,6 +20,7 @@ export type CompanyRow = R.CompanyRow & { inList: boolean; isLead: boolean };
 /** Search through the integrations contract, cache the companies for this business, and leave out opt-outs. */
 export function searchCompanies(actor: Actor, filters: CompanyFilters): Promise<Result<CompanyRow[]>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const hits = await Data.findCompanies(c.q, filters);
     const blocked = await R.suppressedValues(c.q, c.tenantId);
     const keep = hits.filter((h) => !h.website || !blocked.has(h.website.toLowerCase()));
@@ -63,11 +63,9 @@ export function companyDetail(actor: Actor, companyId: string, opts: { refresh?:
   });
 }
 
-/** Why spending is paused, or null: out of credits, or a payment overdue past the grace period. */
+/** Why spending is paused, or null: the account is read-only after an unpaid bill, or the business is out of credits. */
 async function spendBlocked(c: Ctx, credits: number): Promise<string | null> {
-  const acct = await getAccount(c.q, c.tenantId);
-  if (acct.paymentFailedAt && acct.paymentFailedAt < new Date(Date.now() - PAYMENT_GRACE_DAYS * 86400000))
-    return "A payment is overdue, so new lookups are paused. Ask your owner to update the card.";
+  try { await writable(c); } catch (e) { if (e instanceof ReadOnlyAccount) return e.message; throw e; }
   if ((await Ledger.balance(c.q, c.tenantId)) < credits) return "Your business is out of credits. Ask your owner to top up.";
   return null;
 }
@@ -127,7 +125,7 @@ export function revealContact(actor: Actor, meta: Meta, input: { contactId: stri
     const charged = verified ? price : 0;
     await R.saveReveal(c.q, c.tenantId, p.id, { email, phone: optedOut ? null : p.phone, verified, by: c.userId,
       name: r?.name ?? null, source: r?.source, retrievedAt: r?.retrievedAt, verifiedAt: verified ? r?.verifiedAt ?? new Date().toISOString() : null });
-    if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Contact lookup: ${p.name}`, kind: "usage", actorUserId: c.userId });
+    if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Contact lookup: ${p.name}`, kind: "usage", actorUserId: c.userId, op: "lookup", units: 1 });
     await log(c, meta, { action: "prospect.revealed", targetType: "contact", targetId: p.id, label: `Revealed the email for ${p.name}`, field: "Credits", after: String(charged) });
     if (optedOut) return ok({ id: p.id, email: null, phone: null, verified: false, charged: 0 }, `${p.name} has asked not to be contacted, so their details stay hidden. Nothing was charged.`);
     return ok({ id: p.id, email, phone: p.phone, verified, charged }, verified ? `Email revealed for ${p.name}` : `No verified email for ${p.name}. Nothing was charged.`);
@@ -155,7 +153,7 @@ async function settlePhone(c: Ctx, meta: Meta, p: R.ContactRow, price: number, r
   // Numbers on a Do Not Call list are shown (so nobody buys them again) but cost nothing: they can't be cold-called.
   const charged = r.dnc ? 0 : price;
   await R.savePhone(c.q, c.tenantId, p.id, { state: "ok", phone: r.phone, dnc: r.dnc });
-  if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Phone lookup: ${p.name}`, kind: "usage", actorUserId: c.userId });
+  if (charged) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -charged, reason: `Phone lookup: ${p.name}`, kind: "usage", actorUserId: c.userId, op: "lookup", units: 1 });
   await log(c, meta, { action: "prospect.phone_revealed", targetType: "contact", targetId: p.id, label: `Revealed the phone number for ${p.name}`, field: "Credits", after: String(charged) });
   return ok({ id: p.id, state: "ok", phone: r.phone, dnc: r.dnc, charged },
     r.dnc ? `Number revealed for ${p.name}. It’s on a Do Not Call list, so don’t cold-call it. Nothing was charged.` : `Number revealed for ${p.name}`);
@@ -221,6 +219,7 @@ const AddInput = z.object({
 /** Adds people (or whole companies) to an existing list or a new one. Adding someone twice does nothing. */
 export function addToList(actor: Actor, meta: Meta, input: z.input<typeof AddInput>): Promise<Result<{ listId: string; added: number }>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const i = AddInput.parse(input);
     if (!i.listId && !i.newList) refuse("Pick a list or name a new one.", "newList");
     if (!i.contactIds.length && !i.companyIds.length) refuse("Pick at least one person or company.");

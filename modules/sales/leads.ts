@@ -4,7 +4,7 @@ import type { Actor } from "@/modules/identity/permissions";
 import { listPeople, userNames } from "@/modules/identity/directory";
 import { publish } from "@/shared/events/outbox";
 import { isOptedOut, recordOptOut } from "@/modules/privacy/optouts";
-import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
+import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result, writable } from "./common";
 import * as R from "./repo";
 import { toE164 } from "./phone";
 import { OUTCOMES, STAGES, type LeadRow, type Outcome, type Stage } from "./repo";
@@ -29,6 +29,7 @@ export async function ownLead(c: Ctx, leadId: string, opts: { forWrite?: boolean
 
 export function createLead(actor: Actor, meta: Meta, input: { contactId: string; source?: string }): Promise<Result<{ leadId: string }>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const id = Id("That person isn’t in your prospects.").parse(input.contactId);
     const p = await R.getContact(c.q, c.tenantId, id);
     if (!p) return refuse("That person isn’t in your prospects.");
@@ -55,7 +56,7 @@ const forward = (from: Stage, to: Stage) => ORDER.indexOf(to) > ORDER.indexOf(fr
 
 /** Logs a call, email, meeting, text or note, with an optional outcome tag and next step. */
 export function logActivity(actor: Actor, meta: Meta, input: z.input<typeof Activity>): Promise<Result<undefined>> {
-  return run(actor, "sales.workspace", async (c) => ok(undefined, await applyActivity(c, input)));
+  return run(actor, "sales.workspace", async (c) => { await writable(c); return ok(undefined, await applyActivity(c, input)); });
 }
 
 /**
@@ -90,6 +91,7 @@ const Move = z.object({
 /** Moves a lead to a stage. Won and lost are audited and published; a loss needs a reason. */
 export function moveStage(actor: Actor, meta: Meta, input: z.input<typeof Move>): Promise<Result<undefined>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const m = Move.parse(input);
     const l = (await ownLead(c, m.leadId, { forWrite: true }))!;
     if (m.stage === "lost" && !m.lostReason) refuse("Say why it was lost.", "lostReason");
@@ -108,6 +110,7 @@ export function moveStage(actor: Actor, meta: Meta, input: z.input<typeof Move>)
 /** Owner only: hands one lead to someone else on the team (rep continuity). */
 export function reassignLead(actor: Actor, meta: Meta, input: { leadId: string; to: string }): Promise<Result<undefined>> {
   return run(actor, "team.manage", async (c) => {
+    await writable(c);
     const l = (await ownLead(c, input.leadId, { forWrite: true }))!;
     const to = Id("Pick someone on your team.").parse(input.to);
     const names = await userNames(c.q, [to, l.ownerId]);

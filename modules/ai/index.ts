@@ -4,8 +4,7 @@ import { assertCan, type Actor } from "@/modules/identity/permissions";
 import * as S from "@/modules/sales";
 import { priceBook } from "@/modules/admin/console";
 import * as Ledger from "@/modules/billing/ledger";
-import { getAccount } from "@/modules/billing/accounts";
-import { PAYMENT_GRACE_DAYS } from "@/modules/business/options";
+import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
 import { withPlatform, withSystem, withTenant, SYSTEM_USER_ID } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { registerConsumer } from "@/shared/events/consume";
@@ -54,6 +53,7 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>): Promise<
   } catch (e) {
     if (e instanceof Refusal || e instanceof S.UserError) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
+    if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
     throw e;
   }
 }
@@ -62,11 +62,10 @@ const toSuggestion = (r: R.Row): Suggestion => ({ id: r.id, leadId: r.leadId, ki
   flags: r.flags, engine: r.engine, createdAt: r.createdAt });
 const allowedFor = (f: S.LeadFacts): Allowed => ({ emails: f.lead.email ? [f.lead.email] : [], urls: f.company?.website ? [f.company.website] : [], phones: f.lead.phone ? [f.lead.phone] : [] });
 
+/** Refused while the account is read-only after an unpaid bill, then when the credits don't cover it. */
 async function assertCanSpend(c: Ctx, credits: number) {
+  await assertWritable(c.q, c.tenantId, c.isOwner ? "owner" : "team");
   if (!credits) return;
-  const acct = await getAccount(c.q, c.tenantId);
-  if (acct.paymentFailedAt && acct.paymentFailedAt < new Date(Date.now() - PAYMENT_GRACE_DAYS * 86400000))
-    refuse("A payment is overdue, so the assistant is paused. Ask your owner to update the card.");
   if ((await Ledger.balance(c.q, c.tenantId)) < credits) refuse("Your business is out of credits. Ask your owner to top up.");
 }
 
@@ -108,7 +107,7 @@ async function generate(actor: Actor, meta: Meta, kind: Exclude<R.Kind, "call_su
     if ("error" in again) return refuse(again.error);
     await assertCanSpend(c, price);
     const row = await R.insert(c.q, c.tenantId, { leadId: facts.lead.id, userId: c.userId, kind, status: kind === "brief" ? "ready" : "draft", content, sources, flags: built.flags, engine: model.engine, credits: price });
-    if (price) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -price, reason: `AI assistant: ${KIND_LABEL[kind]} for ${facts.lead.name}`, kind: "usage", actorUserId: c.userId });
+    if (price) await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -price, reason: `AI assistant: ${KIND_LABEL[kind]} for ${facts.lead.name}`, kind: "usage", actorUserId: c.userId, op: "ai", units: 1 });
     await publish(c.q, { type: "ai.suggestion_created", payload: { suggestionId: row.id, leadId: row.leadId, kind } });
     await audit(c.q, { action: "ai.suggestion_created", targetType: "lead", targetId: row.leadId, ip: meta.ip, userAgent: meta.userAgent,
       metadata: { label: `Assistant ${KIND_LABEL[kind]} for ${facts.lead.name}`, suggestion: row.id, engine: model.engine, credits: price, flagged: built.flags.length } });
@@ -155,6 +154,7 @@ const Approve = z.object({
 /** The rep approves (and may edit) a follow-up. It's logged on the lead and comes back as an email ready to send from their own mail app. */
 export function approveFollowUp(actor: Actor, meta: Meta, input: z.input<typeof Approve>): Promise<Result<{ mailto: string }>> {
   return tx(actor, async (c) => {
+    await assertWritable(c.q, c.tenantId, c.isOwner ? "owner" : "team");
     const row = await draftFor(c, input.suggestionId, "follow_up");
     const p = Approve.safeParse(input);
     if (!p.success) { const i = p.error.issues[0]; return refuse(i.message, String(i.path[0])); }
@@ -184,6 +184,7 @@ const ApproveSummary = z.object({
 /** The rep approves (and may edit) a meeting summary. It's saved on the lead as a meeting, with the outcome tag and next step. */
 export function approveSummary(actor: Actor, meta: Meta, input: z.input<typeof ApproveSummary>): Promise<Result<undefined>> {
   return tx(actor, async (c) => {
+    await assertWritable(c.q, c.tenantId, c.isOwner ? "owner" : "team");
     const row = await draftFor(c, input.suggestionId, "summary");
     const p = ApproveSummary.safeParse(input);
     if (!p.success) { const i = p.error.issues[0]; return refuse(i.message, String(i.path[0])); }
@@ -286,7 +287,7 @@ export async function runCallSummaries(max = 10): Promise<{ written: number; ski
     const content = { ...answer, lead: `${built.facts.lead.name} · ${built.facts.lead.company}`, callId: s.call_id };
     await withSystem(s.tenant_id, async (q) => {
       if (!(await R.fillCallSummary(q, s.tenant_id, s.id, { status: "draft", content, sources, flags: built.flags, engine: model.engine, credits: pre.price }))) return;
-      if (pre.price) await Ledger.addEntry(q, { tenantId: s.tenant_id, delta: -pre.price, reason: `AI assistant: call summary for ${pre.facts.lead.name}`, kind: "usage", actorUserId: null });
+      if (pre.price) await Ledger.addEntry(q, { tenantId: s.tenant_id, delta: -pre.price, reason: `AI assistant: call summary for ${pre.facts.lead.name}`, kind: "usage", actorUserId: null, op: "ai", units: 1 });
       await publish(q, { type: "ai.suggestion_created", payload: { suggestionId: s.id, leadId: s.lead_id, kind: "call_summary" } });
     });
     written++;
@@ -297,6 +298,7 @@ export async function runCallSummaries(max = 10): Promise<{ written: number; ski
 /** The rep confirms (and may edit) a call summary and its outcome tag. Saved on the lead as a note with the outcome. */
 export function approveCallSummary(actor: Actor, meta: Meta, input: z.input<typeof ApproveSummary>): Promise<Result<undefined>> {
   return tx(actor, async (c) => {
+    await assertWritable(c.q, c.tenantId, c.isOwner ? "owner" : "team");
     const row = await draftFor(c, input.suggestionId, "call_summary");
     const p = ApproveSummary.safeParse(input);
     if (!p.success) { const i = p.error.issues[0]; return refuse(i.message, String(i.path[0])); }

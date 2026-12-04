@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { dashboard } from "@/modules/business/overview";
-import { PAYMENT_GRACE_DAYS } from "@/modules/business/options";
 import { dayLong, dayMonth, num, when } from "@/shared/format";
 import { asOwner, ownerPage } from "./owner";
 import { OwnerOnly } from "@/components/business/OwnerOnly";
@@ -28,7 +27,7 @@ export default async function Dashboard() {
     ...d.noMfa.map((u) => ({ k: "Security", t: `${u.name} hasn’t turned on two-step sign-in`, s: d.requireMfa ? "Your policy asks for it" : "It keeps their account safe", h: `/app/team/${u.id}`, l: "Open person", c: "st warn" })),
   ].slice(0, 5);
   const lede = fresh ? "Four things and you’re selling." : todo.length ? `${todo.length} ${todo.length === 1 ? "thing needs" : "things need"} you.` : "Everything is on track.";
-  const graceEnds = d.paymentFailedAt ? new Date(d.paymentFailedAt.getTime() + PAYMENT_GRACE_DAYS * 86_400_000) : null;
+  const graceEnds = d.standing.state === "grace" ? d.standing.graceEndsAt : null;
 
   return (
     <>
@@ -36,6 +35,9 @@ export default async function Dashboard() {
         <div className="ph-l"><span className="eyebrow">{dayLong(new Date())}</span><h1 className="display d-m">{fresh ? `Welcome, ${first}.` : `Good ${greeting()}, ${first}.`}</h1><p className="lede">{lede}</p></div>
         <div className="ph-r"><Link className="btn lime" href="/app/team?invite=1">Invite a salesperson</Link></div>
       </div>
+      {d.standing.state === "read_only" && (
+        <div className="notice alert" role="status"><span className="grow"><b>Your account is read-only.</b> A payment is overdue, so selling is paused. Everything is still here. Update the card to start again.</span><Link className="btn sm" href="/app/billing">Update payment</Link></div>
+      )}
       {graceEnds && (
         <div className="notice alert" role="status"><span className="grow"><b>Your last payment didn’t go through.</b> Selling continues until {dayMonth(graceEnds)}. Update the card to keep it going.</span><Link className="btn sm" href="/app/billing">Update payment</Link></div>
       )}

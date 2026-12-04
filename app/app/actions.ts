@@ -34,6 +34,7 @@ export async function requestClosing(i: Parameters<typeof C.requestClosing>[2]) 
 export async function changePlan(i: Parameters<typeof C.changePlan>[2]) { return action("billing.manage", C.changePlan, i); }
 export async function startCheckout(i: Parameters<typeof C.startCheckout>[2]) { return action("billing.manage", C.startCheckout, i); }
 export async function confirmCheckout(i: Parameters<typeof C.confirmCheckout>[2]) { return action("billing.manage", C.confirmCheckout, i); }
+export async function openPortal() { return action("billing.manage", (a, m) => C.openPortal(a, m), undefined); }
 
 // The business's own RingCentral (only shown to owners when RingCentral calling is available). Checked and audited in the module.
 async function phoneSetting(fn: (q: import("@/shared/db/client").Queryable, a: Actor) => Promise<void>, message: string): Promise<C.Result> {

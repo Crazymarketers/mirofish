@@ -5,7 +5,9 @@ import { hasLiveAdapter, providerHealth, takesAppSecret } from "@/modules/integr
 import type { ProviderHealth } from "@/modules/integrations/contract";
 import { monthShort, shortDate } from "@/shared/format";
 import { listTenants, listPeople, ownerNames, tenantNames, userNames } from "@/modules/identity/directory";
-import { balances, movements, totalsFor } from "@/modules/billing/ledger";
+import { balances, movements, totalsFor, usageByOpAll, usageKind } from "@/modules/billing/ledger";
+import { collectedCents, paymentProblems } from "@/modules/billing/accounts";
+import { standingOf } from "@/modules/billing/standing";
 import { dailyUsage, listProviders, routes, usageByOperation, usageByTenant } from "@/modules/integrations/registry";
 
 /**
@@ -89,6 +91,22 @@ export function totals(list: Biz[], unit: number) {
   t.kept = t.revenue - t.cost;
   t.margin = t.revenue ? Math.round((t.kept / t.revenue) * 100) : 0;
   return t;
+}
+
+/**
+ * The revenue view's billing side for a period: usage by kind across every business (what the credit ledger charged),
+ * money Stripe actually collected, and the businesses whose payment failed, in grace or read-only.
+ */
+export async function billingSide(q: Queryable, from: Date, to: Date, unit: number) {
+  const usage = (await usageByOpAll(q, from, to)).map((u) => ({ op: u.op, label: usageKind(u.op).label, units: u.units, unitName: usageKind(u.op).units, credits: u.credits, value: u.credits * unit }));
+  const collected = await collectedCents(q, from, to);
+  const raw = await paymentProblems(q);
+  const names = await tenantNames(q, raw.map((p) => p.tenantId));
+  const problems = raw.map((p) => {
+    const st = standingOf({ paymentFailedAt: p.failedAt, failedAmountCents: p.amountCents, subscriptionStatus: p.subscriptionStatus });
+    return { tenantId: p.tenantId, name: names.get(p.tenantId) ?? "Unknown business", state: st.state, failedAt: p.failedAt, graceEndsAt: st.graceEndsAt, amount: (p.amountCents ?? 0) / 100 };
+  });
+  return { usage, collected: { invoices: collected.invoices / 100, packs: collected.packs / 100 }, problems };
 }
 
 /** Revenue and partner cost for the last six months, from provider calls. */
@@ -205,7 +223,7 @@ export type AuditRow = { id: string; at: Date; who: string; kind: "Staff" | "Bus
 
 const ACTION_LABEL: Record<string, string> = {
   "routing.changed": "Routing changed", "campaign.approved": "Campaign approved", "routing.failover_started": "Failover started",
-  "credits.promo_added": "Promotional credits added", "support_access.requested": "Support access requested", "billing.payment_failed": "Payment failed",
+  "credits.promo_added": "Promotional credits added", "support_access.requested": "Support access requested", "billing.payment_failed": "Payment failed", "billing.subscription_changed": "Subscription changed", "billing.portal_opened": "Billing portal opened", "billing.payment_recovered": "Overdue payment collected",
   "business.suspended": "Business suspended", "business.reactivated": "Business reactivated", "pricing.published": "Pricing version published",
   "business.created": "Business created", "business.deletion_started": "Business deletion started", "business.restored": "Business restored",
   "plan.changed": "Plan changed", "seats.changed": "Seat limit changed", "credits.added": "Credits added", "credits.corrected": "Credits corrected",

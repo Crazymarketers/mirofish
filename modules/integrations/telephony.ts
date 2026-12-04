@@ -132,7 +132,7 @@ async function finishCall(q: Queryable, c: CallRow, p: { at: Date; cause?: strin
   const done = await q.query(`update integrations.calls set status = case when answered_at is not null or $3 > 0 then 'completed' else 'failed' end, ended_at = $2, duration_sec = $3,
     end_reason = $4, credits = $5, peer_ct = null where id = $1 and status not in ('completed','failed','blocked')`, [c.id, p.at, Math.min(dur, 86400), (p.cause ?? "").slice(0, 60) || null, credits]);
   if (!done.rowCount) return false;
-  if (credits) await Ledger.addEntry(q, { tenantId: c.tenant_id, delta: -credits, reason: `Call, ${minutes} min${c.peer_masked ? ` (${c.peer_masked})` : ""}`, kind: "usage", actorUserId: null });
+  if (credits) await Ledger.addEntry(q, { tenantId: c.tenant_id, delta: -credits, reason: `Call, ${minutes} min${c.peer_masked ? ` (${c.peer_masked})` : ""}`, kind: "usage", actorUserId: null, op: "minute", units: minutes });
   await publish(q, { type: "call.completed", payload: { leadId: c.lead_id, callId: c.id, durationSec: dur, outcome: OUTCOME(c, p.cause) } });
   return true;
 }
