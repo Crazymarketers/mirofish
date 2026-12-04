@@ -99,7 +99,7 @@
   - `test_results_expire_after_24h` (freeze time with an injectable clock)
   - `test_created_run_waits_for_start` (`start:false` → `created`, holds no slot: a second `start:false` run is also accepted; `/start` → runs; `/start` twice → 409)
   - `test_created_run_expires_after_1h`
-  - `test_assets_upload_rules` (png ok 201; 9 MB → 413; `.exe` bytes labelled image/png → 415; 17th asset n=16 → 404; upload after start → 409; scenario sees `ctx.assets` in order)
+  - `test_assets_upload_rules` (png ok 201; 9 MB → 413; `.exe` bytes labelled image/png → 415; 21st asset n=20 → 404; upload after start → 409; scenario sees `ctx.assets` in order)
   - `test_cancel_running_returns_partial` (scenario saves partial then loops on `should_stop()`; cancel → `cancelled`, `partial: true`, result equals saved partial)
   - `test_killed_child_keeps_last_partial` (scenario saves partial then hangs ignoring `should_stop`; `max_seconds=1` → `stopped`, partial kept)
   - `test_phase_reported` (GET shows the last `report_phase` value while running)

@@ -109,7 +109,7 @@ Asked for by the Ad test (TinyTroupe) and Idea test (Concordia) threads, and the
 
 - All `/runs/{id}...` routes need the bearer token **and** an `X-Tenant-Id` header equal to the run's `tenant_id`; otherwise `404`.
 - `POST /runs` takes `start: bool` (default `true`). With `start: false` the run is `created`: it holds no run slot, accepts assets, and is dropped after 1 hour if never started. Inputs are still validated at this point (`422`).
-- `PUT /runs/{id}/assets/{n}` (`n` 0 to 15), only while `created`: raw body, `Content-Type` `image/png`, `image/jpeg` or `image/webp`, checked against the file's magic bytes, 8 MB each, 64 MB per run. `201`; `409` if the run isn't `created`; `413` / `415` otherwise. Assets live in the run's temp folder and are deleted with it.
+- `PUT /runs/{id}/assets/{n}` (`n` 0 to 19), only while `created`: raw body, `Content-Type` `image/png`, `image/jpeg` or `image/webp`, checked against the file's magic bytes, 8 MB each, 64 MB per run. `201`; `409` if the run isn't `created`; `413` / `415` otherwise. Assets live in the run's temp folder and are deleted with it.
 - `POST /runs/{id}/start` → `202`; `409` unless `created`; `429` + `Retry-After` when the slot is busy.
 - `POST /runs/{id}/cancel` → `202`. `created`/`queued` → `cancelled` at once. `running` → the scenario's `should_stop()` turns true; after a 10-second grace the child process is ended. Final status `cancelled`. Cancelling a finished run is a no-op `200`.
 - Statuses: `created`, `queued`, `running`, `succeeded`, `failed`, `stopped`, `cancelled`.
