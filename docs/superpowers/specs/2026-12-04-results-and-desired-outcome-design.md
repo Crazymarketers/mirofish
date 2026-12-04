@@ -35,7 +35,7 @@ A marketing team runs a research model and needs to know, on one screen, what th
 - Engine output is untrusted: schema-checked, plain text only, links http(s) only.
 - Hosting is Cloudflare Workers: no native PDF library.
 
-## Approaches for desired-outcome rounds (your pick needed)
+## Approaches for desired-outcome rounds (picked: A, 2026-12-04)
 
 How each round tests the proposed changes:
 
