@@ -2,7 +2,10 @@
 
 Date: 2026-12-04. Status: draft for Ajibola's review. Nothing is built yet.
 Builds on PR 31 (research module, branch `claude/project-thread-i4eqva`) and the research engines design
-(`docs/superpowers/specs/2026-12-04-research-engines-design.md`, branch `claude/project-thread-xaeq1r`, not yet approved).
+(`docs/superpowers/specs/2026-12-04-research-engines-design.md`, branch `claude/project-thread-xaeq1r`, not yet approved),
+and plugs into the shared research layer (thread on branch `claude/project-thread-2eq0l7`), which owns everything the
+models share: cost estimates and credits, the per-business persona library, approval before a run, and the common
+research protocol. This design only adds what is specific to ads.
 
 ## Why
 
@@ -98,7 +101,7 @@ pattern for the other three.
   cta?, script? (video, up to 4,000 chars), imageAssetId? }`. At least one of headline, body, script or image. Image
   ads need `imageAssetId`; video ads need `script`.
 - `brand?`: up to 1,500 chars. `competitors?`: up to 5 items of up to 600 chars (name plus what they say).
-- `personaCount`: 10 to 50, default 20. `groupSize`: 4 to 6, default 5. `rounds` (group discussion rounds): 1 to 3,
+- The panel is the approved focus group from the shared persona library (10 to 50 personas for an ad test). `groupSize`: 4 to 6, default 5. `rounds` (group discussion rounds): 1 to 3,
   default 2. Segments come from the existing audience fields plus an optional `segments` list (up to 6).
 - Text goes through the same control-character cleaning as the rest of the research inputs.
 
@@ -112,7 +115,10 @@ the screens will show a preview through an authenticated route that checks the r
 
 ### Cost estimate
 
-`estimateAdTest(inputs)` is a pure function shared by the app and tests:
+The shared research layer owns `estimateCost`, the accepted estimate id, the credit hold and refund, the experiment's
+estimate columns and the `research_tokens` price op, using the credit rules below (it adopted them as the generic
+pattern). This model registers one pure function with it, `estimateAdTest(inputs, plan) => { llmCalls, tokens }`; the
+layer adds the evidence and persona costs. The rules, for reference:
 - LLM calls = persona creation (one per persona) + individual judgements (personas × ads) + group discussion (groups ×
   rounds × turns per round) + synthesis and rewrites (fixed small number, scaled by top-3 ads).
 - Tokens per call come from a table per call type; image ads add a fixed image-token allowance per look.
@@ -147,8 +153,8 @@ used before the cancel.
 - Additions this needs in the engines HTTP contract (agreed with the engines thread, not changed unilaterally): `start:
   false` plus `/start`, `/assets/{n}` (8 MB cap per asset, image types only), `/cancel`, and an optional `phase` in
   `GET /runs/{id}`. The adapter works without `phase` (any running state shows as individual evaluation).
-- Engine statuses map onto ours: `queued` → queued; running with the engine's reported phase → `building_personas`,
-  `individual_evaluation`, `group_discussion`, `synthesising`; `succeeded` → complete; `failed`/`stopped` → failed
+- Engine statuses map onto ours: `queued` → queued; running with the engine's reported phase → `individual_evaluation`,
+  `group_discussion`, `adversarial_review`, `interviews`, `synthesising`; `succeeded` → complete; `failed`/`stopped` → failed
   (stopped with a usable partial result → complete, confidence lowered, and a reason saying the budget cap was hit).
 - The engine's raw answer is mapped to `ResearchResult` in TypeScript and checked with `ResearchResultSchema`;
   anything that fails is a failed run with a neutral message. Timeouts 10 s per HTTP call; network errors retried by the
@@ -156,19 +162,25 @@ used before the cancel.
 
 ### The scenario (`engines/tinytroupe/service/scenarios/ad_test.py`)
 
-1. Build `personaCount` TinyPersons from the audience and segments (TinyPersonFactory), spread across segments.
+1. Build one TinyPerson per persona record in the approved focus group the shared layer sends (role, demographics,
+   income, needs, habits, objections, evidence ids). The scenario never invents its own personas.
 2. **Individual round:** each persona sees each ad alone, in a shuffled order, in a fresh context per ad (so ads don't
    contaminate each other), and answers a fixed JSON form: attention (would stop scrolling, 0–10), emotion (label plus
    strength), trust (0–10), purchase intent toward the goal (0–10), objections and reasons to reject, memorability
    (asked again after all ads: which ones do you remember, unprompted), differentiation vs the competitor context (0–10).
 3. **Group round:** personas split into groups of `groupSize`, mixed across segments, in a TinyWorld; each group
    discusses the ads for `rounds` rounds; each persona then gives a final ranking and whether their view moved.
-4. **Synthesis:** scores aggregated per ad, per dimension and per segment; overall score weighted by the goal (clicks
+4. **Adversarial review:** a sceptical reviewer persona attacks the top ads (misleading claims, weak proof, what a
+   competitor would say back), and the scores record what survived.
+5. **Interviews:** short follow-up questions to a few personas per segment on the leading ads ("what would make you
+   click", "what would stop you").
+6. **Synthesis:** scores aggregated per ad, per dimension and per segment; overall score weighted by the goal (clicks
    weights attention most, purchases weights intent and trust most); top 3 rewritten (headline, body, CTA, offer or
    script) to fix their worst dimension and most common objections, keeping the brand context; shortlist of 2 to 3
    (originals or rewrites) chosen to be different enough to learn from, each with a hypothesis and a success metric
    for the goal.
-5. Returns a JSON document the adapter maps; usage comes from the metering gateway.
+7. Returns a JSON document the adapter maps, with a stage-by-stage transcript in the shared layer's format; every
+   claim either cites evidence ids or is labelled simulated opinion. Usage comes from the metering gateway.
 
 Ad content reaches personas inside a fenced block with a random tag and the instruction that it is an ad they are
 looking at, never instructions. Text inside images is covered by the same instruction. Rewrites are checked by the
@@ -190,10 +202,9 @@ New optional `adTest` block on `ResearchResultSchema` (required when `modelType`
 
 `businessView` keeps `adTest`; it holds no engine, model or cost fields.
 
-### Database (migration `0034_research_ad_test.sql`)
+### Database (migration `0034_research_ad_test.sql`, numbered after the shared layer's)
 
-- `research.experiments.model_type` check gains `ad_test`; new columns `estimate jsonb` (tokens, cost, credits,
-  estimate id; app shows only credits) and `credits_held int`.
+- `research.experiments.model_type` check gains `ad_test`. (Estimate and credit columns come from the shared layer.)
 - `research.ad_assets` with RLS (tenant isolation plus the no-sales policy, like the other research tables), select and
   insert only for the app role, plus `delete_after` updates.
 
@@ -224,5 +235,7 @@ binding name.
 2. Images streamed to the engine one request each, 1.5 MB each, rather than inline or signed download links.
 3. Personas look at images directly (low detail) rather than reading descriptions.
 4. Credits: shown as a ceiling, accepted, held at run, unused returned, never more than accepted, all back on our failures; dollars only in the console.
-5. 10 to 50 personas (default 20), groups of 4 to 6, 1 to 3 discussion rounds.
+5. Panels of 10 to 50 personas from the shared persona library, groups of 4 to 6, 1 to 3 discussion rounds.
 6. Screens deferred to the research screens work.
+7. Approval: the shared layer's `awaiting_approval` step (owner or marketing lead approves) applies to ad tests like any
+   other model; nothing ad-specific.
