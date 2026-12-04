@@ -44,5 +44,7 @@ export async function findStored(q: Queryable, kind: Kind, externalId: string, m
 export async function eraseSubjects(q: Queryable, hashes: string[]): Promise<number> {
   if (!hashes.length) return 0;
   await q.query("delete from integrations.external_refs where subject_hashes && $1::text[]", [hashes]);
+  // The platform email log keeps only a fingerprint and domain, but erasure removes the link too (platform rows; a no-op from a business's context).
+  await q.query("delete from integrations.mail_messages where recipient_hash = any($1::text[])", [hashes]);
   return (await q.query("delete from integrations.records where email_hash = any($1::text[]) or phone_hash = any($1::text[])", [hashes])).rowCount ?? 0;
 }

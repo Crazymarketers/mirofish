@@ -159,6 +159,17 @@ describe("read-only after the grace period", () => {
     expect(await S.moveStage(b.rep, meta, { leadId: b.lead, stage: "contacted" } as never)).not.toEqual({ ok: false, error: TEAM_RO });
   });
 
+  it("publishes a paid invoice for the receipt email, and nothing for a zero invoice", async () => {
+    const id = "in_" + randomUUID().slice(0, 8);
+    const inv = (amount: number, iid: string) => ({ id: iid, object: "invoice", customer: b.customer, number: "INV-10", amount_due: amount, amount_paid: amount, currency: "usd", status: "paid",
+      created: 1764300000, status_transitions: { finalized_at: 1764300000, paid_at: 1764300100 }, hosted_invoice_url: "https://invoice.stripe.com/i/x", invoice_pdf: null, metadata: {} });
+    await handleStripeEvent(evt("invoice.paid", inv(4900, id)));
+    await handleStripeEvent(evt("invoice.paid", inv(0, "in_" + randomUUID().slice(0, 8))));
+    const rows = await db<{ payload: Record<string, unknown> }>("select payload from platform.events_outbox where type = 'billing.invoice_paid' and tenant_id = $1", [b.t]);
+    expect(rows.map((r) => r.payload)).toEqual([{ businessId: b.t, invoiceId: id, number: "INV-10", amountCents: 4900, currency: "usd",
+      paidAt: new Date(1764300100 * 1000).toISOString(), hostedUrl: "https://invoice.stripe.com/i/x" }]);
+  });
+
   it("counts the grace period from the first decline, not Stripe's later retries", async () => {
     const c = await business("Retry Co");
     const inv = () => ({ id: "in_" + randomUUID().slice(0, 8), object: "invoice", customer: c.customer, number: "INV-1", amount_due: 9900, currency: "usd", status: "open",

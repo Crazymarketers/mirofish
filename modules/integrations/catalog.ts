@@ -11,6 +11,8 @@ import { mockCalling } from "./adapters/mock-calling";
 import { mockCalendar } from "./adapters/mock-calendar";
 import { SALESHANDY_KEY, saleshandyAdapter, saleshandyWebhook } from "./adapters/saleshandy";
 import { TELNYX_KEY, telnyxAdapter, telnyxWebhook } from "./adapters/telnyx";
+import { RESEND_KEY, resendMailer, resendWebhook, type PlatformMailer } from "./adapters/resend";
+import { MAIL_FLAG } from "@/shared/mail/mailer";
 
 /**
  * The adapter registry. Each provider is one adapter that implements one or more contracts (ports). The rest of
@@ -54,6 +56,11 @@ export type AdapterDef = {
   /** Business-owned accounts: how to swap a refresh token for a new access token. */
   webhook?: WebhookSpec;
   oauth?: { refresh(refreshToken: string, signal: AbortSignal): Promise<{ accessToken: string; refreshToken?: string; expiresAt: Date }> };
+  /**
+   * Platform email (account, security and billing messages only). Deliberately not a port: routing only ever picks
+   * adapters by port, so an adapter that only sends platform email can never be chosen for sales outreach.
+   */
+  mail?: (d: Deps) => PlatformMailer;
 };
 
 export const DEFAULT_LIMITS: Limits = { perMinute: 60, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 };
@@ -90,6 +97,15 @@ export function resolve<P extends Port>(port: P, key: string): PortImpl<P> | nul
   const id = `${key}:${port}`;
   if (!instances.has(id)) instances.set(id, make({ apiKey: vaultKey(key), http }));
   return instances.get(id) as PortImpl<P>;
+}
+
+/** The platform email sender for a provider, or null when it isn't registered, doesn't send platform email, or is switched off. */
+export function resolveMail(key: string): PlatformMailer | null {
+  const def = defs.get(key);
+  if (!def?.mail || !isSwitchedOn(def)) return null;
+  const id = `${key}:mail`;
+  if (!instances.has(id)) instances.set(id, def.mail({ apiKey: vaultKey(key), http }));
+  return instances.get(id) as PlatformMailer;
 }
 
 /** An instance with no platform key, for calls that carry a business's own key (checking it before it's saved). */
@@ -136,6 +152,16 @@ registerAdapter({
   ports: { calling: (d) => telnyxAdapter(d) }, unsupported: ["startCall", "endCall", "getRecording", "getTranscript"],
   limits: { perMinute: 600, timeoutMs: 10_000, maxAttempts: 3, breakerAfter: 8, coolDownMs: 60_000, budgetMs: 20_000 },
   creditCents: 0, webhook: telnyxWebhook,
+});
+/**
+ * Platform email (invites, codes, resets, security notices, receipts) on the platform's own account. No ports: it
+ * can't serve sales outreach. Resend's default cap is 2 requests a second; we stay under it.
+ */
+registerAdapter({
+  key: RESEND_KEY, version: "1.0.0", flag: MAIL_FLAG, ownership: "platform",
+  ports: {}, mail: (d) => resendMailer(d),
+  limits: { perMinute: 100, timeoutMs: 10_000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 20_000 },
+  creditCents: 0, webhook: resendWebhook,
 });
 registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",

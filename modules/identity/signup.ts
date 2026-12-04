@@ -48,10 +48,7 @@ export async function startSignup(input: { name: string; email: string; password
 }
 
 function mailCode(email: string, code: string) {
-  return sendMail({
-    to: email, subject: `${code} is your ProveAndLaunch code`,
-    text: `Your code is ${code}. It works for ${SIGNUP.codeMinutes} minutes.\n\nIf you didn’t try to create a ProveAndLaunch account, ignore this email.`,
-  });
+  return sendMail({ to: email, template: "signup_code", data: { code, minutes: SIGNUP.codeMinutes } });
 }
 
 export async function signupState(token: string | undefined) {

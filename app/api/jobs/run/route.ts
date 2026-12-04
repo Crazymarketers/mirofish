@@ -4,6 +4,7 @@ import { checkDeadlines } from "@/modules/privacy";
 import { deliverAlerts } from "@/modules/admin/notify";
 import { dispatchEvents } from "@/shared/events/consume";
 import "@/modules/sales"; // registers the sales timeline consumer
+import "@/modules/billing/receipts"; // registers the receipt email consumer
 import * as AI from "@/modules/ai"; // registers the call-summary consumer
 
 /**

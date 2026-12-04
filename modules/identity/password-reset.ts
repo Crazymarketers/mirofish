@@ -6,6 +6,7 @@ import { sendMail } from "@/shared/mail/mailer";
 import { appUrl } from "@/shared/config";
 import { hashPassword, validateNewPassword } from "./passwords";
 import type { Role } from "./permissions";
+import { userEmail } from "./directory";
 
 /** Design copy: "a reset link is on its way. It works for 30 minutes." */
 export const RESET = { minutes: 30, maxPerHour: 3 } as const;
@@ -23,13 +24,7 @@ export async function requestPasswordReset(email: string, why: "forgot" | "acces
   const u = r.rows[0];
   if (!u) return;
   // A failed send must look the same as an unknown email, or the error itself tells people which emails have accounts.
-  const send = sendMail({
-    to: u.email,
-    subject: why === "forgot" ? "Reset your ProveAndLaunch password" : "Your ProveAndLaunch access was reset",
-    text: `${why === "forgot" ? "Someone asked to reset the password for this account." : "Your business owner reset your access, so you were signed out everywhere."}\n\n`
-      + `Choose a new password here: ${appUrl()}/reset/${token}\n\nThe link works for ${RESET.minutes} minutes and only once.`
-      + (why === "forgot" ? " If it wasn’t you, ignore this email; your password stays the same." : ""),
-  });
+  const send = sendMail({ to: u.email, template: "password_reset", data: { url: `${appUrl()}/reset/${token}`, minutes: RESET.minutes, why } });
   // The owner resetting someone's access should hear about a failure; only the public form must stay silent.
   if (why !== "forgot") return send;
   await send.catch((e) => console.error(JSON.stringify({ level: "error", msg: "reset email not sent", error: (e as Error).message })));
@@ -51,13 +46,18 @@ export async function completePasswordReset(token: string, password: string, met
   if (problems.length) return { status: "invalid", error: problems[0].endsWith(".") ? problems[0] : problems[0] + "." };
   if (!token || token.length > 200) return { status: "gone" };
   const hash = await hashPassword(pw);
-  return withAnonymous(async (q) => {
+  const done = await withAnonymous(async (q) => {
     const r = await q.query<{ user_id: string; tenant_id: string; role: Role }>("select * from identity.reset_complete($1, $2)", [hashToken(token), hash]);
     const u = r.rows[0];
-    if (!u) return { status: "gone" as const };
+    if (!u) return { status: "gone" as const, email: null };
     await actAs(q, { tenantId: u.tenant_id, userId: u.user_id, role: u.role as Exclude<Role, "super_admin"> });
     await audit(q, { action: "auth.password_reset", targetType: "user", targetId: u.user_id, ip: meta.ip, userAgent: meta.userAgent,
       metadata: { field: "Password", before: "—", after: "Changed", label: "Password reset by email link" } });
-    return { status: "ok" as const };
+    return { status: "ok" as const, email: await userEmail(q, u.user_id), tenantId: u.tenant_id };
   });
+  // A security notice to the account itself, after the change is saved. Best effort: the new password already works.
+  if (done.status === "ok" && done.email)
+    await sendMail({ to: done.email, template: "password_changed", tenantId: done.tenantId, data: { url: `${appUrl()}/sign-in` } })
+      .catch((e) => console.error(JSON.stringify({ level: "error", msg: "password changed notice not sent", error: (e as Error).message })));
+  return { status: done.status };
 }

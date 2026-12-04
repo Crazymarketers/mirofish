@@ -166,6 +166,18 @@ PCI (SAQ A: card entry only on Stripe-hosted pages), tax and invoice records kep
 
 Built in test mode (live keys refused by code). Checklist: /mnt/project-files/stripe/go-live-checklist.md
 
+Resend
+
+Platform email only: invites, sign-up codes, password resets and password-changed notices, security alerts to the super admin, billing receipts. Never sales outreach (no contract in the registry; templates are a closed set; only identity, admin and billing code may send)
+
+Delivery log only: provider email id, template, business, recipient fingerprint and domain, status and event times (kept 180 days, erased with a deletion request). No address or message body
+
+Not applicable: our own transactional email on our own account, nothing resold or cached. Terms and DPA to accept when the account is used for production
+
+SPF, DKIM and DMARC on the sending subdomain; transactional only (CAN-SPAM's unsubscribe rule doesn't apply); provider's suppression list after hard bounces and complaints; bounces and complaints alert the super admin
+
+Adapter built, switched off (RESEND_ADAPTER=off). Checklist: /mnt/project-files/resend/go-live-checklist.md
+
 Meta, Google Ads
 
 Ads (research phase)

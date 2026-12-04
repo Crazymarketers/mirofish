@@ -15,6 +15,7 @@ import { auditRows, priceBook } from "./console";
 import * as Dir from "@/modules/identity/directory";
 import * as Ledger from "@/modules/billing/ledger";
 import * as Reg from "@/modules/integrations/registry";
+import { setWebhookSecret } from "@/modules/integrations";
 import { matchAudit, type AuditFilter } from "./audit-filter";
 
 export type Meta = { ip: string; userAgent: string };
@@ -352,6 +353,20 @@ export function setProviderKey(actor: Actor, meta: Meta, input: { key: string; s
     await log(q, meta, { action: old ? "key.replaced" : "key.connected", reason: p.reason, field: pr.display_name, before: old ? `••••${old.last4}` : "—", after: `••••${last4}` });
     await publish(q, { type: "integration.key_rotated", tenantId: null, payload: { providerKey: pr.key, last4 } });
     return ok(old ? `${pr.display_name} key replaced. The old one works for 24 more hours.` : `${pr.display_name} key connected`);
+  });
+}
+
+const MailHookSecret = z.string().trim().regex(/^whsec_[A-Za-z0-9+/=]{22,200}$/, "Paste the signing secret from the email provider’s webhook page. It starts with whsec_.");
+
+/**
+ * The signing secret for platform email delivery events (bounces, complaints). Encrypted into the vault; only events
+ * signed with it are accepted. Never returned or logged; setWebhookSecret writes the audit entry with its last four.
+ */
+export function setMailWebhookSecret(actor: Actor, _meta: Meta, input: { secret: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const secret = MailHookSecret.parse(input?.secret ?? "");
+    await setWebhookSecret(q, actor, "Resend", secret);
+    return ok("Webhook secret saved. Only delivery events signed with it are accepted.");
   });
 }
 
