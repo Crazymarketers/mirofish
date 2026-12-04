@@ -64,7 +64,7 @@ export function disclaimerText(variant: "short" | "full"): string {
 /** HTML for shared links and HTML-to-PDF exports, styled with the existing design classes. */
 export function disclaimerHtml(variant: "short" | "full"): string {
   const v = `data-disclaimer-version="${DISCLAIMER.version}"`;
-  if (variant === "short") return `<aside role="note" aria-label="About these results" class="panel pad small" ${v}><b>AI simulation.</b> ${escapeHtml(DISCLAIMER.short)}</aside>`;
+  if (variant === "short") return `<aside role="note" aria-label="About these results" class="panel" ${v}><div class="pad small"><b>AI simulation.</b> ${escapeHtml(DISCLAIMER.short)}</div></aside>`;
   return `<footer aria-label="AI simulation disclaimer" class="tiny" ${v}>${DISCLAIMER.full.map((p) => `<p>${escapeHtml(p)}</p>`).join("")}</footer>`;
 }
 
