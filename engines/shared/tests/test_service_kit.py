@@ -299,3 +299,12 @@ def test_scenario_exception_hides_traceback(make_client, capfd):
     assert body["status"] == "failed" and body["error"] == "scenario_failed" and body["partial"] is False
     assert "sk-should-not-leak" not in json.dumps(body) and "Traceback" not in json.dumps(body)
     assert "RuntimeError" in capfd.readouterr().out
+
+
+def test_child_process_never_sees_service_secrets(make_client, monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", REAL_KEY)
+    monkeypatch.setenv("ENGINE_SERVICE_TOKEN", TOKEN)
+    monkeypatch.setenv("OPENAI_API_KEY", REAL_KEY)
+    c = make_client("mock")
+    body = wait(c, start(c, "env_probe").json()["run_id"])
+    assert body["status"] == "succeeded" and body["result"] == {"seen": []}

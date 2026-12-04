@@ -58,3 +58,11 @@ def list_assets(inputs: SampleInputs, ctx: RunContext) -> dict:
 SCENARIOS = {name: ScenarioSpec(run=fn, inputs=SampleInputs)
              for name, fn in {"echo": echo, "cooperative": cooperative, "hang": hang,
                               "boom": boom, "list_assets": list_assets}.items()}
+
+
+def env_probe(inputs: SampleInputs, ctx: RunContext) -> dict:
+    import os
+    return {"seen": sorted(k for k in ("LLM_API_KEY", "ENGINE_SERVICE_TOKEN", "OPENAI_API_KEY") if k in os.environ)}
+
+
+SCENARIOS["env_probe"] = ScenarioSpec(run=env_probe, inputs=SampleInputs)

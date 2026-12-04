@@ -30,10 +30,20 @@ RUN --mount=type=secret,id=ca,required=false sh -c '[ -s /run/secrets/ca ] && ex
     pip install -c /app/constraints.txt -r /app/service-requirements.txt /app/shared'
 COPY mirofish/PINNED /app/PINNED
 COPY mirofish/service /app/service
-RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin engine
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin engine \
+    && mkdir -p /app/upstream/backend/logs /app/upstream/backend/uploads \
+    && chown 10001 /app/upstream/backend/logs /app/upstream/backend/uploads
 USER 10001
 WORKDIR /app/service
 ENV HOME=/tmp
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+
+# Runs this service's own tests in mock mode: docker build --target test ...; docker run --rm <image>
+FROM service AS test
+USER root
+RUN --mount=type=secret,id=ca,required=false sh -c '[ -s /run/secrets/ca ] && export PIP_CERT=/run/secrets/ca; \
+    pip install -c /app/constraints.txt pytest'
+USER 10001
+CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "/app/service/tests"]

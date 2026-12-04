@@ -58,7 +58,16 @@ class Run:
     last_partial: dict | None = None
 
 
+# Secrets the engine code must never see. The real LLM key stays with the gateway in the parent process.
+SCRUBBED_ENV = ("LLM_API_KEY", "ENGINE_SERVICE_TOKEN", "OPENAI_API_KEY", "AZURE_OPENAI_KEY", "AZURE_OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY")
+
+
 def _child_main(spec: ScenarioSpec, inputs: dict, ctx: RunContext) -> None:
+    import os
+
+    for name in SCRUBBED_ENV:
+        os.environ.pop(name, None)
     conn = ctx._conn
     try:
         model = spec.inputs.model_validate(inputs)
