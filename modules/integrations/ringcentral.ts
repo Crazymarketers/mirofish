@@ -11,6 +11,7 @@ import { asPlatform, enqueue, runProviderJob, type Handler } from "./runtime";
 import { connectionAccessToken, disconnectUserConnection, myConnection, setupUserWebhook, setupUserWebhookFor, userAccessToken, type UserConnectionSummary } from "./user-connections";
 import { linkExternal, type WebhookResult } from "./webhooks";
 import { callLedger, type CallLedger } from "./call-ledger";
+import { callBlock } from "./telephony";
 
 /**
  * RingCentral for businesses that already use it. Each rep connects their own RingCentral user; ProveAndLaunch then
@@ -185,7 +186,8 @@ export async function setAnnouncementConfirmed(q: Queryable, actor: Actor, confi
 
 /**
  * Places a click-to-call through the rep's own RingCentral and remembers it, so RingCentral's first call event for that
- * number (which carries a different id) is attached to this lead. Refuses numbers on the opt-out list. Returns our call id.
+ * number (which carries a different id) is attached to this lead. Applies the same checks as every calling provider
+ * first: the opt-out list, the national Do Not Call registry and calling hours in the lead's time zone. Returns our call id.
  */
 export async function placeCall(q: Queryable, actor: Actor, p: { leadId: string; to: string; ledger?: CallLedger }): Promise<{ callRef: string | null }> {
   assertCan(actor, "sales.workspace", { tenantId: actor.tenantId });
@@ -194,7 +196,9 @@ export async function placeCall(q: Queryable, actor: Actor, p: { leadId: string;
   const line = await myLine(q);
   if (!line.available) throw new ProviderError("bad_request", "Your owner hasn’t turned on RingCentral calling");
   if (!line.connected || line.status !== "active") throw new ProviderError("auth", "Connect your RingCentral first");
-  const r = await ledger.startCall(q, { leadId: p.leadId, to: p.to, from: line.ringFrom ?? "", providerKey: RC_KEY });
+  const block = await callBlock(q, p.to, { live: true });
+  if (block) throw block.code === "opted_out" ? new OptedOutError() : new CallBlockedError(block.message);
+  const r = await ledger.startCall(q, { leadId: p.leadId, to: p.to, from: line.ringFrom ?? "", providerKey: RC_KEY, userId: actor.userId });
   if (r.externalId.startsWith("ro:"))
     await q.query("insert into integrations.ringcentral_dials(tenant_id, user_id, lead_id, call_id, ringout_id, to_hash) values (app.current_tenant(), $1, $2, $3, $4, $5)",
       [actor.userId, p.leadId, r.callId, r.externalId.slice(0, 100), hashSubject("phone", p.to)]);
@@ -203,6 +207,10 @@ export async function placeCall(q: Queryable, actor: Actor, p: { leadId: string;
 
 export class OptedOutError extends Error {
   constructor() { super("This person has asked not to be contacted."); this.name = "OptedOut"; }
+}
+/** Do Not Call registry or calling hours: the message is written for the rep. */
+export class CallBlockedError extends Error {
+  constructor(message: string) { super(message); this.name = "CallBlocked"; }
 }
 
 // ---------- Call events (webhooks) ----------
@@ -228,7 +236,8 @@ export async function receiveRcEvent(target: Target, raw: string, ledger: CallLe
     if (!callRef) return "ignored";
     if (e.stage === "answered") await ledger.recordCallEvent(q, { providerKey: RC_KEY, externalId: e.telephonySessionId, callRef, kind: "answered", at: e.at });
     if (e.stage === "ended") {
-      await ledger.recordCallEvent(q, { providerKey: RC_KEY, externalId: e.telephonySessionId, callRef, kind: "completed", at: e.at, hangupCause: e.reason ?? (e.missed ? "missed" : undefined) });
+      await ledger.recordCallEvent(q, { providerKey: RC_KEY, externalId: e.telephonySessionId, callRef, kind: "completed", at: e.at, hangupCause: e.missed ? "no_answer" : e.reason ?? undefined,
+        consent: (await announcementStatus(q)).confirmedAt ? "provider_announcement" : undefined });
       await asPlatform((pq) => enqueue(pq, { providerKey: RC_KEY, operation: "ringcentral.callLog", runAfter: new Date(Date.now() + CALL_LOG_DELAY_MS), maxAttempts: 4,
         payload: { connectionId: target.connectionId, tenantId: target.tenantId, session: e.telephonySessionId, callRef } }));
     }
@@ -276,7 +285,10 @@ export function rcJobHandlers(ledger: () => CallLedger = callLedger): Record<str
       const rec = entries.find((x) => x.recording)?.recording ?? null;
       const ok = await announced(p.tenantId);
       await withSystem(p.tenantId, async (q) => {
-        await ledger().recordCallEvent(q, { providerKey: RC_KEY, externalId: p.session, callRef: p.callRef, kind: "completed", at: entries[0].startedAt ?? new Date().toISOString(), durationSec });
+        const start = entries[0].startedAt ? +new Date(entries[0].startedAt) : Date.now() - durationSec * 1000;
+        // Usually the call already ended on its webhook; this fills in RingCentral's own length and the consent if it didn't.
+        await ledger().recordCallEvent(q, { providerKey: RC_KEY, externalId: p.session, callRef: p.callRef, kind: "completed", at: new Date(start + durationSec * 1000).toISOString(), durationSec,
+          consent: ok ? "provider_announcement" : undefined });
         // Recordings (and transcripts, below) are only taken in once the owner has confirmed RingCentral's announcement.
         if (rec && ok) await ledger().saveRecording(q, { callRef: p.callRef, providerRef: `${RC_KEY}:${p.connectionId}:${rec.id}`, consentSource: "provider_announcement" });
       });
@@ -311,5 +323,5 @@ export async function fetchRcRecording(q: Queryable, providerRef: string): Promi
   if (!tenant || tenantId !== tenant) return null;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 20_000);
-  try { return await calling().fetchRecording(m[2], { signal: ac.signal, token }); } finally { clearTimeout(timer); }
+  try { return await calling().streamRecording(m[2], { signal: ac.signal, token }); } finally { clearTimeout(timer); }
 }

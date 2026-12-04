@@ -33,6 +33,7 @@ export async function draftFollowUp(i: { leadId: string }) { return act(async (a
 export async function summarizeMeeting(i: { leadId: string; notes: string }) { return act(async (a, m) => lean(await AI.summarizeMeeting(a, m, i))); }
 export async function approveFollowUp(i: { suggestionId: string; subject: string; body: string }) { return act((a, m) => AI.approveFollowUp(a, m, i)); }
 export async function approveSummary(i: Parameters<typeof AI.approveSummary>[2]) { return act((a, m) => AI.approveSummary(a, m, i)); }
+export async function approveCallSummary(i: Parameters<typeof AI.approveCallSummary>[2]) { return act((a, m) => AI.approveCallSummary(a, m, i)); }
 export async function rejectSuggestion(i: { suggestionId: string }) { return act((a, m) => AI.rejectSuggestion(a, m, i)); }
 
 export async function revealContact(i: { contactId: string }) { return act((a, m) => S.revealContact(a, m, i)); }
@@ -70,4 +71,38 @@ export async function disconnectCalendar(i: { providerKey: string }) {
     await withTenant({ tenantId: a.tenantId!, userId: a.userId, role: a.role as "sales" }, (q) => disconnectUserConnection(q, a, i.providerKey));
     return { ok: true, message: "Calendar disconnected. Meetings already booked stay on it.", data: undefined };
   });
+}
+
+// Email sequences. The rep sees the sending limits and the unsubscribe rule and confirms them before anyone is added.
+export async function sequenceReadiness(i: { leadId: string; sequenceId: string }) { return act((a) => S.sequenceReadiness(a, i)); }
+export async function startSequence(i: { leadId: string; sequenceId: string; confirmed: true }) { return act((a, m) => S.startSequence(a, m, i)); }
+export async function startSequenceForList(i: { listId: string; sequenceId: string; confirmed: true }) { return act((a, m) => S.startSequenceForList(a, m, i)); }
+export async function changeSequence(i: { leadId: string; sequenceId: string; change: "pause" | "resume" | "remove" }) { return act((a, m) => S.changeSequence(a, m, i)); }
+export async function listSequenceReadiness(i: { listId: string; sequenceId: string }) { return act((a) => S.listSequenceReadiness(a, i)); }
+
+// Calls and texts. The module checks the opt-out and do-not-contact lists, the Do Not Call registry, calling hours,
+// credits and carrier registration before anything is dialled or sent.
+export async function startCall(i: { leadId: string }) { return act((a, m) => S.startCall(a, m, i)); }
+export async function hangUp(i: { callId: string }) {
+  const r = await act((a, m) => S.hangUp(a, m, i));
+  // A demo call's transcript is ready at once: put it on the timeline and write its summary now rather than on the next scheduled run.
+  if (r.ok) await afterCall();
+  return r;
+}
+export async function callStatus(i: { callId: string }) {
+  const a = await actor();
+  if (!a) return { ok: false as const, error: "Only salespeople and the owner can do this." };
+  const r = await S.callStatus(a, i.callId);
+  return r.ok ? { ok: true as const, call: r.data } : r;
+}
+export async function callTranscript(i: { callId: string }) { return act((a, m) => S.callTranscript(a, m, i)); }
+export async function sendText(i: { leadId: string; body: string }) { return act((a, m) => S.sendText(a, m, i)); }
+
+async function afterCall() {
+  try {
+    const { dispatchEvents } = await import("@/shared/events/consume");
+    await dispatchEvents(50);
+    await AI.runCallSummaries(3);
+    await dispatchEvents(20);
+  } catch (e) { console.warn(JSON.stringify({ level: "warn", msg: "after-call work deferred to the scheduler", error: (e as Error).message.slice(0, 200) })); }
 }

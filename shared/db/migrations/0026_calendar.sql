@@ -4,7 +4,7 @@
 -- ---------- The two calendar providers, as the super admin console lists them ----------
 alter table integrations.providers drop constraint providers_category_check;
 alter table integrations.providers add constraint providers_category_check
-  check (category in ('signals','contacts','verification','voice','ai','payments','ads','research','calendar'));
+  check (category in ('signals','contacts','verification','voice','ai','payments','ads','research','outreach','calendar'));
 insert into integrations.providers(key, display_name, category, status, pillar, business_label, key_type, used_for, backup, sort)
 values ('GoogleCalendar', 'Google Calendar', 'calendar', 'disconnected', 'Sales', 'Their own calendar', 'Customer sign-in', 'Free times, meetings with video links, invites', 'None', 40),
        ('Microsoft365', 'Microsoft 365', 'calendar', 'disconnected', 'Sales', 'Their own calendar', 'Customer sign-in', 'Free times, meetings with video links, invites', 'None', 41)

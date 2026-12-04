@@ -7,3 +7,4 @@ process.env.BREACHED_PASSWORD_CHECK = "false";
 process.env.CONTEXT_SIGNING_KEY = Buffer.alloc(32, 9).toString("base64");
 process.env.VAULT_ENCRYPTION_KEY = Buffer.alloc(32, 5).toString("base64");
 process.env.CONNECTIONS_ENCRYPTION_KEY = Buffer.alloc(32, 3).toString("base64");
+process.env.RECORDINGS_ENCRYPTION_KEY = Buffer.alloc(32, 11).toString("base64");

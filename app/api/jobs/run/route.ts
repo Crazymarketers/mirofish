@@ -3,10 +3,15 @@ import { runScheduled } from "@/modules/integrations/live";
 import { checkDeadlines } from "@/modules/privacy";
 import { deliverAlerts } from "@/modules/admin/notify";
 import { syncDueMeetings } from "@/modules/sales";
+import { dispatchEvents } from "@/shared/events/consume";
+import "@/modules/sales"; // registers the sales timeline consumer
+import * as AI from "@/modules/ai"; // registers the call-summary consumer
 
 /**
  * Scheduled background work: live provider key checks and credit sync, due job retries, cache retention, calendar sync, alerts for
- * deletion requests close to their 30-day deadline, then sending new alerts and incidents to Slack/email.
+ * deletion requests close to their 30-day deadline, then sending new alerts and incidents to Slack/email, and handing new
+ * events to the modules that consume them (sequence activity and calls onto lead timelines), and writing call summaries. Polling for email-sequence activity
+ * whose webhooks aren't delivering runs inside runScheduled.
  * Called every few minutes by the Worker's Cron Trigger (worker.ts) with `Authorization: Bearer $JOBS_SECRET`.
  */
 export async function POST(req: Request) {
@@ -20,7 +25,11 @@ export async function POST(req: Request) {
     const meetings = await syncDueMeetings().catch((e: Error) => { console.error(JSON.stringify({ level: "error", msg: "meeting sync failed", error: e.message.slice(0, 200) })); return { people: 0, changed: 0, failed: 1 }; });
     const privacy = await checkDeadlines();
     const delivered = await deliverAlerts();
-    return Response.json({ ...jobs, meetingsSynced: meetings.people, meetingsChanged: meetings.changed, privacyAlerts: privacy.alerts, alertsSent: delivered.sent, alertsFailed: delivered.failed });
+    const events = await dispatchEvents();
+    // Call summaries queued by the events just applied, then their own events (the summary appears on the lead).
+    const summaries = await AI.runCallSummaries(10);
+    if (summaries.written) await dispatchEvents(50);
+    return Response.json({ ...jobs, callSummaries: summaries.written, meetingsSynced: meetings.people, meetingsChanged: meetings.changed, privacyAlerts: privacy.alerts, alertsSent: delivered.sent, alertsFailed: delivered.failed, eventsApplied: events.applied, eventsFailed: events.failed });
   } catch (e) {
     console.error(JSON.stringify({ level: "error", msg: "scheduled jobs failed", error: (e as Error).message }));
     return new Response("Try again", { status: 500 });

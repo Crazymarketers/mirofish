@@ -49,6 +49,7 @@ const OPS: [string, string, string, number, number][] = [
   ["research", "Research run", "One virtual-audience test", 120, 4.2], ["lookup", "Contact lookup", "Find one decision-maker", 2, 0.09],
   ["verify", "Email or phone check", "Verify one contact", 1, 0.03], ["minute", "Call minute", "Outbound calling", 3, 0.12],
   ["sms", "Text message", "One text sent", 2, 0.05], ["ai", "AI summary or draft", "Call summary, opener or reply", 1, 0.02],
+  ["number", "Phone number", "One business number, each month", 20, 1.0],
 ];
 // Usage mix by operation (share of credits)
 const MIX: [string, number][] = [["lookup", 0.34], ["verify", 0.22], ["minute", 0.24], ["ai", 0.14], ["sms", 0.06]];
@@ -61,6 +62,7 @@ const PROVIDERS: [string, string, string, string, string, string, string, string
   ["Telnyx", "Telnyx", "voice", "Voice", "Voice", "Platform key", "Calls and text messages", "Customer RingCentral", 0.15, "KEY01", "0A9F", 27],
   ["OpenAI", "OpenAI", "ai", "AI", "Assistant", "Platform key", "Summaries, openers and replies", "Claude", 0.06, "sk-", "kQm2", 40],
   ["Claude", "Claude", "ai", "AI", "Assistant", "Platform key", "Summaries and research reasoning", "OpenAI", 0.04, "sk-ant-", "01r8", 40],
+  ["saleshandy", "Saleshandy", "outreach", "Sales data", "Email sequences", "Customer sign-in", "Email sequences from each business's own account", "None", 0, "", "", null],
   ["Meta Marketing API", "Meta Marketing API", "ads", "Marketing", "Their own Meta Ads account", "Customer sign-in", "Facebook and Instagram campaigns", "None", 0, "", "", null],
   ["Google Ads API", "Google Ads API", "ads", "Marketing", "Their own Google Ads account", "Customer sign-in", "Search and YouTube campaigns", "None", 0, "", "", null],
   ["RingCentral", "RingCentral", "voice", "Voice", "Their own phone system", "Customer sign-in", "Customer-owned calling", "Telnyx", 0, "", "", null],
@@ -112,7 +114,8 @@ async function main() {
     const prov: Record<string, string> = {};
     for (const [i, [key, name, category, pillar, sees, keyType, usedFor, backup, , prefix, last4, rot]] of PROVIDERS.entries()) {
       prov[key] = (await q(`insert into integrations.providers(key, display_name, category, status, pillar, business_label, key_type, used_for, backup, sort, last_sync_at)
-        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now()) returning id`,
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
+        on conflict (key) do update set display_name = excluded.display_name, sort = excluded.sort returning id`, // migrations add some rows already
         [key, name, category, key === "Apollo" ? "degraded" : "connected", pillar, sees, keyType, usedFor, backup, i])).rows[0].id;
       if (last4) {
         await q("insert into integrations.provider_keys(provider_id, prefix, last4, vault_ref, rotate_by) values ($1,$2,$3,$4,$5)",

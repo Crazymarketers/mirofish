@@ -14,11 +14,13 @@ export function proxy(req: NextRequest) {
   // headers and puts the nonce on its own scripts, so injected inline scripts can't run.
   const dev = process.env.NODE_ENV !== "production";
   const nonce = btoa(crypto.randomUUID());
+  // The sales app's browser phone talks to the voice provider's signalling server and uses the microphone; nowhere else does.
+  const phone = pathname.startsWith("/sales");
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'", // React style attributes
-    "img-src 'self' data: blob:", "font-src 'self'", `connect-src 'self'${dev ? " ws:" : ""}`,
+    "img-src 'self' data: blob:", "font-src 'self'", `connect-src 'self'${phone ? " wss://rtc.telnyx.com" : ""}${dev ? " ws:" : ""}`,
     "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
     ...(dev ? [] : ["upgrade-insecure-requests"]),
   ].join("; ");
@@ -39,7 +41,7 @@ export function proxy(req: NextRequest) {
   h.set("X-Content-Type-Options", "nosniff");
   h.set("X-Frame-Options", "DENY");
   h.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  h.set("Permissions-Policy", `camera=(), microphone=${phone ? "(self)" : "()"}, geolocation=()`);
   h.set("Cross-Origin-Opener-Policy", "same-origin");
   if (process.env.NODE_ENV === "production") h.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
   return res;

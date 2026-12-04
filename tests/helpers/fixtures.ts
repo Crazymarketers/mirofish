@@ -60,11 +60,26 @@ export async function twoTenants() {
       await q.query("insert into sales.suppressions(tenant_id, value) values ($1, $2)", [t, `no-${tag}@example.test`]);
       await q.query("insert into sales.setup(tenant_id) values ($1)", [t]);
       await q.query("insert into sales.transfers(tenant_id, from_user, to_user, reason, created_by) values ($1, $2, $3, 'resigned', $2)", [t, u, repOf[t]]);
+      await q.query("insert into integrations.outreach_enrolments(tenant_id, lead_id, provider_key, external_id, sequence_id, subject_hash, created_by) values ($1, $2, 'saleshandy', $3, 'seq-1', $4, $5)",
+        [t, ld, "sh-" + tag, tag.padEnd(64, "0"), u]);
+      await q.query("insert into integrations.outreach_platform_access(tenant_id, provider_key, enabled_by) values ($1, 'saleshandy', $2)", [t, u]);
+      await q.query("insert into sales.event_receipts(tenant_id, event_id, consumer) values ($1, $2, 'test')", [t, Math.floor(Math.random() * 1e9)]);
+      await q.query("insert into integrations.telephony_accounts(tenant_id, provider_key) values ($1, 'Telnyx')", [t]);
+      const num = (await q.query<{ id: string }>("insert into integrations.phone_numbers(tenant_id, provider_key, e164, status, monthly_credits, ordered_by) values ($1, 'Telnyx', $2, 'active', 20, $3) returning id",
+        [t, "+1512" + String(Math.floor(Math.random() * 9e6) + 1e6), u])).rows[0].id;
+      await q.query("insert into integrations.agent_credentials(tenant_id, user_id, provider_key, credential_id, sip_username) values ($1, $2, 'Telnyx', $3, $4)", [t, u, "cred-" + tag, "gencred" + tag]);
+      const call = (await q.query<{ id: string }>("insert into integrations.calls(tenant_id, lead_id, user_id, provider_key, external_id, number_id) values ($1, $2, $3, 'Telnyx', $4, $5) returning id", [t, ld, u, "leg-" + tag, num])).rows[0].id;
+      await q.query("insert into integrations.call_recordings(tenant_id, call_id, content_type, ciphertext) values ($1, $2, 'audio/mpeg', '\\x00')", [t, call]);
+      await q.query("insert into integrations.texts(tenant_id, lead_id, provider_key, direction, peer_hash, peer_masked, body_ct) values ($1, $2, 'Telnyx', 'outbound', $3, '•••0111', 'x')", [t, ld, tag.padEnd(64, "0")]);
+      await q.query("insert into integrations.texting_registrations(tenant_id, details_ct, updated_by) values ($1, 'x', $2)", [t, u]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
     await q.query("insert into privacy.opt_outs(kind, hash, masked, source) values ('email', $1, 'te•••@example.test', 'console')", [randomUUID().replace(/-/g, "").padEnd(64, "0")]);
     await q.query("insert into integrations.providers(key, display_name, category) values ($1,'Test provider','contacts')", ["p-" + randomUUID().slice(0, 6)]);
+    await q.query("insert into platform.event_cursors(consumer) values ($1) on conflict do nothing", ["test-" + randomUUID().slice(0, 6)]);
+    await q.query("insert into integrations.national_dnc(hash, area_code) values ($1, '512') on conflict do nothing", [randomUUID().replace(/-/g, "").padEnd(64, "0")]);
+    await q.query("insert into integrations.dnc_imports(area_codes, added, source, imported_by) values ('{512}', 1, 'test', $1)", [PLATFORM_ACTOR.userId]);
   });
   return { a, b, ownerA, ownerB };
 }

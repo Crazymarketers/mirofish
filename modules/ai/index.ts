@@ -6,7 +6,11 @@ import { priceBook } from "@/modules/admin/console";
 import * as Ledger from "@/modules/billing/ledger";
 import { getAccount } from "@/modules/billing/accounts";
 import { PAYMENT_GRACE_DAYS } from "@/modules/business/options";
-import { withTenant } from "@/shared/db/tenant";
+import { withPlatform, withSystem, withTenant, SYSTEM_USER_ID } from "@/shared/db/tenant";
+import type { Queryable } from "@/shared/db/client";
+import { registerConsumer } from "@/shared/events/consume";
+import type { DeliveredEvent } from "@/shared/events/contracts";
+import { calling } from "@/modules/integrations";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import { buildContext, type Flag } from "./context";
@@ -33,7 +37,7 @@ export type Suggestion = { id: string; leadId: string; kind: R.Kind; status: R.S
 
 export const HOURLY_LIMIT = 30;
 const TRY_AGAIN = "The assistant couldn’t answer just now. Nothing was charged. Try again in a minute.";
-const KIND_LABEL: Record<R.Kind, string> = { brief: "call prep", follow_up: "follow-up draft", summary: "meeting summary" };
+const KIND_LABEL: Record<R.Kind, string> = { brief: "call prep", follow_up: "follow-up draft", summary: "meeting summary", call_summary: "call summary" };
 
 class Refusal extends Error { constructor(msg: string, public field?: string) { super(msg); } }
 const refuse = (msg: string, field?: string): never => { throw new Refusal(msg, field); };
@@ -67,7 +71,7 @@ async function assertCanSpend(c: Ctx, credits: number) {
 }
 
 /** Shared path for every model task: check, read, ask (outside any transaction), check the answer, then save, charge and audit. */
-async function generate(actor: Actor, meta: Meta, kind: R.Kind, leadId: string, notes?: string): Promise<Result<Suggestion>> {
+async function generate(actor: Actor, meta: Meta, kind: Exclude<R.Kind, "call_summary">, leadId: string, notes?: string): Promise<Result<Suggestion>> {
   const model = currentModel();
   const pre = await tx(actor, async (c) => {
     const f = await S.leadFacts(c, leadId);
@@ -218,7 +222,7 @@ export function assistantFor(actor: Actor, leadId: string) {
     const pick = (k: R.Kind) => { const r = latest.find((x) => x.kind === k); return r ? toSuggestion(r) : null; };
     const since = Date.now() - 14 * 86400000;
     const h = scoreLead({ lead: f.lead, signals: f.company?.signals ?? [], recent: f.activity.filter((a) => +a.at >= since).map((a) => ({ kind: a.kind, outcome: a.outcome, at: a.at })) });
-    return ok({ brief: pick("brief"), followUp: pick("follow_up"), summary: pick("summary"), hot: h.score >= HOT_THRESHOLD ? h : null, engine: currentModel().engine });
+    return ok({ brief: pick("brief"), followUp: pick("follow_up"), summary: pick("summary"), callSummary: pick("call_summary"), hot: h.score >= HOT_THRESHOLD ? h : null, engine: currentModel().engine });
   });
 }
 
@@ -230,5 +234,77 @@ export function hotLeads(actor: Actor) {
 /** Drafts waiting for this person's approval. */
 export function waiting(actor: Actor) {
   return tx(actor, async (c) => ok((await R.drafts(c.q, c.tenantId, c.userId)).map((r) => ({ id: r.id, leadId: r.leadId, kind: r.kind, lead: String(r.content.lead ?? ""),
-    title: r.kind === "follow_up" ? String(r.content.subject ?? "Follow-up email") : "Meeting summary", createdAt: r.createdAt }))));
+    title: r.kind === "follow_up" ? String(r.content.subject ?? "Follow-up email") : r.kind === "call_summary" ? "Call summary" : "Meeting summary", createdAt: r.createdAt }))));
+}
+
+// ---------- Call summaries (after each recorded call, whichever provider carried it) ----------
+
+export const CALL_SUMMARY_CONSUMER = "ai.call-summaries";
+
+/** A call's transcript is in: queue its summary for the rep who made the call. Runs in the business's transaction. */
+export async function queueCallSummary(q: Queryable, e: DeliveredEvent): Promise<void> {
+  if (e.type !== "call.transcribed") return;
+  const p = e.payload as DeliveredEvent<"call.transcribed">["payload"];
+  const t = await calling.transcriptFor(q, p.callId);
+  if (!t?.leadId || !t.userId) return;
+  await R.queueCallSummary(q, e.tenantId!, { leadId: t.leadId, userId: t.userId, callId: p.callId });
+}
+registerConsumer({ name: CALL_SUMMARY_CONSUMER, types: ["call.transcribed"], handle: queueCallSummary });
+
+/**
+ * Scheduled (and right after a demo call): writes each queued call summary from the transcript, with an outcome tag
+ * and next step for the rep to confirm. The model is asked outside any transaction; the transcript is untrusted text,
+ * cleaned and fenced like pasted notes, and the answer is checked before anyone sees it.
+ */
+export async function runCallSummaries(max = 10): Promise<{ written: number; skipped: number }> {
+  const model = currentModel();
+  const queued = await withPlatform({ userId: SYSTEM_USER_ID }, async (q) => (await q.query<{ id: string; tenant_id: string; lead_id: string; user_id: string; call_id: string }>(
+    "select id, tenant_id, lead_id, user_id, call_id from ai.suggestions where kind = 'call_summary' and status = 'pending' order by created_at limit $1", [max])).rows);
+  let written = 0, skipped = 0;
+  for (const s of queued) {
+    const pre = await withSystem(s.tenant_id, async (q) => {
+      const c: Ctx = { q, tenantId: s.tenant_id, userId: s.user_id, isOwner: true };
+      const f = await S.leadFacts(c, s.lead_id);
+      const t = await calling.transcriptFor(q, s.call_id);
+      const price = model.engine === "live" ? (await priceBook(q)).ops.find((o) => o.key === "ai")?.credits ?? 1 : 0;
+      const short = price > 0 && (await Ledger.balance(q, s.tenant_id)) < price;
+      return "error" in f || !t || short ? null : { facts: f, transcript: t.text, price };
+    });
+    if (!pre) {
+      await withSystem(s.tenant_id, (q) => R.fillCallSummary(q, s.tenant_id, s.id, { status: "rejected", content: { skipped: true }, sources: [], flags: [], engine: model.engine, credits: 0 }));
+      skipped++;
+      continue;
+    }
+    const built = buildContext(pre.facts, "summary", pre.transcript, "Call transcript");
+    const known = new Set(built.facts.sources.map((x) => x.id));
+    let answer: Summary | null = null;
+    try { answer = checkAnswer("summary", await model.generate({ task: "summary", prompt: built.prompt, facts: built.facts }), known, allowedFor(pre.facts)); }
+    catch (e) { console.error(`[ai] call summary failed: ${e instanceof Error ? e.message.slice(0, 200) : "unknown error"}`); continue; }
+    if (!answer) continue; // left pending; tried again on the next run
+    const used = new Set<string>(JSON.stringify(answer).match(/"S\d+"/g)?.map((x) => x.slice(1, -1)) ?? []);
+    const sources = built.facts.sources.filter((x) => used.has(x.id) || x.kind === "notes").map((x) => ({ id: x.id, label: x.label, kind: x.kind }));
+    const content = { ...answer, lead: `${built.facts.lead.name} · ${built.facts.lead.company}`, callId: s.call_id };
+    await withSystem(s.tenant_id, async (q) => {
+      if (!(await R.fillCallSummary(q, s.tenant_id, s.id, { status: "draft", content, sources, flags: built.flags, engine: model.engine, credits: pre.price }))) return;
+      if (pre.price) await Ledger.addEntry(q, { tenantId: s.tenant_id, delta: -pre.price, reason: `AI assistant: call summary for ${pre.facts.lead.name}`, kind: "usage", actorUserId: null });
+      await publish(q, { type: "ai.suggestion_created", payload: { suggestionId: s.id, leadId: s.lead_id, kind: "call_summary" } });
+    });
+    written++;
+  }
+  return { written, skipped };
+}
+
+/** The rep confirms (and may edit) a call summary and its outcome tag. Saved on the lead as a note with the outcome. */
+export function approveCallSummary(actor: Actor, meta: Meta, input: z.input<typeof ApproveSummary>): Promise<Result<undefined>> {
+  return tx(actor, async (c) => {
+    const row = await draftFor(c, input.suggestionId, "call_summary");
+    const p = ApproveSummary.safeParse(input);
+    if (!p.success) { const i = p.error.issues[0]; return refuse(i.message, String(i.path[0])); }
+    const message = await S.logActivityIn(c, { leadId: row.leadId, kind: "note", outcome: p.data.outcome ?? null, notes: `Call summary: ${p.data.summary}`.slice(0, 2000), nextStep: p.data.nextStep || undefined });
+    if (!(await R.decide(c.q, c.tenantId, row.id, "approved", c.userId, { ...row.content, approved: p.data }))) refuse("That summary was already confirmed.");
+    await publish(c.q, { type: "ai.draft_approved", payload: { suggestionId: row.id, leadId: row.leadId, kind: row.kind } });
+    await audit(c.q, { action: "ai.draft_approved", targetType: "ai_suggestion", targetId: row.id, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { label: "Confirmed a call summary", lead: row.leadId, outcome: p.data.outcome ?? "none" } });
+    return ok(undefined, message.replace(/^Note logged/, "Call summary saved"));
+  });
 }

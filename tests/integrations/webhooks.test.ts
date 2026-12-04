@@ -6,6 +6,7 @@ import { saveConnection } from "@/modules/integrations/connections";
 import { mockOutreach, mockWebhook } from "@/modules/integrations/adapters/mock-outreach";
 import { hashSubject, isOptedOut } from "@/modules/privacy";
 import { eraseSubjects } from "@/modules/integrations/store";
+import { calling } from "@/modules/integrations";
 import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
 import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
@@ -18,6 +19,7 @@ let a: string, b: string, ownerA: Actor, ownerB: Actor, admin: Actor;
 let hookA: { token: string; secret: string }, hookB: { token: string; secret: string };
 const as = <T>(actor: Actor, fn: Parameters<typeof withTenant<T>>[1]) => withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: "owner" }, fn);
 const leadA = randomUUID(), leadB = randomUUID(), callLead = randomUUID();
+let callId = "";
 const ev = (o: Record<string, unknown>) => ({ events: [{ id: "evt-" + randomUUID(), at: new Date().toISOString(), ...o }] });
 const outbox = (type: string, tenant: string) => db<{ payload: Record<string, unknown> }>("select payload from platform.events_outbox where type = $1 and tenant_id = $2 order by id", [type, tenant]);
 const post = (body: unknown, secret: string, connectionToken?: string, at?: number, providerKey = connectionToken ? "HookSeq" : "mock") => {
@@ -36,7 +38,7 @@ beforeAll(async () => {
     await as(actor, (q) => saveConnection(q, actor, { providerKey: "HookSeq", accountLabel: "Sequences", accessToken: "t", scopes: [] }));
     await as(actor, (q) => W.linkExternal(q, { providerKey: "HookSeq", externalId: `p-${lead}`, entity: "lead", ourId: lead }));
   }
-  await as(ownerA, (q) => W.linkExternal(q, { providerKey: "mock", externalId: "call-1", entity: "call", ourId: callLead }));
+  callId = await as(ownerA, (q) => calling.recordExternalCall(q, { providerKey: "mock", externalId: "call-1", direction: "outbound", leadId: callLead, userId: ownerA.userId, startedAt: new Date() }));
   await as(ownerA, (q) => W.linkExternal(q, { providerKey: "mock", externalId: "p-platform", entity: "lead", ourId: leadA }));
   const setup = async (actor: Actor) => { const r = await as(actor, (q) => W.setupWebhook(q, actor, "HookSeq")); return { token: r.path.split("/").pop()!, secret: r.secret }; };
   hookA = await setup(ownerA); hookB = await setup(ownerB);
@@ -104,7 +106,8 @@ describe("webhook receiver", () => {
   it("publishes call.completed with duration and outcome, from a platform-level webhook", async () => {
     const r = await post(ev({ type: "call.completed", externalId: "call-1", durationSec: 184, outcome: "connected" }), PLATFORM_SECRET);
     expect(r).toEqual({ status: 200, outcome: "published" });
-    expect((await outbox("call.completed", a)).at(-1)?.payload).toEqual({ leadId: callLead, callId: "call-1", durationSec: 184, outcome: "connected" });
+    // Our own call id, never the provider's; the call row is finished with its duration.
+    expect((await outbox("call.completed", a)).at(-1)?.payload).toEqual({ leadId: callLead, callId, durationSec: 184, outcome: "connected" });
   });
 
   it("refuses oversized bodies, unknown providers and unknown addresses", async () => {

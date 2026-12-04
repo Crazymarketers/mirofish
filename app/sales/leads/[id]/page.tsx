@@ -2,13 +2,13 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import * as S from "@/modules/sales";
 import * as AI from "@/modules/ai";
-import { phoneLine } from "@/modules/integrations";
-import { asActor } from "@/shared/security/guard";
 import { due, whenWithTime } from "@/shared/format";
 import { data, salesPage } from "../../page-guard";
 import { LeadView } from "./LeadView";
 import type { AssistantData } from "./AssistantPanel";
 import type { CalendarView, MeetingView } from "./MeetingPanel";
+import type { SequenceData } from "./SequencePanel";
+import type { CallData, CallSummaryView } from "./CallPanel";
 
 export const metadata: Metadata = { title: "Lead" };
 
@@ -37,10 +37,21 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
   const blocked = d.optedOut ? `${l.name} asked not to be contacted, so meetings can’t be booked.`
     : !l.email ? `Reveal ${l.name}’s email first, so the invitation has somewhere to go.`
     : l.stage === "won" || l.stage === "lost" ? "This lead is closed. Move it back to an open stage to book a meeting." : null;
-  // Click-to-call shows only once the rep has connected their own RingCentral. Reps who haven't see nothing here, so the
-  // name only appears to people whose business uses it (they connect it in Your settings).
-  const line = await asActor(actor, (q) => phoneLine.mine(q));
-  const calling = line.connected ? (line.status === "active" ? "ready" : "reconnect") : "off";
+  const sqr = await S.sequencePanel(actor, id).catch(() => null); // a sequence failure shows in its panel, not over the whole page
+  const sq = sqr?.ok ? sqr.data : null;
+  const sequences: SequenceData = sq && { mode: sq.status.mode, needsReconnect: sq.status.needsReconnect, liveUpdates: sq.status.liveUpdates, unreachable: sq.unreachable,
+    blocked: sq.blocked, sequences: sq.sequences, rules: sq.rules,
+    enrolments: sq.enrolments.map((e) => ({ sequenceId: e.sequenceId, sequenceName: e.sequenceName, status: e.status, label: e.label, started: whenWithTime(new Date(e.startedAt)) })) };
+  const cpr = await S.callPanel(actor, id).catch(() => null); // a phone failure shows in its panel, not over the whole page
+  const cp = cpr?.ok ? cpr.data : null;
+  const calls: CallData = cp && { via: cp.via, canCall: cp.canCall, canText: cp.canText, blocked: cp.blocked, textBlocked: cp.textBlocked, phoneMasked: cp.phoneMasked,
+    recordCalls: cp.recordCalls, consentMessage: cp.consentMessage, optOutLine: cp.optOutLine,
+    calls: cp.calls.map((c) => ({ id: c.id, when: whenWithTime(new Date(c.startedAt)), label: c.label, length: c.length, recorded: c.recorded, consent: c.consent,
+      recording: c.recording, transcript: c.transcript, mine: actor.role === "owner" || c.userId === actor.userId })),
+    texts: cp.texts.map((t) => ({ id: t.id, direction: t.direction, body: t.body, status: t.status, when: whenWithTime(new Date(t.at)) })) };
+  const cs = ai?.callSummary;
+  const callSummary: CallSummaryView = cs ? { id: cs.id, status: cs.status as NonNullable<CallSummaryView>["status"], when: whenWithTime(cs.createdAt),
+    points: (cs.content as AI.Summary).points ?? [], outcome: (cs.content as AI.Summary).outcome ?? null, nextStep: (cs.content as AI.Summary).nextStep ?? "" } : null;
   const insight = ai?.brief ? (ai.brief.content as AI.Brief).research[0]?.text ?? "" : "";
   return (
     <LeadView
@@ -54,7 +65,10 @@ export default async function Lead({ params, searchParams }: { params: Promise<{
       history={d.activity.map((a) => ({ id: a.id, when: whenWithTime(a.at), text: [S.KIND_LABEL[a.kind] ?? a.kind, a.outcome ? S.OUTCOME_LABEL[a.outcome] : "", a.notes].filter(Boolean).join(" · "), by: a.by }))}
       outcomes={S.OUTCOMES.map((o) => [o, S.OUTCOME_LABEL[o]])}
       team={team}
-      calling={calling}
+      sequences={sequences}
+      calls={calls}
+      callSummary={d.optedOut ? null : callSummary}
+      isOwner={actor.role === "owner"}
     />
   );
 }

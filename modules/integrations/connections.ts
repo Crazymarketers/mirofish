@@ -115,3 +115,28 @@ export async function accessToken(q: Queryable, providerKey: string): Promise<st
   if ("error" in out) throw new ProviderError(out.kind ?? "auth", out.error);
   return out.token;
 }
+
+/**
+ * The provider refused a business's own key on a real call (not a refresh): the account needs to be connected again.
+ * Recorded in its own transaction so it sticks even though the caller's work fails. Audited; the console sees the event.
+ */
+export async function accountRejected(q: Queryable, providerKey: string): Promise<void> {
+  const ctx = await contextOf(q);
+  await withTenant(ctx, async (tq) => {
+    const r = await tq.query<{ id: string }>("update integrations.tenant_connections set status = 'needs_reconnect' where provider_key = $1 and status = 'active' returning id", [providerKey]);
+    if (!r.rows[0]) return;
+    await audit(tq, { action: "integration.connection_expired", targetType: "connection", targetId: r.rows[0].id, metadata: { providerKey, why: "key refused" } });
+    await publish(tq, { type: "integration.connection_expired", payload: { providerKey } });
+  });
+}
+
+/** The platform account the super admin lent this business for a provider, if any (its sub-account id, or null for the whole account). */
+export async function platformAccess(q: Queryable, providerKey: string): Promise<{ clientId: string | null } | null> {
+  const r = (await q.query<{ client_id: string | null }>("select client_id from integrations.outreach_platform_access where provider_key = $1", [providerKey])).rows[0];
+  return r ? { clientId: r.client_id } : null;
+}
+
+/** Whether this business has a usable account of its own for the provider (active connection). */
+export async function hasActiveConnection(q: Queryable, providerKey: string): Promise<boolean> {
+  return !!(await q.query("select 1 from integrations.tenant_connections where provider_key = $1 and status = 'active' and access_ct <> ''", [providerKey])).rows[0];
+}

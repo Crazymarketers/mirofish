@@ -25,6 +25,7 @@ export type DetailProps = {
   people: { id: string; name: string; role: string; seen: string; mfa: string; status: string }[];
   activity: { id: string; when: string; who: string; what: string; why: string }[];
   options: { id: string; name: string }[];
+  sequencers: { providerKey: string; providerName: string; own: string; lent: boolean; clientId: string | null }[];
 };
 type Tab = "sum" | "plan" | "use" | "usr" | "act" | "dan";
 const TABS: [Tab, string][] = [["sum", "Summary"], ["plan", "Plan & seats"], ["use", "Usage"], ["usr", "People"], ["act", "Activity"], ["dan", "Access & removal"]];
@@ -165,6 +166,7 @@ export function BusinessView(p: DetailProps) {
               {p.usage.map((u) => <div className="hbar" key={u.label}><span>{u.label}</span><div className="bar" aria-hidden="true"><span style={{ width: `${u.w}%` }}></span></div><span className="num">{u.value}</span></div>)}
               {!p.usage.length && <div className="empty"><h3 className="h2">No credits used yet</h3><span className="small">Usage appears after their first search, call or test.</span></div>}
             </div></section>
+            {p.sequencers.length > 0 && <Sequencers b={b.id} rows={p.sequencers} />}
             <section className="panel"><div className="panel-h"><h2 className="h2">Data comes from</h2><Link className="btn ghost sm" href={`/console/routing/${b.id}`}>Change routing</Link></div><div className="pad">
               {p.route.map((r) => <div className="kv" key={r.label}><span>{r.label}</span><b>{r.value}</b></div>)}</div></section>
           </div>
@@ -286,5 +288,34 @@ function CreditsDialog({ b, onClose, ask, run }: {
         <div className="modal-f"><button type="button" className="btn ghost" onClick={onClose}>Cancel</button><button type="button" className="btn lime" onClick={submit}>{neg ? "Remove credits" : "Add credits"}</button></div>
       </div>
     </div>
+  );
+}
+
+/** The platform's email sequence account, lent to this business when it hasn't connected its own. */
+function Sequencers({ b, rows }: { b: string; rows: DetailProps["sequencers"] }) {
+  const { run, pending } = useRun();
+  const [client, setClient] = useState<Record<string, string>>(Object.fromEntries(rows.map((r) => [r.providerKey, r.clientId ?? ""])));
+  const [err, setErr] = useState<{ key: string; msg: string } | null>(null);
+  const own = (s: string) => (s === "active" ? "Own account connected" : s === "needs_reconnect" ? "Own account needs reconnecting" : "No own account");
+  return (
+    <section className="panel"><div className="panel-h"><h2 className="h2">Email sequences</h2></div>
+      <div className="pad stack" style={{ gap: 20 }}>{rows.map((r) => (
+        <div className="stack" key={r.providerKey} style={{ gap: 12 }}>
+          <div className="row between" style={{ gap: 12, alignItems: "flex-start" }}>
+            <span className="stack s4"><b>{r.providerName}</b><span className="small muted">{own(r.own)}{r.lent ? ` · platform account lent${r.clientId ? ` (client ${r.clientId})` : ""}` : ""}{r.own === "active" && r.lent ? " · their own account is used first" : ""}</span></span>
+            <button type="button" className={"toggle" + (r.lent ? " on" : "")} role="switch" aria-checked={r.lent} aria-label={`Lend the platform’s ${r.providerName} account`} disabled={pending}
+              onClick={() => { setErr(null); run(A.setPlatformSequences({ tenantId: b, providerKey: r.providerKey, on: !r.lent, clientId: client[r.providerKey] }), { onFail: (x) => setErr({ key: r.providerKey, msg: x.error }) }); }} />
+          </div>
+          <div className="field">
+            <label htmlFor={`cl-${r.providerKey}`}>Client id (optional)</label>
+            <input id={`cl-${r.providerKey}`} className="input" autoComplete="off" spellCheck={false} maxLength={100} value={client[r.providerKey] ?? ""} disabled={r.lent}
+              onChange={(e) => setClient({ ...client, [r.providerKey]: e.target.value })} aria-invalid={err?.key === r.providerKey}
+              aria-describedby={`cl-${r.providerKey}-h${err?.key === r.providerKey ? ` cl-${r.providerKey}-e` : ""}`} />
+            {err?.key === r.providerKey && <p className="ferr" id={`cl-${r.providerKey}-e`} role="alert">{err.msg}</p>}
+            <span className="small muted" id={`cl-${r.providerKey}-h`}>Limits the business to one client in the platform account. Set it before switching on; switch off to change it.</span>
+          </div>
+        </div>
+      ))}</div>
+    </section>
   );
 }
