@@ -18,5 +18,5 @@ export const OPERATIONS: { [P in Port]: OpsOf<P>[] } = {
   data: ["findCompanies", "findContacts", "enrichContact", "enrichCompany", "getSignals"],
   outreach: ["upsertProspect", "addToSequence", "pauseProspect", "getActivity"],
   calling: ["startCall", "endCall", "getRecording", "getTranscript", "sendText"],
-  calendar: ["listAvailability", "createEvent", "updateEvent"],
+  calendar: ["listAvailability", "createEvent", "updateEvent", "listBusy", "cancelEvent", "getEvent", "watch", "stopWatch"],
 };

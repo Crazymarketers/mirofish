@@ -52,6 +52,10 @@ export type EventPayloads = {
   /** Never the person's address: the opt-out list holds that, hashed. */
   "prospect.unsubscribed": { leadId: string | null; channel: "email" | "sms" | "call" };
   "meeting.booked": { leadId: string; meetingId: string; at: string };
+  /** by "calendar" = the change was made in the rep's calendar app and read back by the two-way sync. */
+  "meeting.rescheduled": { leadId: string; meetingId: string; at: string; by: "rep" | "calendar" };
+  "meeting.cancelled": { leadId: string; meetingId: string; by: "rep" | "calendar" };
+  "meeting.responded": { leadId: string; meetingId: string; response: "needs_action" | "accepted" | "declined" | "tentative" };
   "outcome.tagged": { leadId: string; tag: string };
   "deal.won": { dealId: string; value: number };
   "deal.lost": { dealId: string; reason: string };

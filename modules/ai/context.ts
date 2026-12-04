@@ -1,5 +1,5 @@
 import type { LeadFacts } from "@/modules/sales";
-import { OUTCOME_LABEL, STAGE_LABEL, KIND_LABEL } from "@/modules/sales";
+import { OUTCOME_LABEL, STAGE_LABEL, KIND_LABEL, RESPONSE_LABEL, meetingTime } from "@/modules/sales";
 import { cleanText, fenceSources, neutralize } from "./guard";
 import type { Task } from "./schemas";
 
@@ -7,7 +7,7 @@ import type { Task } from "./schemas";
  * Builds what the assistant may see for one lead: numbered sources from this business's own data only.
  * Contact emails and phone numbers are never sent to the model; a draft's recipient is set on the server.
  */
-export type Source = { id: string; label: string; kind: "lead" | "company" | "signal" | "activity" | "notes"; text: string; at?: string; outcome?: string | null };
+export type Source = { id: string; label: string; kind: "lead" | "company" | "signal" | "activity" | "notes" | "meeting"; text: string; at?: string; outcome?: string | null };
 export type Flag = { id: string; label: string };
 export type Facts = {
   lead: { name: string; firstName: string; title: string; company: string; city: string; stage: string; stageLabel: string; nextStep: string; lastOutcome: string | null };
@@ -38,6 +38,12 @@ export function buildContext(f: LeadFacts, task: Task, notes?: string): Built {
     for (const s of c.signals.slice(0, 5))
       raw.push({ kind: "signal", label: `Company signal: ${cleanText(s.text, 100)}${s.when ? ` · ${cleanText(s.when, 30)}` : ""}`, text: `${s.text}${s.when ? ` (${s.when})` : ""}` });
   }
+  // The next booked meeting comes first among the history: call prep should prepare for it.
+  const next = (f.meetings ?? []).filter((m) => m.status === "scheduled" && +m.endsAt > Date.now()).sort((a, b) => +a.startsAt - +b.startsAt)[0];
+  if (next) raw.push({ kind: "meeting", label: `Upcoming meeting: ${meetingTime(next.startsAt, next.timeZone)}`, text:
+    `Meeting booked for ${meetingTime(next.startsAt, next.timeZone)} (${Math.round((+next.endsAt - +next.startsAt) / 60_000)} min), titled "${next.title}". The contact's answer to the invitation: ${RESPONSE_LABEL[next.response]}.` });
+  for (const m of (f.meetings ?? []).filter((x) => x !== next && +x.startsAt < Date.now()).slice(0, 2))
+    raw.push({ kind: "meeting", label: `Past meeting: ${meetingTime(m.startsAt, m.timeZone)}`, text: `${m.status === "cancelled" ? "Cancelled meeting" : "Meeting"} on ${meetingTime(m.startsAt, m.timeZone)}, titled "${m.title}".` });
   for (const a of f.activity.filter((x) => x.kind !== "stage").slice(0, 10))
     raw.push({ kind: "activity", label: `${KIND_LABEL[a.kind] ?? a.kind} on ${day(a.at)}${a.outcome ? ` · ${OUTCOME_LABEL[a.outcome]}` : ""}`, text: a.notes || "(no notes)", at: day(a.at), outcome: a.outcome });
   if (task === "summary" && notes !== undefined) raw.push({ kind: "notes", label: "Meeting notes you pasted", text: notes });
@@ -62,7 +68,7 @@ export function buildContext(f: LeadFacts, task: Task, notes?: string): Built {
 }
 
 const TASK: Record<Task, string> = {
-  brief: "Prepare the salesperson for a call with this lead: up to 5 research points about the lead and company, up to 5 talking points, up to 4 questions to ask, and one recommended next action.",
+  brief: "Prepare the salesperson for a call with this lead (if a meeting is booked, for that meeting: open with its time and what to cover): up to 5 research points about the lead and company, up to 5 talking points, up to 4 questions to ask, and one recommended next action.",
   follow_up: "Draft a short, friendly follow-up email from the salesperson to this lead, based on the latest conversation. Plain text, under 150 words, no placeholders in square brackets, no signature block.",
   summary: "Summarise the meeting notes the salesperson pasted: up to 6 short points, the outcome tag that best fits what the buyer said (or none), and the next step the salesperson should take.",
 };

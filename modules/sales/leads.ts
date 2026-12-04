@@ -7,6 +7,7 @@ import { isOptedOut, recordOptOut } from "@/modules/privacy/optouts";
 import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
 import * as R from "./repo";
 import { OUTCOMES, STAGES, type LeadRow, type Outcome, type Stage } from "./repo";
+import { bookedSince, meetingsForLead, upcoming } from "./meetings";
 
 export { OUTCOMES, STAGES, type Outcome, type Stage };
 
@@ -140,7 +141,8 @@ export function leadDetail(actor: Actor, leadId: string) {
     const found = await R.getCompany(c.q, c.tenantId, lead.companyId);
     const company = found && R.publicCompany(found);
     const optedOut = await isOptedOut(c.q, { email: lead.email, phone: lead.phone });
-    return { lead, company, optedOut, ownerName: names.get(lead.ownerId) ?? "—", activity: activity.map((a) => ({ ...a, by: names.get(a.userId) ?? "—" })) };
+    const meetings = await meetingsForLead(c.q, c.tenantId, lead.id);
+    return { lead, company, optedOut, meetings, ownerName: names.get(lead.ownerId) ?? "—", activity: activity.map((a) => ({ ...a, by: names.get(a.userId) ?? "—" })) };
   });
 }
 
@@ -166,6 +168,8 @@ export function dashboard(actor: Actor) {
       dueToday: open.filter((l) => l.nextAt && l.nextAt < endOfDay).sort((a, b) => +a.nextAt! - +b.nextAt!).slice(0, 8),
       untouched: open.filter((l) => l.stage === "new").slice(0, 5),
       recent: await R.recentActivity(c.q, c.tenantId, who, 8),
+      upcomingMeetings: await upcoming(c.q, c.tenantId, who, 7, 8),
+      meetingsBooked: await bookedSince(c.q, c.tenantId, who, monthStart),
     };
   });
 }

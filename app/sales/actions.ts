@@ -3,6 +3,8 @@ import { revalidatePath } from "next/cache";
 import * as S from "@/modules/sales";
 import * as AI from "@/modules/ai";
 import { can } from "@/modules/identity/permissions";
+import { disconnectUserConnection } from "@/modules/integrations";
+import { withTenant } from "@/shared/db/tenant";
 import { requireActor, requestMeta } from "@/shared/security/request-context";
 
 /**
@@ -49,4 +51,23 @@ export async function searchCompanies(i: Parameters<typeof S.searchCompanies>[1]
 }
 export async function findMorePeople(i: { companyId: string }) {
   return act(async (a) => { const r = await S.companyDetail(a, i.companyId, { refresh: true }); return r.ok ? { ok: true, message: r.data ? `${r.data.people.length} people found` : "That company no longer exists.", data: undefined } : r; });
+}
+
+// Meetings on the rep's own calendar. Free times are read live; booking, moving and cancelling tell the contact.
+export async function freeTimes(i: { leadId: string; durationMin: number; timeZone: string }) {
+  const a = await actor();
+  if (!a) return { ok: false as const, error: "Only salespeople and the owner can do this." };
+  const r = await S.freeTimes(a, i);
+  return r.ok ? { ok: true as const, slots: r.data.slice(0, 60) } : r;
+}
+export async function bookMeeting(i: Parameters<typeof S.bookMeeting>[2]) { return act((a, m) => S.bookMeeting(a, m, i)); }
+export async function moveMeeting(i: Parameters<typeof S.moveMeeting>[2]) { return act((a, m) => S.moveMeeting(a, m, i)); }
+export async function cancelMeeting(i: { meetingId: string }) { return act((a, m) => S.cancelMeeting(a, m, i)); }
+/** Disconnects the signed-in person's own calendar: the sign-in is revoked where the provider allows it, and wiped. */
+export async function disconnectCalendar(i: { providerKey: string }) {
+  return act(async (a) => {
+    if (!["GoogleCalendar", "Microsoft365"].includes(i.providerKey)) return { ok: false, error: "That isn’t a calendar you can disconnect." };
+    await withTenant({ tenantId: a.tenantId!, userId: a.userId, role: a.role as "sales" }, (q) => disconnectUserConnection(q, a, i.providerKey));
+    return { ok: true, message: "Calendar disconnected. Meetings already booked stay on it.", data: undefined };
+  });
 }

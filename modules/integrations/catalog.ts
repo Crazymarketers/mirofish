@@ -9,6 +9,8 @@ import { mockData } from "./adapters/mock-data";
 import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
 import { mockCalendar } from "./adapters/mock-calendar";
+import { GOOGLE_CALENDAR_KEY, GOOGLE_CLIENT_ID_ENV, googleCalendar, googleOAuth } from "./adapters/google-calendar";
+import { MICROSOFT_CALENDAR_KEY, MICROSOFT_CLIENT_ID_ENV, microsoftCalendar, microsoftOAuth } from "./adapters/microsoft-calendar";
 
 /**
  * The adapter registry. Each provider is one adapter that implements one or more contracts (ports). The rest of
@@ -128,4 +130,21 @@ registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",
   ports: { data: () => mockData, outreach: () => mockOutreach, calling: () => mockCalling, calendar: () => mockCalendar },
   limits: DEFAULT_LIMITS, creditCents: 0, webhook: mockWebhook,
+});
+
+// Each person's own calendar. Flags: GOOGLE_CALENDAR_ADAPTER / MICROSOFT_CALENDAR_ADAPTER = live. Client id from the env, client secret in the vault.
+// Google's Calendar API allows 600 requests a minute per user and Graph about 10,000 per 10 minutes per app and mailbox; we stay far below both.
+const liveHttp: Http = (url, init) => (http ?? ((u, i) => fetch(u, i) as never))(url, init);
+const CALENDAR_LIMITS: Limits = { perMinute: 300, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 };
+registerAdapter({
+  key: GOOGLE_CALENDAR_KEY, version: "1.0.0", flag: "GOOGLE_CALENDAR_ADAPTER", ownership: "user",
+  ports: { calendar: (d) => googleCalendar({ http: d.http }) }, unsupported: ["listAvailability"],
+  limits: CALENDAR_LIMITS, creditCents: 0,
+  oauth: googleOAuth({ clientIdEnv: GOOGLE_CLIENT_ID_ENV, client: () => oauthClient(GOOGLE_CALENDAR_KEY, GOOGLE_CLIENT_ID_ENV), http: liveHttp }),
+});
+registerAdapter({
+  key: MICROSOFT_CALENDAR_KEY, version: "1.0.0", flag: "MICROSOFT_CALENDAR_ADAPTER", ownership: "user",
+  ports: { calendar: (d) => microsoftCalendar({ http: d.http }) }, unsupported: ["listAvailability"],
+  limits: CALENDAR_LIMITS, creditCents: 0,
+  oauth: microsoftOAuth({ clientIdEnv: MICROSOFT_CLIENT_ID_ENV, client: () => oauthClient(MICROSOFT_CALENDAR_KEY, MICROSOFT_CLIENT_ID_ENV), http: liveHttp }),
 });

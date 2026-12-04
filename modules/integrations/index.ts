@@ -153,3 +153,30 @@ export async function afterUserConnect(actor: import("@/modules/identity/permiss
   return fn ? fn(actor) : "ok";
 }
 export { startConnect, finishConnect, safeReturnTo, OAUTH_COOKIE, STATE_TTL_MS, type ConnectError } from "./oauth";
+
+// ---------- Each person's own calendar (booking from a lead, two-way sync) ----------
+import * as MyCal from "./calendar";
+import { disconnectUserConnection as disconnectMine, listUserConnections as listMine } from "./user-connections";
+import { withTenant } from "@/shared/db/tenant";
+/** Free times, booking with a video link, moving, cancelling and reading back meetings on the signed-in person's calendar. */
+export const myCalendar = {
+  status: MyCal.status, freeTimes: MyCal.freeTimes, isFree: MyCal.isFree, book: MyCal.book, unbook: MyCal.unbook, move: MyCal.move, cancel: MyCal.cancel,
+  readEvents: MyCal.readEvents, ensureWatch: MyCal.ensureWatch, markSynced: MyCal.markSynced, dueForSync: MyCal.dueForSync,
+};
+export { CalendarNotConnected, receiveNotification as receiveCalendarNotification, type MyCalendar, type CalendarChoice, type Notified } from "./calendar";
+export { isTimeZone } from "./slots";
+
+/**
+ * After someone connects a calendar: one calendar per person (connecting one disconnects the other, so meetings never
+ * split across two), then ask the new one to send change notifications.
+ */
+for (const key of ["GoogleCalendar", "Microsoft365"]) {
+  registerAfterConnect(key, async (actor) => withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "sales" }, async (q) => {
+    for (const other of await listMine(q))
+      if (other.providerKey !== key && other.status !== "disconnected" && ["GoogleCalendar", "Microsoft365"].includes(other.providerKey)) {
+        await MyCal.stopWatch(q, other.providerKey);
+        await disconnectMine(q, actor, other.providerKey);
+      }
+    try { return (await MyCal.ensureWatch(q)) ? "ok" : "pending"; } catch { return "pending"; }
+  }));
+}
