@@ -99,7 +99,7 @@ Export PDF: a print view of the same page with a print stylesheet (browser "Save
 
 ### 5. Permissions
 
-New actions in `modules/identity/permissions.ts`: `research.results.view` (owner, marketing lead, marketing member), `research.outcome.run` (marketing lead, member proposes), `research.outcome.approve_round` (marketing lead), `research.chat` (marketing lead, marketing member), `research.ad_copy.approve` (marketing lead). Sales: none. Until the marketing roles merge, `cmo` stands in for marketing lead.
+New actions in `modules/identity/permissions.ts`: `research.results.view` (owner, marketing lead, marketing member), `research.outcome.run` (marketing lead, member proposes), `research.outcome.approve_round` (marketing lead), `research.chat` (marketing lead, marketing member), `research.ad_copy.approve` (marketing lead). Sales: none. Roles come from the Marketing department work (`owner | marketing_lead | marketing_member | sales`, helpers `isMarketing`, `isMarketingLead`); extra paid rounds go through its budget gate `marketing.checkRunBudget(q, actor, credits)`, and `needs_approval` sends the round to the lead's approvals inbox.
 
 ### 6. Tests first
 
