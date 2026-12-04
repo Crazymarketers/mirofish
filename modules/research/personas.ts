@@ -21,6 +21,8 @@ export type WriterInput = {
 export type DraftPersona = PersonaFields & { evidence: PersonaEvidence[] };
 export interface PersonaWriter { readonly engine: "demo" | "live"; write(i: WriterInput): Promise<DraftPersona> }
 
+/** Learning categories (price, timing, fit, trust, competitor, authority, need, other): all but "other" are objections. */
+export const isObjection = (category: string) => category.trim().toLowerCase() !== "other";
 const SENIOR = /owner|founder|director|head|chief|vp|vice president|partner|ceo|cfo|coo|cmo|president/i;
 const MANAGER = /manager|lead|supervisor|coordinator/i;
 const OUTCOME_OBJECTION: Record<string, string> = {
@@ -67,7 +69,7 @@ export const demoWriter: PersonaWriter = {
     const evidence: PersonaEvidence[] = [];
     const objections: string[] = [];
     // Real customer words first (Learning), then the business's own outcome tags and lost reasons, then a default.
-    const said = i.grounding.filter((g) => /objection|concern|price|risk/i.test(g.category)).slice(0, 2);
+    const said = i.grounding.filter((g) => isObjection(g.category)).slice(0, 2);
     for (const g of said) objections.push(cap(g.text, 200));
     if (said.length) evidence.push({ title: "What real customers said", url: null, publishedAt: null, kind: "customer_words", note: cap(said.map((g) => `“${g.text}”`).join(" "), 300) });
     const outcomesItem = i.evidence.find((e) => e.source === "business_data" && /outcomes/i.test(e.title));
@@ -118,7 +120,7 @@ export function spread(n: number, segments: string[]): { name: string; count: nu
 
 /** Folds what real customers said into a stored persona (for a refresh): new objections first, evidence noted once. */
 export function withGrounding(p: { objections: string[]; evidence: PersonaEvidence[] }, phrases: GroundingPhrase[]) {
-  const said = phrases.filter((g) => /objection|concern|price|risk/i.test(g.category)).slice(0, 3).map((g) => cap(g.text, 200));
+  const said = phrases.filter((g) => isObjection(g.category)).slice(0, 3).map((g) => cap(g.text, 200));
   if (!said.length) return p;
   const evidence = [{ title: "What real customers said", url: null, publishedAt: null, kind: "customer_words" as const, note: cap(said.map((s) => `“${s}”`).join(" "), 300) },
     ...p.evidence.filter((e) => e.kind !== "customer_words")].slice(0, 8);

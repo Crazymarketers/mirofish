@@ -113,7 +113,7 @@ export type EventPayloads = {
   "research.personas_refreshed": { segment: string; personaIds: string[]; groundingVersion: number };
   // Learning (owned by the Learning module; research consumes it)
   /** What real customers said for one model and segment, already cleaned of emails, phones, links and names. */
-  "learning.grounding_updated": { modelType: string; segment: string; phrases: { text: string; category: string; share: number }[] };
+  "learning.grounding_updated": { modelType: string; segment: string; version?: number; phrases: { text: string; category: string; share: number }[] };
   // Privacy (never personal data in a payload)
   "privacy.opted_out": { source: "person" | "business" | "console" | "deletion"; added: number };
   "privacy.opt_out_removed": { optOutId: string };

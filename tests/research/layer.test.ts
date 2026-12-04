@@ -476,18 +476,21 @@ describe("9. Learning feedback into personas", () => {
     const first = await prepared(bizOwner);
     const ownerPersonas = ok(await Research.focusGroupFor(bizOwner, first)).personas.filter((p) => p.groupName === "Practice owner");
     await withTenant({ tenantId: biz, userId: bizOwner.userId, role: "owner" }, (q) => publish(q, { type: "learning.grounding_updated",
-      payload: { modelType: "buyer_panel", segment: "Practice owner", phrases: [{ text: "Setup took our front desk a whole week", category: "objection", share: 0.4 },
-        { text: "email me at a@b.example", category: "objection", share: 0.1 }] } }));
+      payload: { modelType: "buyer_panel", segment: "Practice owner", version: 4, phrases: [{ text: "Setup took our front desk a whole week", category: "timing", share: 0.4 },
+        { text: "email me at a@b.example", category: "trust", share: 0.1 }, { text: "Nice people", category: "other", share: 0.1 }] } }));
     await dispatchEvents();
     const stored = await db<{ phrases: { text: string }[]; version: number }>("select phrases, version from research.grounding where tenant_id = $1", [biz]);
     expect(stored).toHaveLength(1);
+    expect(stored[0].version).toBe(4);
     expect(JSON.stringify(stored[0].phrases)).not.toMatch(/a@b\.example/);
     const second = await prepared(bizOwner);
     const refreshed = ok(await Research.focusGroupFor(bizOwner, second)).personas.filter((p) => p.groupName === "Practice owner");
     expect(refreshed.map((p) => p.id).sort()).toEqual(ownerPersonas.map((p) => p.id).sort());
     expect(refreshed[0].objections[0]).toBe("Setup took our front desk a whole week");
     expect(refreshed[0].evidence[0]).toMatchObject({ kind: "customer_words", title: "What real customers said" });
-    const ev = await db<{ payload: { personaIds: string[] } }>("select payload from platform.events_outbox where type = 'research.personas_refreshed' and tenant_id = $1", [biz]);
+    expect(refreshed[0].objections).not.toContain("Nice people");
+    const ev = await db<{ payload: { personaIds: string[]; groundingVersion: number } }>("select payload from platform.events_outbox where type = 'research.personas_refreshed' and tenant_id = $1", [biz]);
+    expect(ev[0].payload).toMatchObject({ groundingVersion: 4 });
     expect(ev[0].payload.personaIds.length).toBe(ownerPersonas.length);
     // The phrases reach the engine as "what real customers said" for that segment only.
     ok(await Research.approveFocusGroup(bizOwner, meta, second));

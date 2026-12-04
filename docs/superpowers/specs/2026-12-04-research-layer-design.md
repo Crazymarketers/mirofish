@@ -78,8 +78,8 @@ compatibility but the layer now builds personas in `preparing`.
 
 ### Permissions
 
-`research.workspace` (owner, cmo) to view and prepare; new `research.approve` (owner, cmo) to edit and approve the focus
-group and run. The Marketing department thread maps these to marketing_lead/marketing_member (`marketing.approve`) and
+`research.workspace` (owner, cmo) to view, prepare and run; new `research.approve` (owner, cmo) to edit and approve the
+focus group. Members run research; only runs over the monthly budget need a lead's approval (Marketing department). The Marketing department thread maps these to marketing_lead/marketing_member (`marketing.approve`) and
 adds the budget gate (`marketing.checkRunBudget`) in `run`.
 
 ### Evidence

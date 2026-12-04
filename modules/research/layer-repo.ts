@@ -147,10 +147,11 @@ export async function groupsWithPersona(q: Queryable, tenantId: string, personaI
 // ---------- Grounding (Learning feedback) ----------
 
 export type Grounding = { modelType: string; segment: string; phrases: { text: string; category: string; share: number }[]; version: number };
-export async function upsertGrounding(q: Queryable, tenantId: string, g: Omit<Grounding, "version">): Promise<number> {
-  return (await q.query<{ version: number }>(`insert into research.grounding(tenant_id, model_type, segment, phrases) values ($1,$2,$3,$4::jsonb)
-    on conflict (tenant_id, model_type, segment) do update set phrases = excluded.phrases, version = research.grounding.version + 1, updated_at = now()
-    returning version`, [tenantId, g.modelType, g.segment, JSON.stringify(g.phrases)])).rows[0].version;
+export async function upsertGrounding(q: Queryable, tenantId: string, g: Omit<Grounding, "version">, version?: number): Promise<number> {
+  return (await q.query<{ version: number }>(`insert into research.grounding(tenant_id, model_type, segment, phrases, version) values ($1,$2,$3,$4::jsonb, coalesce($5, 1))
+    on conflict (tenant_id, model_type, segment) do update set phrases = excluded.phrases,
+      version = greatest(research.grounding.version + 1, coalesce($5, 0)), updated_at = now()
+    returning version`, [tenantId, g.modelType, g.segment, JSON.stringify(g.phrases), version ?? null])).rows[0].version;
 }
 export async function groundingFor(q: Queryable, tenantId: string, modelType: string): Promise<Grounding[]> {
   return (await q.query<{ model_type: string; segment: string; phrases: Grounding["phrases"]; version: number }>(

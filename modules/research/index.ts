@@ -38,7 +38,7 @@ import {
  *   and the unused credits returned.
  *
  * - The business always comes from the signed-in person, every call is checked on the server (research.workspace to view
- *   and prepare; research.approve to change and approve a focus group and to spend), and runs inside that business's
+ *   and prepare, and to run within budget; research.approve to change and approve a focus group), and runs inside that business's
  *   row-level security. Nothing from one business is ever read for another's run.
  * - Engines are only called by the background job, never while a request waits; their answers are checked before
  *   anything is stored, their error text is never shown, and which engine ran is only shown in the super admin console.
@@ -426,7 +426,9 @@ export async function run(actor: Actor, meta: Meta, experimentId: string, accept
       await L.saveEstimate(c.q, c.tenantId, e.id, est);
       refuse(`The cost has changed. This run will cost up to ${est.credits} credits. Check it and run again.`);
     }
-    // The Marketing department's budget gate plugs in here (marketing.checkRunBudget) once that module lands.
+    // The Marketing department's budget gate plugs in here once that module lands (PR 37): marketing.checkRunBudget(q, actor,
+    // est.credits, { approvalId }); over budget → marketing.submitForApproval and stop; after the hold,
+    // marketing.recordResearchSpend (negative credits on refunds). Members may run; only over-budget runs need a lead.
     if ((await Ledger.balance(c.q, c.tenantId)) < est.credits) refuse(`This run needs up to ${est.credits} credits and your business doesn’t have enough. Top up and try again.`);
     await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -est.credits, reason: "Research run (held; unused credits come back)", kind: "usage", actorUserId: c.userId,
       op: TOKEN_OP, units: Math.ceil(est.tokens / 1000) });
@@ -438,7 +440,7 @@ export async function run(actor: Actor, meta: Meta, experimentId: string, accept
       metadata: { modelType: e.modelType, credits: est.credits, personas: est.personas, rounds: est.rounds } });
     await publish(c.q, { type: "research.experiment_queued", payload: { experimentId: e.id } });
     return ok(statusOf((await R.get(c.q, c.tenantId, e.id))!), "Research run queued");
-  }, "research.approve");
+  });
 }
 
 // ---------- After the run ----------
@@ -505,6 +507,8 @@ export async function runDetailsForConsole(actor: Actor, experimentId: string) {
 const GroundingSchema = z.object({
   modelType: z.string().regex(/^[a-z_]{2,40}$/),
   segment: z.string().trim().min(1).max(120),
+  /** The Learning module's version for this model and segment; we keep the higher of it and our own count. */
+  version: z.number().int().min(1).max(1_000_000).optional(),
   phrases: z.array(z.object({ text: z.string().trim().min(1).max(200), category: z.string().trim().min(1).max(40), share: z.number().min(0).max(1) })).max(20),
 });
 
@@ -515,7 +519,7 @@ export async function applyGrounding(q: Queryable, tenantId: string, payload: un
   // Defence in depth: the Learning module cleans phrases, and we strip anything that still looks like contact details.
   const phrases = p.data.phrases.map((x) => ({ ...x, text: x.text.replace(/[^\s@]+@[^\s@]+/g, "").replace(/https?:\/\/\S+/g, "").replace(/\+?\d[\d\s().-]{6,}\d/g, "").trim() }))
     .filter((x) => x.text.length > 0);
-  return L.upsertGrounding(q, tenantId, { modelType: p.data.modelType, segment: p.data.segment, phrases });
+  return L.upsertGrounding(q, tenantId, { modelType: p.data.modelType, segment: p.data.segment, phrases }, p.data.version);
 }
 
 registerConsumer({
