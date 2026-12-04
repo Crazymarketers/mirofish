@@ -42,8 +42,18 @@ let engine: ReturnType<typeof spy>;
 async function business(label: string) {
   const id = await makeTenant(`${label} ${randomUUID().slice(0, 4)}`);
   await db("insert into billing.accounts(tenant_id) values ($1)", [id]);
+  await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 100000, 'Test credits', 'opening')", [id]);
   return id;
 }
+/** The shared research layer's steps before a run: prepare (evidence, personas), approve the focus group, accept the estimate. */
+async function ready(actor: Actor, id: string) {
+  ok(await Research.prepare(actor, meta, id));
+  await Research.runResearchJobs(5);
+  ok(await Research.approveFocusGroup(actor, meta, id));
+  return accepted(actor, id);
+}
+async function accepted(actor: Actor, id: string) { return { acceptedEstimateId: ok(await Research.estimateCost(actor, id)).estimateId }; }
+async function startRun(actor: Actor, id: string) { return ok(await Research.run(actor, meta, id, await ready(actor, id))); }
 async function created(actor: Actor = owner, input: Record<string, unknown> = INPUT) {
   return ok(await Research.createExperiment(actor, meta, input as never)).experimentId;
 }
@@ -69,11 +79,13 @@ beforeEach(async () => {
   engine = spy();
   setEngineForTests(engine);
   Research.setJobTimingForTests({ pollMs: 0, retryMs: 0 });
+  Research.setJobTenantsForTests([t, o]);
   // Each test starts with no experiments running, so the per-business limit never carries over.
-  await db("update research.experiments set status = 'cancelled' where status not in ('draft','complete','failed','cancelled')");
-  await db("update research.jobs set status = 'done' where status = 'queued'");
+  // Only this file's businesses: other research test files run at the same time against the same database.
+  await db("update research.experiments set status = 'cancelled' where status not in ('draft','preparing','awaiting_approval','complete','failed','cancelled') and tenant_id = any($1::uuid[])", [[t, o]]);
+  await db("update research.jobs set status = 'done' where status = 'queued' and tenant_id = any($1::uuid[])", [[t, o]]);
 });
-afterEach(() => { setEngineForTests(null); Research.setJobTimingForTests(null); });
+afterEach(() => { setEngineForTests(null); Research.setJobTimingForTests(null); Research.setJobTenantsForTests(null); });
 
 describe("creating an experiment", () => {
   it("saves a draft for the owner's business, audits it and publishes an event, without touching an engine", async () => {
@@ -169,11 +181,11 @@ describe("tenant isolation", () => {
   it("the engine is always called with the experiment's own business", async () => {
     const seen: string[] = [];
     const base = mockEngine({ now: () => clock.t });
-    setEngineForTests({ ...base, createExperiment: async (tenantId, ...rest) => { seen.push(tenantId); return base.createExperiment(tenantId, ...rest); },
+    setEngineForTests({ ...base, createExperiment: async (plan) => { seen.push(plan.tenantId); return base.createExperiment(plan); },
       getStatus: async (r) => { seen.push(r.tenantId); return base.getStatus(r); } });
     const a = await created(), b = await created(otherOwner);
-    ok(await Research.run(owner, meta, a));
-    ok(await Research.run(otherOwner, meta, b));
+    await startRun(owner, a);
+    await startRun(otherOwner, b);
     await Research.runResearchJobs(10);
     expect(new Set(seen)).toEqual(new Set([t, o]));
   });
@@ -182,21 +194,21 @@ describe("tenant isolation", () => {
 describe("running in the background", () => {
   it("run() only queues: the engine is never called in the request", async () => {
     const id = await created();
-    const s = ok(await Research.run(owner, meta, id));
+    const s = await startRun(owner, id);
     expect(s.status).toBe("queued");
     expect(engine.calls).toEqual([]);
-    const jobs = await db<{ operation: string; tenant_id: string }>("select operation, tenant_id from research.jobs where experiment_id = $1", [id]);
-    expect(jobs).toEqual([{ operation: "start", tenant_id: t }]);
+    const jobs = await db<{ operation: string; tenant_id: string }>("select operation, tenant_id from research.jobs where experiment_id = $1 order by id", [id]);
+    expect(jobs).toEqual([{ operation: "prepare", tenant_id: t }, { operation: "start", tenant_id: t }]);
     expect((await db("select 1 from platform.audit_log where action = 'research.experiment_run' and target_id = $1", [id])).length).toBe(1);
   });
 
   it("the job starts the engine, reports each stage with a percent, and stores a valid result", async () => {
     const id = await created();
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await Research.runResearchJobs(1); // start
     expect(engine.calls).toEqual(["create", "run"]);
     const s1 = ok(await Research.getStatus(owner, id));
-    expect(s1.status).toBe("building_personas");
+    expect(s1.status).toBe("individual_evaluation");
     clock.t += 50_000;
     await Research.runResearchJobs(1); // poll
     const s2 = ok(await Research.getStatus(owner, id));
@@ -214,12 +226,13 @@ describe("running in the background", () => {
     expect(JSON.stringify(r)).not.toMatch(/\bmock\b|tinytroupe|concordia|mirofish|agentsociety/i);
     expect(ok(await Research.getResults(cmo, id)).verdict).toBe(r.verdict);
     const ev = await db<{ type: string }>("select type from platform.events_outbox where payload->>'experimentId' = $1 order by id", [id]);
-    expect(ev.map((e) => e.type)).toEqual(["research.experiment_created", "research.experiment_queued", "research.experiment_completed"]);
+    expect(ev.map((e) => e.type)).toEqual(["research.experiment_created", "research.focus_group_proposed", "research.focus_group_approved", "research.experiment_queued",
+      "research.prediction_recorded", "research.experiment_completed"]);
   });
 
   it("the super admin console sees which engine ran it", async () => {
     const id = await created();
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     clock.t += 1_000;
     await Research.runResearchJobs(1);
     clock.t += 200_000;
@@ -235,23 +248,24 @@ describe("running in the background", () => {
 
   it("keeps one poll job per run however many times it checks", async () => {
     const id = await created();
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     for (let i = 0; i < 6; i++) { await Research.runResearchJobs(5); clock.t += 15_000; }
     clock.t += 200_000;
     await finishAll();
     const jobs = await db<{ operation: string; status: string }>("select operation, status from research.jobs where experiment_id = $1 order by id", [id]);
-    expect(jobs).toEqual([{ operation: "start", status: "done" }, { operation: "poll", status: "done" }]);
+    expect(jobs).toEqual([{ operation: "prepare", status: "done" }, { operation: "start", status: "done" }, { operation: "poll", status: "done" }]);
   });
 
   it("refuses to run an experiment that is already running", async () => {
     const id = await created();
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     expect(err(await Research.run(owner, meta, id))).toMatch(/already/i);
   });
 
   it("allows only a few runs at once per business", async () => {
-    for (let i = 0; i < Research.MAX_ACTIVE; i++) ok(await Research.run(owner, meta, await created()));
-    expect(err(await Research.run(owner, meta, await created()))).toMatch(new RegExp(`${Research.MAX_ACTIVE} research runs`));
+    for (let i = 0; i < Research.MAX_ACTIVE; i++) await startRun(owner, await created());
+    const extra = await created();
+    expect(err(await Research.run(owner, meta, extra, await ready(owner, extra)))).toMatch(new RegExp(`${Research.MAX_ACTIVE} research runs`));
   });
 
   it("never moves backwards when an engine reports an earlier stage", async () => {
@@ -259,7 +273,7 @@ describe("running in the background", () => {
     let report: { status: "interviews" | "building_personas"; percent: number } = { status: "interviews", percent: 70 };
     const base = mockEngine({ now: () => clock.t });
     setEngineForTests({ ...base, getStatus: async () => report });
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await Research.runResearchJobs(2);
     report = { status: "building_personas", percent: 10 };
     await Research.runResearchJobs(1);
@@ -270,10 +284,10 @@ describe("running in the background", () => {
     const id = await created();
     const base = mockEngine({ now: () => clock.t });
     setEngineForTests({ ...base, getStatus: async () => ({ status: "failed", percent: 40, error: "engine crashed at /srv/secret/path" }) });
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await finishAll();
     setEngineForTests(engine);
-    expect(ok(await Research.run(owner, meta, id)).status).toBe("queued");
+    expect(ok(await Research.run(owner, meta, id, await accepted(owner, id))).status).toBe("queued");
     clock.t += 1_000;
     await Research.runResearchJobs(1);
     clock.t += 200_000;
@@ -287,7 +301,7 @@ describe("failures", () => {
     const id = await created();
     const base = mockEngine({ now: () => clock.t });
     setEngineForTests({ ...base, getStatus: async () => ({ status: "failed", percent: 40, error: "Zep key missing at /srv/secret/path" }) });
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await finishAll();
     const s = ok(await Research.getStatus(owner, id));
     expect(s.status).toBe("failed");
@@ -302,7 +316,7 @@ describe("failures", () => {
     let tries = 0;
     const base = mockEngine({ now: () => clock.t });
     setEngineForTests({ ...base, createExperiment: async () => { tries++; throw new Error("connect ECONNREFUSED 127.0.0.1:8001"); } });
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await finishAll();
     expect(tries).toBe(Research.MAX_ATTEMPTS);
     const s = ok(await Research.getStatus(owner, id));
@@ -314,7 +328,7 @@ describe("failures", () => {
     const id = await created();
     const base = mockEngine({ now: () => clock.t });
     setEngineForTests({ ...base, getStatus: async () => ({ status: "complete", percent: 100 }), getResults: async () => ({ verdict: "Great. Buy it." }) as never });
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await finishAll();
     expect(ok(await Research.getStatus(owner, id)).status).toBe("failed");
     expect((await db<{ result: unknown }>("select result from research.experiments where id = $1", [id]))[0].result).toBeNull();
@@ -325,7 +339,7 @@ describe("failures", () => {
     const base = mockEngine({ now: () => clock.t });
     let polls = 0;
     setEngineForTests({ ...base, getStatus: async () => { polls++; throw new EngineNotFound(); } });
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await finishAll();
     expect(polls).toBe(1);
     expect(ok(await Research.getStatus(owner, id)).status).toBe("failed");
@@ -336,7 +350,7 @@ describe("failures", () => {
     const base = mockEngine({ now: () => clock.t });
     const stopped: string[] = [];
     setEngineForTests({ ...base, getStatus: async () => ({ status: "interviews", percent: 60 }), cancel: async (r) => { stopped.push(r.experimentId); } });
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await Research.runResearchJobs(1);
     await db("update research.experiments set started_at = now() - interval '1 day' where id = $1", [id]);
     await Research.runResearchJobs(1);
@@ -348,7 +362,7 @@ describe("failures", () => {
 describe("cancelling", () => {
   it("cancelling a queued run means the engine is never started", async () => {
     const id = await created();
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     expect(ok(await Research.cancel(owner, meta, id)).status).toBe("cancelled");
     await finishAll();
     expect(engine.calls).not.toContain("create");
@@ -357,7 +371,7 @@ describe("cancelling", () => {
 
   it("cancelling a running run tells the engine to stop, in the background", async () => {
     const id = await created();
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await Research.runResearchJobs(1);
     engine.calls.length = 0;
     expect(ok(await Research.cancel(owner, meta, id)).status).toBe("cancelled");
@@ -370,7 +384,7 @@ describe("cancelling", () => {
 
   it("a finished run can't be cancelled", async () => {
     const id = await created();
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await Research.runResearchJobs(1);
     clock.t += 200_000;
     await finishAll();
@@ -388,7 +402,7 @@ describe("listing and the buyer profile hand-off", () => {
 
   it("gives another module the buyer profile of a complete experiment, inside its own business transaction", async () => {
     const id = await created();
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await Research.runResearchJobs(1);
     clock.t += 200_000;
     await finishAll();

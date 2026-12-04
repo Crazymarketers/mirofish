@@ -25,10 +25,12 @@ export function engineResult(run: Run, behaviour: Behaviour, partial = false) {
   const ads = run.inputs.ads;
   const seg = run.inputs.segments.length ? run.inputs.segments : ["Owners", "Managers"];
   const score = (i: number, d: number) => Math.max(5, 90 - i * 11 - d * 3);
+  const keys: string[] = ((run.inputs.personas ?? []) as { key: string }[]).map((p) => p.key);
+  const rounds = Number(run.inputs.rounds ?? 1);
   return {
     llm_model: "fake-model-1",
     personas: Array.from({ length: Math.min(run.inputs.persona_count, 12) }, (_, i) => ({
-      id: `P${i + 1}`, segment: seg[i % seg.length], summary: `Persona ${i + 1}, ${seg[i % seg.length]}`, first_reaction: "It caught my eye.",
+      id: keys[i] ?? `P${String(i + 1).padStart(2, "0")}`, segment: seg[i % seg.length], summary: `Persona ${i + 1}, ${seg[i % seg.length]}`, first_reaction: "It caught my eye.",
       final_stance: (["yes", "neutral", "no"] as const)[i % 3], final_position: "Would click to learn more.", quote: "Show me the price.", objections: ["Price unclear"],
     })),
     ads: ads.map((a, i) => ({
@@ -45,6 +47,17 @@ export function engineResult(run: Run, behaviour: Behaviour, partial = false) {
       { ad_id: ads[0].id, why: "Top score.", hypothesis: "It wins on sign-ups.", success_metric: "Sign-up rate" },
       { rewrite_of: ads[0].id, why: "Tests the fix.", hypothesis: "The rewrite beats the original.", success_metric: "Sign-up rate" },
     ],
+    // The protocol as the scenario writes it (engines/tinytroupe/service/scenarios/ad_test/core.py).
+    transcript: { stages: [
+      { stage: "individual_evaluation", entries: keys.map((k) => ({ speaker: k, text: "Never miss a call: it caught my eye.", cites: ["E1"] })) },
+      { stage: "group_discussion", entries: Array.from({ length: rounds }, (_, r) => [
+        { speaker: "moderator", round: r + 1, text: `Group 1, round ${r + 1}: which ad would make you sign up?`, cites: [] },
+        ...keys.slice(0, 4).map((k) => ({ speaker: k, round: r + 1, text: "I lean towards the first ad.", cites: [] })),
+      ]).flat() },
+      { stage: "adversarial_review", entries: [{ speaker: "critic", text: "Never miss a call: no proof behind the claim.", cites: [] }] },
+      { stage: "interviews", entries: keys.slice(0, 2).flatMap((k) => [{ speaker: "moderator", text: "What would stop you?", cites: [] }, { speaker: k, text: "The price.", cites: [] }]) },
+      { stage: "synthesising", entries: [{ speaker: "moderator", text: "Combined the scores.", cites: [] }] },
+    ] },
     partial,
   };
 }

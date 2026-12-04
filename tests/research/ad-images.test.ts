@@ -133,21 +133,48 @@ describe("Ad test experiments and images", () => {
 });
 
 describe("Ad test end to end on the demo engine", () => {
-  it("runs through the background job and stores a valid Ad test result", async () => {
-    const { setJobTimingForTests, runResearchJobs } = Research;
-    setJobTimingForTests({ pollMs: 0, retryMs: 0 });
+  it("prepares a focus group, shows the cost before running, runs in the background and stores a valid Ad test result", async () => {
+    const { setJobTimingForTests, setJobTenantsForTests, runResearchJobs } = Research;
     const { setEngineForTests } = await import("@/modules/research/engine");
     const { mockEngine } = await import("@/modules/research/adapters/mock");
+    const { setEvidenceSourcesForTests } = await import("@/modules/research/evidence");
     const clock = { t: Date.now() };
-    setEngineForTests(mockEngine({ now: () => clock.t }));
+    const plans: Research.RunPlan[] = [];
+    const base = mockEngine({ now: () => clock.t });
+    setEngineForTests({ ...base, createExperiment: async (p) => { plans.push(structuredClone(p)); return base.createExperiment(p); } });
+    setEvidenceSourcesForTests([{ key: "market", gather: async () => [{ source: "market", kind: "web", title: "Dental front desks", url: "https://market.example/d", snippet: "Calls go unanswered at lunch.", publishedAt: "2026-09-01" }] }]);
+    setJobTimingForTests({ pollMs: 0, retryMs: 0 });
+    setJobTenantsForTests([owner.tenantId!]);
+    await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 100000, 'Test credits', 'opening')", [owner.tenantId]);
+    const jobs = async () => { for (let i = 0; i < 10; i++) { const r = await runResearchJobs(20); clock.t += 60_000; if (!r.done && !r.failed) break; } };
     try {
       const { assetId } = ok(await Research.uploadAdImage(owner, meta, { bytes: PNG() }));
       const id = ok(await Research.createExperiment(owner, meta, AD_INPUT(assetId) as never)).experimentId;
-      ok(await Research.run(owner, meta, id));
-      for (let i = 0; i < 10; i++) { const r = await runResearchJobs(20); clock.t += 60_000; if (!r.done && !r.failed) break; }
+      // Nothing runs before the focus group is approved and the cost accepted.
+      expect(err(await Research.run(owner, meta, id))).toMatch(/Prepare the experiment/);
+      ok(await Research.prepare(owner, meta, id));
+      await jobs();
+      const group = ok(await Research.focusGroupFor(owner, id));
+      expect(group.personas.length).toBe(20);
+      expect(group.limits).toMatchObject({ min: 10, max: 50 });
+      ok(await Research.approveFocusGroup(owner, meta, id));
+      const est = await Research.estimateCost(owner, id);
+      expect(est.ok && est.message).toMatch(/^Up to \d+ credits$/);
+      const estimate = ok(est);
+      expect(err(await Research.run(owner, meta, id))).toMatch(new RegExp(`up to ${estimate.credits} credits`));
+      ok(await Research.run(owner, meta, id, { acceptedEstimateId: estimate.estimateId }));
+      await jobs();
+      clock.t += 300_000;
+      await jobs();
+      // The engine got the approved personas by key and the accepted token cap.
+      expect(plans).toHaveLength(1);
+      expect(plans[0].focusGroup.personas.map((p) => p.key)).toEqual(Array.from({ length: 20 }, (_, i) => `P${String(i + 1).padStart(2, "0")}`));
+      expect(plans[0].limits.maxTokens).toBeGreaterThan(0);
       const res = ok(await Research.getResults(owner, id));
       expect(res.adTest?.ads.map((a) => a.adId).sort()).toEqual(["a1", "a2"]);
       expect(res.runMetadata.modelType).toBe("ad_test");
-    } finally { setEngineForTests(null); setJobTimingForTests(null); }
+      const t = ok(await Research.transcriptFor(owner, id));
+      expect(t.stages.map((s) => s.stage)).toEqual(["individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"]);
+    } finally { setEngineForTests(null); setEvidenceSourcesForTests(null); setJobTimingForTests(null); setJobTenantsForTests(null); }
   });
 });

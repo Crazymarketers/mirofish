@@ -102,6 +102,18 @@ export type EventPayloads = {
   "research.experiment_completed": { experimentId: string; modelType: string; confidence: "low" | "medium" | "high" };
   "research.experiment_failed": { experimentId: string };
   "research.experiment_cancelled": { experimentId: string };
+  /** Evidence gathered and personas drafted: the focus group waits for approval. */
+  "research.focus_group_proposed": { experimentId: string; personas: number };
+  "research.focus_group_approved": { experimentId: string; personas: number };
+  /** A finished run's prediction is saved for later scoring against real results (calibration store). */
+  "research.prediction_recorded": { experimentId: string; predictionId: string; modelType: string };
+  /** Two models disagree on an overlapping finding. */
+  "research.validation_conflict": { experimentId: string; otherExperimentId: string; dimension: string };
+  /** Personas in a segment took in what real customers said. */
+  "research.personas_refreshed": { segment: string; personaIds: string[]; groundingVersion: number };
+  // Learning (owned by the Learning module; research consumes it)
+  /** What real customers said for one model and segment, already cleaned of emails, phones, links and names. */
+  "learning.grounding_updated": { modelType: string; segment: string; version?: number; phrases: { text: string; category: string; share: number }[] };
   // Privacy (never personal data in a payload)
   "privacy.opted_out": { source: "person" | "business" | "console" | "deletion"; added: number };
   "privacy.opt_out_removed": { optOutId: string };

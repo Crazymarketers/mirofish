@@ -26,7 +26,8 @@ export function guardAdInputs(inputs: AdTestInputs): { inputs: AdTestInputs; hit
     inputs: {
       ...inputs, ads,
       brand: guard(inputs.brand, 1500, c),
-      competitors: inputs.competitors.map((x) => guard(x, 600, c) ?? "").filter(Boolean),
+      competitorNotes: inputs.competitorNotes.map((x) => guard(x, 600, c) ?? "").filter(Boolean),
+      questions: inputs.questions.map((x) => guard(x, 300, c) ?? "").filter(Boolean),
       segments: inputs.segments.map((x) => guard(x, 120, c) ?? "").filter(Boolean),
     },
     hits: c.n,

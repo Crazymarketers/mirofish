@@ -36,7 +36,7 @@ describe("estimateAdTest", () => {
     expect(estimateAdTest(inputs({ ads: ads(8) })).tokens).toBeGreaterThan(base);
     expect(estimateAdTest(inputs({ personaCount: 40 })).tokens).toBeGreaterThan(base);
     expect(estimateAdTest(inputs({ rounds: 3 })).tokens).toBeGreaterThan(base);
-    expect(estimateAdTest(inputs(), { personaCount: 40 }).tokens).toBeGreaterThan(base);
+    expect(estimateAdTest(inputs(), { personas: 40 }).tokens).toBeGreaterThan(base);
   });
 
   it("an image ad costs more than the same text ad", () => {

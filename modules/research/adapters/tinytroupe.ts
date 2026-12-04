@@ -1,8 +1,7 @@
-import { EngineNotFound, type EngineOptions, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
-import { estimateAdTest } from "../ad-test";
+import { EngineNotFound, type EngineOptions, type EngineOutput, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
 import { guardAdInputs } from "../ad-guard";
 import { cleanText, neutralize } from "@/modules/ai/guard";
-import { isAdTestInputs, type AdGoal, type Audience, type ExperimentInputs, type ModelType, type ResearchResultInput, type Stage } from "../types";
+import { isAdTestInputs, type AdGoal, type ResearchResultInput, type RunPlan, type Stage, type TranscriptInput } from "../types";
 import { mapAdResult } from "./tinytroupe-map";
 
 /**
@@ -48,6 +47,27 @@ function decode(ref: EngineRef): State {
 }
 
 export class EngineUnavailable extends Error {}
+
+const text = (x: string | null | undefined, max: number) => (x ? neutralize(cleanText(x, max)).text : "");
+const opt = (x: string | null | undefined, max: number) => text(x, max) || null;
+const list = (xs: string[] | undefined, max: number) => (xs ?? []).slice(0, 8).map((x) => text(x, max)).filter(Boolean);
+
+/** The engine's transcript, trimmed to the shape the protocol check reads. Anything malformed is left for that check to refuse. */
+function transcriptOf(result: unknown): TranscriptInput {
+  const t = (result as { transcript?: { stages?: unknown } } | null)?.transcript;
+  if (!t || !Array.isArray(t.stages)) return { stages: [] } as unknown as TranscriptInput;
+  return {
+    stages: t.stages.slice(0, 10).map((st: { stage?: unknown; entries?: unknown }) => ({
+      stage: st?.stage as TranscriptInput["stages"][number]["stage"],
+      entries: (Array.isArray(st?.entries) ? st.entries : []).slice(0, 2000).map((e: { speaker?: unknown; round?: unknown; text?: unknown; cites?: unknown }) => ({
+        speaker: String(e?.speaker ?? ""),
+        ...(typeof e?.round === "number" ? { round: e.round } : {}),
+        text: String(e?.text ?? "").slice(0, 2000),
+        cites: Array.isArray(e?.cites) ? e.cites.slice(0, 10).map(String) : [],
+      })),
+    })),
+  };
+}
 
 type RunView = {
   status: "created" | "queued" | "running" | "succeeded" | "failed" | "stopped" | "cancelled";
@@ -101,9 +121,17 @@ export function tinytroupeEngine(o: EngineOptions & { fetch?: typeof fetch; base
     key: "tinytroupe",
     modelTypes: ["ad_test"] as const,
 
-    async createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: ExperimentInputs) {
+    async createExperiment(plan: RunPlan) {
+      const { tenantId, modelType, brief, audience, inputs } = plan;
       if (modelType !== "ad_test" || !isAdTestInputs(inputs)) throw new Error("This engine only runs Ad tests");
+      if (!(plan.limits.maxTokens > 0)) throw new Error("No token cap for this run");
       const g = guardAdInputs(inputs).inputs;
+      // Persona fields and evidence snippets are text from outside (people and web pages): cleaned like ad copy.
+      const personas = plan.focusGroup.personas.map((p) => ({
+        key: p.key, segment: text(p.segment, 120) || "All buyers", label: text(p.label, 120) || p.key, role: text(p.role, 120) || "Buyer",
+        demographics: { age_band: opt(p.demographics.ageBand, 40), location: opt(p.demographics.location, 120), company_size: opt(p.demographics.companySize, 40), industry: opt(p.demographics.industry, 120) },
+        income: opt(p.income, 80), needs: list(p.needs, 200), habits: list(p.habits, 200), objections: list(p.objections, 200), evidence_refs: p.evidenceRefs.slice(0, 20),
+      }));
       // Image ads are sent as numbered assets, never inline; the asset ids stay on our side.
       let n = 0;
       const assets: { n: number; assetId: string }[] = [];
@@ -117,10 +145,14 @@ export function tinytroupeEngine(o: EngineOptions & { fetch?: typeof fetch; base
         inputs: {
           brief: neutralize(cleanText(brief, 4000)).text,
           audience: { description: audience.description, industries: audience.industries, company_sizes: audience.companySizes, locations: audience.locations, job_titles: audience.jobTitles },
-          goal: g.goal, ads, brand: g.brand ?? null, competitors: g.competitors, segments: g.segments,
-          persona_count: g.personas?.length ?? g.personaCount, group_size: g.groupSize, rounds: g.rounds, personas: g.personas ?? null,
+          goal: g.goal, ads, brand: g.brand ?? null, competitors: g.competitorNotes, segments: g.segments,
+          // The approved focus group, exactly as frozen at approval. Persona keys only, never our ids.
+          persona_count: personas.length, group_size: g.groupSize, rounds: plan.protocol.rounds, personas,
+          interviews: plan.protocol.interviews, questions: g.questions,
+          evidence: plan.evidence.slice(0, 60).map((x) => ({ ref: x.ref, title: text(x.title, 300) || x.ref, snippet: text(x.snippet, 1200), kind: x.kind, published_at: x.publishedAt })),
         },
-        limits: { max_tokens: estimateAdTest(inputs).tokens, max_seconds: 2 * 3600 },
+        // The engine stops at the estimate the business accepted, so a run never costs more than that.
+        limits: { max_tokens: plan.limits.maxTokens, max_seconds: 2 * 3600 },
       };
       const res = await call("POST", "/runs", null, payload);
       if (res.status !== 202 && res.status !== 201 && res.status !== 200) await fail(res, "create");
@@ -135,7 +167,7 @@ export function tinytroupeEngine(o: EngineOptions & { fetch?: typeof fetch; base
         if (put.status !== 201 && put.status !== 200) await fail(put, "asset upload");
       }
       return encode({
-        v: 1, t: tenantId, r: runId, g: g.goal, pc: payload.inputs.persona_count, rd: g.rounds,
+        v: 1, t: tenantId, r: runId, g: g.goal, pc: payload.inputs.persona_count, rd: plan.protocol.rounds,
         ads: inputs.ads.map((a) => ({ id: a.id, name: a.name, headline: a.headline, body: a.body, cta: a.cta, offer: a.offer, script: a.script ? a.script.slice(0, 600) : undefined })),
         a: { i: audience.industries, z: audience.companySizes, l: audience.locations, j: audience.jobTitles },
       });
@@ -162,10 +194,11 @@ export function tinytroupeEngine(o: EngineOptions & { fetch?: typeof fetch; base
       return { status: "failed", percent: 0, error: `engine run ${v.status}` };
     },
 
-    async getResults(ref) {
+    async getResults(ref): Promise<EngineOutput> {
       const { s, v } = await view(ref);
       if (!usable(s, v)) throw new Error("The run hasn't finished with a result");
-      return toResult(s, v);
+      // The transcript is checked against the protocol by the research module before anything is stored.
+      return { result: toResult(s, v), transcript: transcriptOf(v.result) };
     },
 
     async cancel(ref) {

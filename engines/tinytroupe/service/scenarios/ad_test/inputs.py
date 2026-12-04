@@ -41,16 +41,34 @@ class Audience(Strict):
     job_titles: list[str] = Field(default_factory=list, max_length=15)
 
 
+class Demographics(Strict):
+    age_band: Optional[str] = Field(default=None, max_length=40)
+    location: Optional[str] = Field(default=None, max_length=120)
+    company_size: Optional[str] = Field(default=None, max_length=40)
+    industry: Optional[str] = Field(default=None, max_length=120)
+
+
 class PersonaRecord(Strict):
-    id: str = Field(min_length=1, max_length=60)
+    """One persona of the focus group the business approved (the app's shared research layer)."""
+    key: str = Field(pattern=r"^P[0-9]{2,3}$")
+    segment: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=120)
     role: str = Field(min_length=1, max_length=120)
-    demographics: Optional[str] = Field(default=None, max_length=300)
+    demographics: Demographics = Field(default_factory=Demographics)
     income: Optional[str] = Field(default=None, max_length=80)
     needs: list[str] = Field(default_factory=list, max_length=8)
     habits: list[str] = Field(default_factory=list, max_length=8)
     objections: list[str] = Field(default_factory=list, max_length=8)
-    segment: Optional[str] = Field(default=None, max_length=120)
-    evidenceIds: list[str] = Field(default_factory=list, max_length=20)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=20)
+
+
+class Evidence(Strict):
+    """Evidence the app gathered for the run: what an item says and when, never a link."""
+    ref: str = Field(pattern=r"^E[0-9]{1,3}$")
+    title: str = Field(min_length=1, max_length=300)
+    snippet: str = Field(default="", max_length=1200)
+    kind: Literal["web", "document", "dataset", "business_data"]
+    published_at: Optional[str] = Field(default=None, max_length=40)
 
 
 class AdTestInputs(Strict):
@@ -65,10 +83,15 @@ class AdTestInputs(Strict):
     group_size: int = Field(default=5, ge=4, le=6)
     rounds: int = Field(default=2, ge=1, le=3)
     personas: Optional[list[PersonaRecord]] = Field(default=None, max_length=50)
+    evidence: list[Evidence] = Field(default_factory=list, max_length=60)
+    questions: list[str] = Field(default_factory=list, max_length=8)
+    interviews: int = Field(default=2, ge=1, le=5)
 
     @model_validator(mode="after")
     def _unique_ids(self) -> "AdTestInputs":
         ids = [a.id.lower() for a in self.ads]
         if len(set(ids)) != len(ids):
             raise ValueError("each ad needs its own id")
+        if self.personas and len({p.key for p in self.personas}) != len(self.personas):
+            raise ValueError("each persona needs its own key")
         return self

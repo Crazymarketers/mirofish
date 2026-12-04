@@ -5,11 +5,13 @@
 2. Group discussion: personas split into groups of `group_size`, mixed across segments, talk for `rounds` rounds,
    then each ranks the ads again and says whether its view moved.
 3. Adversarial review: a sceptical reviewer attacks the top ads.
-4. Interviews: short follow-up questions to a few personas per segment.
+4. Interviews: the planned number of personas, spread across segments, answer the business's questions (or two
+   default ones) about the leading ad.
 5. Synthesis: scores per ad, per dimension and per segment; rewrites of the top 3; a shortlist of 2 to 3.
 
 A partial result is saved after each stage, and the run stops early when the service says so (cancel or budget).
-Output: the EngineAdResult document read by the app's mapping (modules/research/adapters/tinytroupe-map.ts).
+Output: the EngineAdResult document read by the app's mapping (modules/research/adapters/tinytroupe-map.ts), with a
+`transcript` of every stage in the app's protocol format: speakers are persona keys (P01...), "critic" or "moderator".
 """
 from __future__ import annotations
 
@@ -37,7 +39,9 @@ class Agents(Protocol):
     def make(self, record: dict) -> Any: ...
     def judge(self, agent: Any, ad_id: str, prompt: str, image_path: str | None) -> dict: ...
     def recall(self, agent: Any, ad_names: dict[str, str]) -> list[str]: ...
-    def discuss(self, group: list[Any], prompt: str, rounds: int) -> None: ...
+    def discuss(self, group: list[Any], prompt: str, rounds: int) -> list[dict]:
+        """Runs the discussion; returns what was said: [{"round": 1.., "agent": <agent>, "text": str}]."""
+        ...
     def rank(self, agent: Any, ad_ids: list[str]) -> dict: ...
     def review(self, ad_id: str, prompt: str) -> dict: ...
     def interview(self, agent: Any, question: str) -> str: ...
@@ -68,10 +72,24 @@ def personas_from(inputs: AdTestInputs) -> list[dict]:
     titles = inputs.audience.job_titles or ["Decision maker"]
     segs = inputs.segments or ["All buyers"]
     return [
-        {"id": f"P{i + 1:02d}", "role": titles[i % len(titles)], "segment": segs[i % len(segs)],
-         "demographics": inputs.audience.description[:300], "needs": [], "habits": [], "objections": [], "evidenceIds": []}
+        {"key": f"P{i + 1:02d}", "label": titles[i % len(titles)], "role": titles[i % len(titles)], "segment": segs[i % len(segs)],
+         "demographics": {}, "needs": [], "habits": [], "objections": [], "evidence_refs": []}
         for i in range(inputs.persona_count)
     ]
+
+
+def interviewees(records: list[dict], n: int) -> list[dict]:
+    """n personas, taken in turn from each segment, so every segment is heard before any is heard twice."""
+    by_seg: dict[str, list[dict]] = defaultdict(list)
+    for r in records:
+        by_seg[r.get("segment") or ""].append(r)
+    out: list[dict] = []
+    pools = [list(v) for v in by_seg.values()]
+    while len(out) < n and any(pools):
+        for pool in pools:
+            if pool and len(out) < n:
+                out.append(pool.pop(0))
+    return out
 
 
 def split_groups(people: list[dict], size: int, seed: int) -> list[list[dict]]:
@@ -114,14 +132,22 @@ def run_ad_test(inputs: AdTestInputs, ctx: Any, agents: Agents, seed: int = 7) -
     ads = {a.id: a for a in inputs.ads}
     images = {a.id: _image_for(a, ctx) for a in inputs.ads}
     names = {a.id: a.name for a in inputs.ads}
-    context = P.context_block(inputs.brief, inputs.brand, inputs.competitors)
+    context = P.context_block(inputs.brief, inputs.brand, inputs.competitors, [(e.ref, e.title, e.snippet) for e in inputs.evidence])
     verb = P.GOAL_VERB[inputs.goal]
     records = personas_from(inputs)
     people = [(r, agents.make(r)) for r in records]
-    state: dict[str, Any] = {"judgements": defaultdict(list), "recall": Counter(), "ranks": {}, "reviews": {}, "interviews": [], "transcript": []}
+    known_refs = {e.ref for e in inputs.evidence}
+    state: dict[str, Any] = {"judgements": defaultdict(list), "recall": Counter(), "ranks": {}, "reviews": {}, "interviews": [],
+                             "transcript": {stage: [] for stage in PHASES}}
 
-    def note(stage: str, who: str, text: str) -> None:
-        state["transcript"].append({"stage": stage, "speaker": who, "text": _short(text, 400), "source": "simulated_opinion", "evidence_ids": []})
+    def note(stage: str, who: str, text: str, round_: int | None = None, cites: list[str] | None = None) -> None:
+        entries = state["transcript"][stage]
+        if len(entries) >= 2000:
+            return
+        e: dict[str, Any] = {"speaker": who, "text": _short(text, 2000) or "(no answer)", "cites": [c for c in (cites or []) if c in known_refs][:10]}
+        if round_ is not None:
+            e["round"] = round_
+        entries.append(e)
 
     def finish(partial: bool) -> dict:
         doc = synthesise(inputs, records, state, ads, agents if not partial else None, context)
@@ -140,8 +166,8 @@ def run_ad_test(inputs: AdTestInputs, ctx: Any, agents: Agents, seed: int = 7) -
             image = images[ad_id]
             prompt = P.JUDGE.format(image_note=" (the image is attached)" if image else "", fenced=P.fence_ad(ads[ad_id]), context=context, goal_verb=verb)
             j = agents.judge(agent, ad_id, prompt, image)
-            state["judgements"][ad_id].append({"persona": rec["id"], "segment": rec.get("segment") or "All buyers", **j})
-            note(PHASES[0], rec["id"], j.get("first_reaction", ""))
+            state["judgements"][ad_id].append({"persona": rec["key"], "segment": rec.get("segment") or "All buyers", **j})
+            note(PHASES[0], rec["key"], f'{names[ad_id]}: {j.get("first_reaction", "")}', cites=rec.get("evidence_refs", [])[:3])
         labels = {i: names[i] for i in ads}
         for ad_id in agents.recall(agent, labels):
             if ad_id in ads:
@@ -152,14 +178,22 @@ def run_ad_test(inputs: AdTestInputs, ctx: Any, agents: Agents, seed: int = 7) -
     # 2. Group discussion, then a final ranking from each persona
     ctx.report_phase(PHASES[1])
     fenced_all = "\n".join(P.fence_ad(a) for a in inputs.ads)
-    by_id = dict((r["id"], a) for r, a in people)
-    for group in split_groups(records, inputs.group_size, seed):
-        agents.discuss([by_id[r["id"]] for r in group], P.DISCUSS.format(fenced=fenced_all), inputs.rounds)
+    by_key = dict((r["key"], a) for r, a in people)
+    key_of = {id(a): r["key"] for r, a in people}
+    for gi, group in enumerate(split_groups(records, inputs.group_size, seed)):
+        for rd in range(1, inputs.rounds + 1):
+            note(PHASES[1], "moderator", f"Group {gi + 1}, round {rd}: which ad would make you {verb}, and why?", rd)
+        for said in agents.discuss([by_key[r["key"]] for r in group], P.DISCUSS.format(fenced=fenced_all), inputs.rounds):
+            who = key_of.get(id(said.get("agent")))
+            rd = int(said.get("round") or 1)
+            if who and 1 <= rd <= inputs.rounds and said.get("text"):
+                note(PHASES[1], who, said["text"], rd)
     for rec, agent in people:
         r = agents.rank(agent, list(ads))
         ranking = [i for i in r.get("ranking", []) if i in ads]
-        state["ranks"][rec["id"]] = {**r, "ranking": ranking}
-        note(PHASES[1], rec["id"], r.get("position", ""))
+        state["ranks"][rec["key"]] = {**r, "ranking": ranking}
+        # Each persona's position after the discussion, as the last round's closing word.
+        note(PHASES[1], rec["key"], r.get("position", "") or "No final position.", inputs.rounds)
     if checkpoint():
         return finish(True)
 
@@ -168,29 +202,30 @@ def run_ad_test(inputs: AdTestInputs, ctx: Any, agents: Agents, seed: int = 7) -
     for ad_id in _ranked_ids(inputs, records, state)[:3]:
         rv = agents.review(ad_id, P.REVIEW.format(fenced=P.fence_ad(ads[ad_id]), context=context))
         state["reviews"][ad_id] = rv
-        for f in rv.get("findings", [])[:4]:
-            note(PHASES[2], "Sceptical reviewer", f)
+        findings = rv.get("findings", [])[:4] or ["No serious weakness found."]
+        for f in findings:
+            note(PHASES[2], "critic", f'{names[ad_id]}: {f}')
     if checkpoint():
         return finish(True)
 
-    # 4. Interviews: two personas per segment on the leading ad
+    # 4. Interviews: the planned number of personas, across segments, on the leading ad
     ctx.report_phase(PHASES[3])
     lead = _ranked_ids(inputs, records, state)[0]
-    seen_seg: Counter = Counter()
-    for rec, agent in people:
-        seg = rec.get("segment") or "All buyers"
-        if seen_seg[seg] >= 2:
-            continue
-        seen_seg[seg] += 1
-        for q in (f'What would make you {verb} after seeing "{names[lead]}"?', "What would stop you?"):
-            a = agents.interview(agent, q)
-            state["interviews"].append({"persona": rec["id"], "question": q, "answer": _short(a, 400)})
-            note(PHASES[3], rec["id"], a)
+    questions = list(inputs.questions) or [f'What would make you {verb} after seeing "{names[lead]}"?', "What would stop you?"]
+    for rec in interviewees(records, inputs.interviews):
+        agent = by_key[rec["key"]]
+        for q in questions:
+            asked = P.INTERVIEW.format(fenced=P.fence_ad(ads[lead]), question=P.fence(P.new_tag("q"), "Question", q))
+            a = agents.interview(agent, asked)
+            state["interviews"].append({"persona": rec["key"], "question": _short(q, 300), "answer": _short(a, 400)})
+            note(PHASES[3], "moderator", q)
+            note(PHASES[3], rec["key"], a)
     if checkpoint():
         return finish(True)
 
     # 5. Synthesis with rewrites
     ctx.report_phase(PHASES[4])
+    note(PHASES[4], "moderator", f"Combined {len(records)} personas' scores into one ranking weighted for {inputs.goal.replace('_', '-')}, and rewrote the top ads.")
     return finish(False)
 
 
@@ -273,11 +308,11 @@ def synthesise(inputs: AdTestInputs, records: list[dict], state: dict, ads: dict
 
     personas = []
     for rec in records[:50]:
-        mine = [j for js in state["judgements"].values() for j in js if j["persona"] == rec["id"]]
-        rank = state["ranks"].get(rec["id"], {})
+        mine = [j for js in state["judgements"].values() for j in js if j["persona"] == rec["key"]]
+        rank = state["ranks"].get(rec["key"], {})
         stance = rank.get("stance") if rank.get("stance") in ("strong_yes", "yes", "neutral", "no", "strong_no") else "neutral"
         personas.append({
-            "id": rec["id"], "segment": rec.get("segment"), "summary": _short(f'{rec["role"]}{", " + rec["segment"] if rec.get("segment") else ""}', 400),
+            "id": rec["key"], "segment": rec.get("segment"), "summary": _short(f'{rec.get("label") or rec["role"]}{", " + rec["segment"] if rec.get("segment") else ""}', 400),
             "first_reaction": _short(mine[0].get("first_reaction") if mine else "No reaction recorded.", 600) or "No reaction recorded.",
             "final_stance": stance, "final_position": _short(rank.get("position") or "Did not reach a final view.", 600),
             "quote": _short(rank.get("quote") or (mine[0].get("first_reaction") if mine else "") or "No quote recorded.", 400),
@@ -288,7 +323,8 @@ def synthesise(inputs: AdTestInputs, records: list[dict], state: dict, ads: dict
         "personas": personas, "ads": ad_rows, "segments": seg_rows, "themes": [], "objections": objections,
         "rewrites": rewrites, "shortlist": shortlist[:3],
         "adversarial": [{"ad_id": k, "findings": [_short(f, 200) for f in v.get("findings", [])[:4]]} for k, v in state["reviews"].items()],
-        "interviews": state["interviews"], "transcript": state["transcript"][-400:],
+        "interviews": state["interviews"],
+        "transcript": {"stages": [{"stage": st, "entries": state["transcript"][st]} for st in PHASES]},
     }
 
 

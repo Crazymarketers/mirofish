@@ -51,9 +51,10 @@ class FakeAgents:
         self.prompts: list[str] = []
         self.groups: list[list[str]] = []
         self.images: list[str] = []
+        self.interviewed: list[tuple[str, str]] = []
 
     def make(self, record: dict) -> dict:
-        return {"id": record["id"], "segment": record.get("segment") or "All buyers", "role": record["role"]}
+        return {"id": record["key"], "segment": record.get("segment") or "All buyers", "role": record["role"]}
 
     def judge(self, agent: dict, ad_id: str, prompt: str, image_path: str | None) -> dict[str, Any]:
         self.seen.setdefault(agent["id"], []).append(ad_id)
@@ -72,9 +73,10 @@ class FakeAgents:
     def recall(self, agent: dict, ad_names: dict[str, str]) -> list[str]:
         return [i for i in ad_names if _h(agent["id"], i, "r") % 3 != 0]
 
-    def discuss(self, group: list[dict], prompt: str, rounds: int) -> None:
+    def discuss(self, group: list[dict], prompt: str, rounds: int) -> list[dict]:
         self.groups.append([a["id"] for a in group])
         self.prompts.append(prompt)
+        return [{"round": r, "agent": a, "text": f"Round {r}: I lean towards the first ad."} for r in range(1, rounds + 1) for a in group]
 
     def rank(self, agent: dict, ad_ids: list[str]) -> dict[str, Any]:
         order = sorted(ad_ids, key=lambda i: -(_h(agent["id"], i) % 50 + (15 if i.endswith("1") else 0)))
@@ -85,6 +87,7 @@ class FakeAgents:
         return {"findings": ["The claim needs a number to back it"], "survives": True}
 
     def interview(self, agent: dict, question: str) -> str:
+        self.interviewed.append((agent["id"], question))
         return "A real customer story would make me click."
 
     def rewrite(self, ad_id: str, prompt: str) -> dict[str, Any]:

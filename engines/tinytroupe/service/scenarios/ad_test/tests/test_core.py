@@ -90,8 +90,50 @@ def test_result_document_shape(tmp_path):
     assert len(doc["personas"]) == 12
     assert {s["segment"] for s in doc["segments"]} == {"Solo practices", "Groups"}
     assert doc["llm_model"] == "fake-model"
-    # Every claim is either cited or labelled simulated opinion.
-    assert all(t["source"] == "simulated_opinion" for t in doc["transcript"])
+    assert [s["stage"] for s in doc["transcript"]["stages"]] == ["individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"]
+
+
+PROTOCOL = ["individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"]
+
+
+def records(n=10, refs=("E1",)):
+    segs = ["Solo practices", "Groups"]
+    return [{"key": f"P{i + 1:02d}", "segment": segs[i % 2], "label": f"Owner {i + 1}", "role": "Practice owner",
+             "demographics": {"age_band": "35-44", "location": "Ohio"}, "needs": ["Fewer missed calls"], "evidence_refs": list(refs)} for i in range(n)]
+
+
+def test_transcript_follows_the_apps_protocol(tmp_path):
+    """Mirrors checkTranscript in modules/research/protocol.ts: the app refuses a result whose transcript fails these."""
+    recs = records(10)
+    ev = [{"ref": "E1", "title": "Clinic survey", "snippet": "Most missed calls happen at lunch.", "kind": "web"}]
+    doc = run_ad_test(inputs(personas=recs, persona_count=10, rounds=2, evidence=ev, interviews=2), ctx(tmp_path), FakeAgents())
+    stages = doc["transcript"]["stages"]
+    assert [s["stage"] for s in stages] == PROTOCOL
+    keys = {r["key"] for r in recs}
+    by = {s["stage"]: s["entries"] for s in stages}
+    for s in stages:
+        for e in s["entries"]:
+            assert e["speaker"] in keys or e["speaker"] in ("critic", "moderator")
+            assert 1 <= len(e["text"]) <= 2000
+            assert all(c == "E1" for c in e["cites"])
+    assert {e["speaker"] for e in by["individual_evaluation"]} == keys
+    assert {e.get("round", 1) for e in by["group_discussion"]} == {1, 2}
+    assert any(e["speaker"] in keys for e in by["group_discussion"])
+    assert any(e["speaker"] == "critic" for e in by["adversarial_review"])
+    assert len({e["speaker"] for e in by["interviews"] if e["speaker"] in keys}) == 2
+    assert any(e["cites"] == ["E1"] for e in by["individual_evaluation"])
+
+
+def test_unknown_evidence_refs_are_not_cited(tmp_path):
+    doc = run_ad_test(inputs(personas=records(10, refs=("E7",)), persona_count=10), ctx(tmp_path), FakeAgents())
+    assert all(e["cites"] == [] for s in doc["transcript"]["stages"] for e in s["entries"])
+
+
+def test_interviews_ask_the_business_questions_across_segments(tmp_path):
+    agents = FakeAgents()
+    run_ad_test(inputs(personas=records(10), persona_count=10, interviews=3, questions=["Would you trust it with patients?"]), ctx(tmp_path), agents)
+    assert [k for k, _ in agents.interviewed] == ["P01", "P02", "P03"]
+    assert all("Would you trust it with patients?" in q for _, q in agents.interviewed)
 
 
 def test_image_ads_are_shown_the_image(tmp_path):
@@ -101,9 +143,9 @@ def test_image_ads_are_shown_the_image(tmp_path):
 
 
 def test_uses_persona_records_when_given(tmp_path):
-    recs = [{"id": f"lib{i}", "role": "Owner", "segment": "Solo practices", "evidenceIds": ["E9"]} for i in range(10)]
-    doc = run_ad_test(inputs(personas=recs, persona_count=10), ctx(tmp_path), FakeAgents())
-    assert [p["id"] for p in doc["personas"]] == [f"lib{i}" for i in range(10)]
+    doc = run_ad_test(inputs(personas=records(10), persona_count=10), ctx(tmp_path), FakeAgents())
+    assert [p["id"] for p in doc["personas"]] == [f"P{i + 1:02d}" for i in range(10)]
+    assert doc["personas"][0]["summary"].startswith("Owner 1")
 
 
 def test_should_stop_mid_run_returns_partial(tmp_path):

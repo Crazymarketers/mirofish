@@ -36,8 +36,8 @@ text in any payload or audit entry.
 
 ## What an engine adapter implements (`modules/research/contract.ts`)
 
-`ResearchEngine`: `createExperiment(tenantId, modelType, brief, audience, inputs)`, `run(ref)`, `getStatus(ref)`,
-`getResults(ref)`, `cancel(ref)`, where `ref = { tenantId, experimentId }`. An engine answers `EngineNotFound` when the
+`ResearchEngine`: `createExperiment(plan: RunPlan)`, `run(ref)`, `getStatus(ref)`, `getResults(ref)` →
+`{ result, transcript }`, `cancel(ref)`, where `ref = { tenantId, experimentId }`. An engine answers `EngineNotFound` when the
 business doesn't match. Only `runResearchJobs()` (the scheduled job, `/api/jobs/run`) calls an engine.
 
 To add an engine: write the adapter in `modules/research/adapters/`, add it to `ENGINE_FACTORIES`, and point its model in
@@ -60,27 +60,57 @@ Checked with `ResearchResultSchema` before anything is stored; an invalid answer
 - `evidence`: sources with http(s) links only
 - `runMetadata`: model, engine, engine commit, LLM model, persona count, rounds, tokens, cost, duration
 
-## Ad test (`ad_test`)
+## The shared research layer (migration 0035)
+
+Design: `docs/superpowers/specs/2026-12-04-research-layer-design.md`. Every model goes through the same steps:
+
+1. `prepare(actor, meta, id)` → `preparing`: a background job gathers evidence (`modules/research/evidence.ts`: market web
+   search, academic papers, competitor news, the business's own sales history as anonymised counts from
+   `sales.audienceFacts`), stores it in `research.evidence` (E1, E2... with link, published and retrieved dates), drafts
+   or reuses personas (`research.personas`, the business's library) and proposes a focus group → `awaiting_approval`.
+   The prepare fee is the platform setting `research.prepareFeeCredits` (default 0; super admin `setResearchSettings`).
+2. `focusGroupFor`, `updatePersona`, `addPersona`, `removeFromFocusGroup`, `moveToGroup`, then `approveFocusGroup`
+   (permission `research.approve`). Approval freezes a snapshot; that is what the engine gets. Size is checked against
+   the model's `ModelProfile.panel` and the plan cap.
+3. `estimateCost` → `{ credits, estimateId }`; `run(actor, meta, id, { acceptedEstimateId })` holds the credits
+   (ledger op `research_tokens`). Unused credits come back at the end; all of them on failure or cancel.
+4. Engines receive a `RunPlan` (persona records with keys P01..., evidence without links, Learning phrases, protocol,
+   `limits.maxTokens`) and return `{ result, transcript }`. `protocol.ts` checks the five stages (independent evaluation,
+   group discussion, adversarial review, interviews, synthesis) and traces every claim to gathered evidence or labels it
+   `simulated_opinion`; the evidence list shown is always ours.
+5. On completion: transcript saved, prediction saved (`research.predictions`, `predictionFor`), findings compared with
+   other models in the same `studyId` (`research.validations`, `validationsFor`), event `research.validation_conflict`.
+
+Plug-in points for model threads: `registerModelProfile(modelType, { estimate, panel, maxRounds })`,
+`registerEvidenceSource({ key, gather })`. Learning feeds back through `learning.grounding_updated` (consumer
+`research.grounding`). Tests: `tests/research/layer.test.ts`.
+
+## Ad test (`ad_test`, migration 0041)
 
 Design: `docs/superpowers/specs/2026-12-04-ad-test-design.md`. Plan: `docs/superpowers/plans/2026-12-04-ad-test.md`.
 
 - Inputs (`AdTestInputsSchema`): goal (`clicks | sign_ups | purchases`), 2 to 20 ads (image, video script or text;
-  headline, body, offer, CTA, script, `imageAssetId`), optional brand and up to 5 competitor notes, up to 6 segments,
-  10 to 50 personas (or the shared layer's approved `personas` records), groups of 4 to 6, 1 to 3 discussion rounds.
+  headline, body, offer, CTA, script, `imageAssetId`), optional brand, up to 5 competitor notes, up to 6 segments, up to
+  8 interview questions, 10 to 50 personas, groups of 4 to 6, 1 to 3 discussion rounds. The shared layer sees the ads
+  as options (`panelView`: names only, never copy).
+- Shared layer plug-in: `registerModelProfile("ad_test", { estimate: estimateAdTest, panel: { min: 10, max: 50 }, maxRounds: 3 })`
+  in `modules/research/ad-test.ts`. The layer prices it, shows "up to N credits", holds and refunds.
 - Images: `uploadAdImage(actor, meta, { bytes })` → `assetId`. PNG, JPEG or WebP by magic bytes, 1.5 MB each, 200 MB
   per business, encrypted with the business's key, stored in the private R2 bucket (binding `AD_IMAGES`) or, without
   it, in `research.ad_assets` (local and tests). Deleted 90 days after last use (`purgeAdImages`, on the cron).
   `createExperiment` refuses an image id that isn't the business's own.
-- Cost: `estimateAdTest(inputs, plan) → { llmCalls, tokens }` (`modules/research/ad-test.ts`) for the shared research
-  layer to price, hold and refund. The engine run is capped at those tokens (`limits.max_tokens`).
-- Guard: ad text, brand and competitor notes are neutralised before they leave (`ad-guard.ts`) and fenced again by the
-  scenario; rewrites that add links, emails, phone numbers, tags or instructions are dropped.
-- Result: the standard ResearchResult plus `adTest` (ranked ads with seven dimensions, strengths, weaknesses, top
-  objections and movement in discussion; segment differences; up to 3 rewrites; a shortlist of 2 to 3). Overall
-  scores and ranks are recomputed on our side from the per-dimension scores with `GOAL_WEIGHTS`.
+- Engine: the adapter sends the approved persona records (by key), the evidence (no links), the protocol settings and
+  `limits.max_tokens = plan.limits.maxTokens`, then each image as `PUT /runs/{id}/assets/{n}`. It returns the result and
+  the scenario's transcript, which the layer checks against the protocol.
+- Guard: ad text, brand, competitor notes, questions, persona fields and evidence snippets are neutralised before they
+  leave (`ad-guard.ts`, adapter) and fenced again by the scenario; rewrites that add links, emails, phone numbers, tags
+  or instructions are dropped.
+- Result: the standard ResearchResult plus `adTest` (ranked ads with six dimensions and an objection rate, strengths,
+  weaknesses, top objections and movement in discussion; segment differences; up to 3 rewrites; a shortlist of 2 to 3).
+  Overall scores and ranks are recomputed on our side from the per-dimension scores with `GOAL_WEIGHTS`.
 - Engine side: `engines/tinytroupe/service/scenarios/ad_test` (scenario `ad_test`).
 
 ## Not built yet
 
-Real HTTP engine adapters, research screens, charging research credits, and mapping `buyerProfile` onto prospect search
-filters (the sales hand-off).
+Real HTTP engine adapters, research screens, a live persona writer (the demo writer is deterministic), the Marketing
+department's budget gate in `run`, and mapping `buyerProfile` onto prospect search filters (the sales hand-off).

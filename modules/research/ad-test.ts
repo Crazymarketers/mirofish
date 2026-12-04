@@ -1,3 +1,4 @@
+import { registerModelProfile, type PlanShape } from "./profiles";
 import type { AdDimension, AdGoal, AdTestInputs } from "./types";
 
 /**
@@ -32,21 +33,26 @@ export const SAFETY = 1.3;
 
 /**
  * Upper estimate of an Ad test's LLM calls and tokens, for the shared research layer to price and show as
- * "up to N credits" before the run. `plan.personaCount` is the approved focus group's size, when it differs.
+ * "up to N credits" before the run. `plan` is the run as approved (focus group size, rounds, interviews); without it,
+ * the inputs' own numbers are used.
  */
-export function estimateAdTest(inputs: AdTestInputs, plan: { personaCount?: number } = {}): { llmCalls: number; tokens: number } {
-  const p = plan.personaCount ?? inputs.personas?.length ?? inputs.personaCount;
+export function estimateAdTest(inputs: AdTestInputs, plan: Partial<PlanShape> = {}): { llmCalls: number; tokens: number } {
+  const p = plan.personas ?? inputs.personaCount;
+  const rounds = plan.rounds ?? inputs.rounds;
   const ads = inputs.ads.length;
   const images = inputs.ads.filter((a) => a.format === "image").length;
   const groups = Math.ceil(p / inputs.groupSize);
-  const interviews = 2 * Math.max(2, inputs.segments.length);
+  const interviews = (plan.interviews ?? Math.min(5, Math.max(1, Math.ceil(p / 10)))) * Math.max(3, plan.questions ?? inputs.questions.length);
   const top = Math.min(3, ads);
 
   const calls = {
-    setup: p, judge: p * (ads - images), judgeImage: p * images, recall: p, discuss: groups * inputs.rounds * inputs.groupSize, rank: p,
+    setup: p, judge: p * (ads - images), judgeImage: p * images, recall: p, discuss: groups * rounds * inputs.groupSize, rank: p,
     adversarial: top, interview: interviews, synth: 1, rewrite: top,
   };
   const llmCalls = Object.values(calls).reduce((a, b) => a + b, 0);
   const raw = (Object.keys(calls) as (keyof typeof calls)[]).reduce((sum, k) => sum + calls[k] * TOKENS[k], 0);
   return { llmCalls, tokens: Math.ceil((raw * SAFETY) / 1000) * 1000 };
 }
+
+/** The Ad test's plug-in to the shared research layer: its estimate, focus group size and rounds. */
+registerModelProfile("ad_test", { estimate: (i, plan) => estimateAdTest(i as AdTestInputs, plan), panel: { min: 10, max: 50 }, maxRounds: 3 });

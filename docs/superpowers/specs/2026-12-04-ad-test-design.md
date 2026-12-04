@@ -202,7 +202,7 @@ New optional `adTest` block on `ResearchResultSchema` (required when `modelType`
 
 `businessView` keeps `adTest`; it holds no engine, model or cost fields.
 
-### Database (migration `0034_research_ad_test.sql`, numbered after the shared layer's)
+### Database (migration `0041_research_ad_test.sql`, numbered after the shared layer's)
 
 - `research.experiments.model_type` check gains `ad_test`. (Estimate and credit columns come from the shared layer.)
 - `research.ad_assets` with RLS (tenant isolation plus the no-sales policy, like the other research tables), select and

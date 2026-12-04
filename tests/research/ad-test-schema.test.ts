@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { mockEngine } from "@/modules/research/adapters/mock";
+import { adPlan } from "../helpers/research-fixtures";
 import {
   AdTestInputsSchema, CreateExperimentSchema, MODEL_LABELS, MODEL_TYPES, ResearchResultSchema, businessView, validateResult,
 } from "@/modules/research/types";
@@ -17,8 +18,9 @@ async function mockAdResult(n = 3) {
   const e = mockEngine({ now: () => (t += 1000), durationMs: 1 });
   const tenantId = randomUUID();
   const inputs = AdTestInputsSchema.parse({ ...base, ads: ads(n) });
-  const id = await e.createExperiment(tenantId, "ad_test", BRIEF, CreateExperimentSchema.parse({ modelType: "ad_test", brief: BRIEF, audience: AUDIENCE, inputs }).audience, inputs);
-  return e.getResults({ tenantId, experimentId: id });
+  const audience = CreateExperimentSchema.parse({ modelType: "ad_test", brief: BRIEF, audience: AUDIENCE, inputs }).audience;
+  const id = await e.createExperiment(adPlan(tenantId, { brief: BRIEF, audience, inputs }));
+  return (await e.getResults({ tenantId, experimentId: id })).result;
 }
 
 describe("Ad test model", () => {
@@ -85,12 +87,13 @@ describe("Ad test model", () => {
   it("ad_test result without adTest block is invalid", async () => {
     const r = await mockAdResult();
     expect(validateResult(r).ok).toBe(true);
-    const { adTest: _drop, ...rest } = r as Record<string, unknown>;
+    const rest: Record<string, unknown> = { ...r };
+    delete rest.adTest;
     expect(validateResult(rest).ok).toBe(false);
   });
 
   it("shortlist pointing at an unknown ad id is invalid", async () => {
-    const r = structuredClone(await mockAdResult()) as { adTest: { shortlist: { adId?: string; rewriteOf?: string }[] } };
+    const r = structuredClone(await mockAdResult()) as unknown as { adTest: { shortlist: { adId?: string; rewriteOf?: string }[] } };
     r.adTest.shortlist[0] = { ...r.adTest.shortlist[0], adId: "nope", rewriteOf: undefined };
     expect(validateResult(r).ok).toBe(false);
   });

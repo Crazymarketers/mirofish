@@ -19,6 +19,8 @@ const RULES = {
   "integrations.connect": ["owner"],
   "sales.workspace": ["owner", "sales"],
   "research.workspace": ["owner", "cmo"],
+  /** Edit and approve a focus group, accept a cost estimate and start a run (shared research layer). */
+  "research.approve": ["owner", "cmo"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof RULES;

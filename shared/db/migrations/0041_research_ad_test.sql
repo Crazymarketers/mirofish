@@ -3,9 +3,23 @@
 -- the private R2 bucket (storage = 'r2', key research/<tenant_id>/<id>); without the bucket (local and tests) they
 -- are kept in ciphertext. Either way this table is the only way to find an image, and it is row-level secured.
 
-alter table research.experiments drop constraint experiments_model_type_check;
-alter table research.experiments add constraint experiments_model_type_check
-  check (model_type in ('buyer_panel','scenario_simulation','social_reaction','market_simulation','ad_test'));
+-- Other research models are renamed or added in parallel migrations, so this adds ad_test to whatever list the current
+-- check holds instead of writing the whole list out (same approach as 0037 and 0039).
+do $$
+declare
+  def text;
+  models text[];
+begin
+  select pg_get_constraintdef(oid) into def from pg_constraint
+   where conrelid = 'research.experiments'::regclass and conname = 'experiments_model_type_check';
+  -- Works whether the check is written as IN ('a','b') or = ANY ('{a,b}'::text[]).
+  select coalesce(array_agg(distinct m[1]) filter (where m[1] not in ('check', 'model_type', 'any', 'array', 'text', 'in')),
+                  array['buyer_panel','scenario_simulation','social_reaction','market_simulation'])
+    into models from regexp_matches(coalesce(def, ''), '([a-z][a-z_]+)', 'g') as m;
+  select array_agg(distinct x order by x) into models from unnest(array_append(models, 'ad_test')) as x;
+  alter table research.experiments drop constraint if exists experiments_model_type_check;
+  execute format('alter table research.experiments add constraint experiments_model_type_check check (model_type = any (%L::text[]))', models);
+end $$;
 
 create table research.ad_assets (
   id uuid primary key default gen_random_uuid(),

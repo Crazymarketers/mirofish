@@ -41,15 +41,20 @@ class TinyTroupeAgents:
             return ""
 
     def make(self, record: dict) -> Any:
-        p = self._Person(self._unique(record["id"]))
+        p = self._Person(self._unique(record["key"]))
         p.define("occupation", {"title": record["role"]})
-        for key in ("demographics", "income", "segment"):
+        if record.get("label"):
+            p.define("persona", record["label"])
+        demo = {k: v for k, v in (record.get("demographics") or {}).items() if v}
+        if demo:
+            p.define("demographics", demo)
+        for key in ("income", "segment"):
             if record.get(key):
                 p.define(key, record[key])
         for key, label in (("needs", "needs"), ("habits", "habits"), ("objections", "typical_objections")):
             if record.get(key):
                 p.define(label, record[key])
-        p._ad_test_id = record["id"]
+        p._ad_test_key = record["key"]
         return p
 
     def judge(self, agent: Any, ad_id: str, prompt: str, image_path: str | None) -> dict:
@@ -68,11 +73,18 @@ class TinyTroupeAgents:
         by_name = {n.lower(): i for i, n in ad_names.items()}
         return [x if x in ad_names else by_name.get(str(x).lower(), "") for x in got if isinstance(x, str)]
 
-    def discuss(self, group: list[Any], prompt: str, rounds: int) -> None:
+    def discuss(self, group: list[Any], prompt: str, rounds: int) -> list[dict]:
         world = self._World(self._unique("Ad discussion"), group)
         world.make_everyone_accessible()
         world.broadcast(prompt)
-        world.run(rounds)
+        said: list[dict] = []
+        for rd in range(1, rounds + 1):
+            world.run(1)
+            for agent in group:
+                text = self._talk(agent)
+                if text:
+                    said.append({"round": rd, "agent": agent, "text": text})
+        return said
 
     def rank(self, agent: Any, ad_ids: list[str]) -> dict:
         from .prompts import RANK

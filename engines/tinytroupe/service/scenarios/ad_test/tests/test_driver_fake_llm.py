@@ -25,3 +25,7 @@ def test_driver_runs_the_whole_protocol_on_tinytroupe(tmp_path, monkeypatch):
     assert doc["rewrites"] and doc["rewrites"][0]["headline"] == "Every patient call answered"
     assert 2 <= len(doc["shortlist"]) <= 3
     assert all("/chat/completions" in p or "/embeddings" in p for p in Handler.calls)
+    stages = {s["stage"]: s["entries"] for s in doc["transcript"]["stages"]}
+    assert list(stages) == ["individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"]
+    assert {e["speaker"] for e in stages["individual_evaluation"]} == {f"P{i:02d}" for i in range(1, 11)}
+    assert any(e["speaker"] == "critic" for e in stages["adversarial_review"])

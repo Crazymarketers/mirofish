@@ -1,40 +1,61 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { assertCan, type Actor } from "@/modules/identity/permissions";
+import { assertCan, type Actor, type Permission } from "@/modules/identity/permissions";
 import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
+import * as Ledger from "@/modules/billing/ledger";
+import { priceBook } from "@/modules/admin/console";
+import { capFor, researchSettings, type ResearchSettings } from "@/modules/admin/research-settings";
+import { getTenant } from "@/modules/identity/directory";
+import { audienceFacts } from "@/modules/sales";
 import { withPlatform, withSystem, withTenant, SYSTEM_USER_ID } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
+import { registerConsumer } from "@/shared/events/consume";
 import { EngineNotFound, type EngineRef } from "./contract";
 import { engineByKey, engineFor } from "./engine";
-import * as R from "./repo";
+import "./ad-test"; // registers the Ad test profile with the shared layer
 import { ImageRefused, assetsBelong, purgeExpiredAdImages, storeAdImage, touchAssets } from "./ad-images";
+import { gather } from "./evidence";
+import { personaWriter, segmentsFor, spread, withGrounding, type StoredEvidence } from "./personas";
+import { groupsFor, panelProblem, profileFor, protocolFor, type PlanShape } from "./profiles";
+import { checkTranscript, traceClaims } from "./protocol";
+import { compare, predictionOf, type Prediction } from "./validation";
+import * as R from "./repo";
+import * as L from "./layer-repo";
 import {
-  CreateExperimentSchema, MODEL_LABELS, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
-  type BusinessResult, type ExperimentStatus, type ModelType, type ResearchResult, type Status,
+  CreateExperimentSchema, MODEL_LABELS, panelView, PersonaFieldsSchema, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
+  type BusinessResult, type ExperimentStatus, type ModelType, type Persona, type PersonaRecord, type ResearchResult, type RunPlan, type Status,
 } from "./types";
 
 /**
- * The research module: a business runs a brief past one of four research models and gets back one standard
- * ResearchResult, whichever engine ran it.
+ * The research module and its shared research layer: a business runs a brief past one of the research models and gets
+ * back one standard ResearchResult, whichever engine ran it.
  *
- * - createExperiment, run, getStatus, getResults and cancel are the contract screens call. The business always comes from
- *   the signed-in person (never from the caller), and every call is checked on the server (research.workspace: owners
- *   and CMOs) and runs inside that business's row-level security.
- * - run() only queues. The engine is called by runResearchJobs, from the scheduled job, never while a request waits.
- * - Engines are outside our trust boundary: their answers are checked against ResearchResultSchema before anything is
- *   stored, their error text is never shown, and which engine ran is only shown in the super admin console.
+ * The flow, the same for every model:
+ *   createExperiment (draft) → prepare (evidence gathered, personas drafted: awaiting_approval) → a person edits and
+ *   approves the focus group → estimateCost → run with the accepted estimate (credits held) → the engine runs the
+ *   protocol → the result is checked (protocol, citations), stored, saved as a prediction, compared with other models,
+ *   and the unused credits returned.
+ *
+ * - The business always comes from the signed-in person, every call is checked on the server (research.workspace to view
+ *   and prepare, and to run within budget; research.approve to change and approve a focus group), and runs inside that business's
+ *   row-level security. Nothing from one business is ever read for another's run.
+ * - Engines are only called by the background job, never while a request waits; their answers are checked before
+ *   anything is stored, their error text is never shown, and which engine ran is only shown in the super admin console.
  */
 export * from "./types";
+export { registerModelProfile, type ModelProfile, type PlanShape, type WorkEstimate } from "./profiles";
+export { registerEvidenceSource, type EvidenceSource, type EvidenceDraft } from "./evidence";
 export type Result<T = undefined> = { ok: true; message: string; data: T } | { ok: false; error: string; field?: string };
 export type Meta = { ip: string; userAgent: string };
 export type ExperimentSummary = {
   id: string; modelType: ModelType; modelName: string; briefPreview: string; status: Status; statusLabel: string; percent: number;
-  createdBy: string; createdAt: Date; finishedAt: Date | null;
+  createdBy: string; createdAt: Date; finishedAt: Date | null; studyId: string | null;
 };
 
-/** Runs going at once per business. Keeps one business from filling the engines (and, later, its credits). */
+/** Runs going at once per business. Keeps one business from filling the engines. */
 export const MAX_ACTIVE = 3;
 /** New experiments per business per hour. */
 export const HOURLY_LIMIT = 30;
@@ -42,27 +63,35 @@ export const HOURLY_LIMIT = 30;
 export const MAX_ATTEMPTS = 5;
 /** A run still going after this long is stopped on the engine and failed. */
 export const MAX_RUN_MS = 2 * 3600_000;
+/** Price of research tokens when the price book has none yet: credits per 1,000 tokens. */
+export const TOKEN_OP = "research_tokens";
+const FALLBACK_TOKEN_PRICE = { credits: 1, cost: 0.006 };
 const DEFAULT_TIMING = { pollMs: 15_000, retryMs: 30_000 };
 let timing = DEFAULT_TIMING;
 /** Tests only: no waiting between polls and retries (null puts the normal timing back). */
 export function setJobTimingForTests(t: { pollMs: number; retryMs: number } | null) { timing = t ?? DEFAULT_TIMING; }
+let jobTenants: string[] | null = null;
+/** Tests only: claim jobs of these businesses only, so test files sharing one database don't run each other's jobs. */
+export function setJobTenantsForTests(ids: string[] | null) { jobTenants = ids; }
 
 const NOT_FOUND = "That experiment doesn’t exist.";
+const NO_PERSONA = "That persona isn’t in your library.";
 const FAILED = "The research run couldn’t finish. Try running it again.";
 const INCOMPLETE = "The research run came back incomplete. Try running it again.";
 const TOO_LONG = "The research run took too long and was stopped. Try running it again.";
+const PREP_FAILED = "We couldn’t gather evidence or build personas for this experiment. Try preparing it again.";
 
 class Refusal extends Error { constructor(msg: string, public field?: string) { super(msg); } }
 const refuse = (msg: string, field?: string): never => { throw new Refusal(msg, field); };
 const ok = <T>(data: T, message = "Done"): Result<T> => ({ ok: true, message, data });
-type Ctx = { q: Queryable; tenantId: string; userId: string };
+type Ctx = { q: Queryable; tenantId: string; userId: string; actor: Actor };
 
-/** One business transaction for an owner or CMO. Mistakes the person can fix come back as { ok: false }. */
-async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>): Promise<Result<T>> {
-  assertCan(actor, "research.workspace", { tenantId: actor.tenantId });
+/** One business transaction. Mistakes the person can fix come back as { ok: false }. */
+async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>, perm: Permission = "research.workspace"): Promise<Result<T>> {
+  assertCan(actor, perm, { tenantId: actor.tenantId });
   const tenantId = actor.tenantId!;
   try {
-    return await withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => fn({ q, tenantId, userId: actor.userId }));
+    return await withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => fn({ q, tenantId, userId: actor.userId, actor }));
   } catch (e) {
     if (e instanceof Refusal) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) {
@@ -77,14 +106,17 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>): Promise<
 
 const statusOf = (e: R.Experiment): ExperimentStatus => ({ status: e.status, label: STATUS_LABELS[e.status], percent: e.percent, error: e.error, updatedAt: e.updatedAt });
 const mustGet = async (c: Ctx, id: string, lock = false) => (await R.get(c.q, c.tenantId, id, lock)) ?? refuse(NOT_FOUND);
+const writable = (c: Ctx) => assertWritable(c.q, c.tenantId, c.actor.role === "owner" ? "owner" : "team");
+const asPlatform = <T>(fn: (q: Queryable) => Promise<T>) => withPlatform({ userId: SYSTEM_USER_ID }, fn);
+const settings = () => asPlatform((q) => researchSettings(q));
 
-// ---------- The contract ----------
+// ---------- Experiments ----------
 
-/** Saves a new experiment as a draft. Nothing runs until run(). Returns our experiment id. */
+/** Saves a new experiment as a draft. Nothing is gathered or run until prepare(). Returns our experiment id. */
 export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof CreateExperimentSchema>): Promise<Result<{ experimentId: string }>> {
   return tx(actor, async (c) => {
     const p = CreateExperimentSchema.parse(input);
-    await assertWritable(c.q, c.tenantId, actor.role === "owner" ? "owner" : "team");
+    await writable(c);
     if ((await R.createdSince(c.q, c.tenantId, new Date(Date.now() - 3600_000))) >= HOURLY_LIMIT)
       refuse(`Your business has set up ${HOURLY_LIMIT} experiments in the last hour. Try again later.`);
     if (p.modelType === "ad_test") {
@@ -92,10 +124,10 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
       if (!(await assetsBelong(c.q, c.tenantId, ids))) refuse("One of the images isn’t available. Upload it again.", "inputs.ads");
       await touchAssets(c.q, c.tenantId, ids);
     }
-    const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs });
+    const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs, studyId: p.studyId, competitors: p.competitors });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
-      metadata: { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds,
+      metadata: { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, competitors: p.competitors.length,
         ...(p.modelType === "ad_test" ? { ads: p.inputs.ads.length, images: p.inputs.ads.filter((x) => x.format === "image").length } : { options: p.inputs.options.length }) } });
     await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: p.modelType } });
     return ok({ experimentId: id }, "Experiment saved");
@@ -108,7 +140,7 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
  */
 export function uploadAdImage(actor: Actor, meta: Meta, file: { bytes: Uint8Array }): Promise<Result<{ assetId: string; mime: string; bytes: number }>> {
   return tx(actor, async (c) => {
-    await assertWritable(c.q, c.tenantId, actor.role === "owner" ? "owner" : "team");
+    await writable(c);
     let a;
     try { a = await storeAdImage(c.q, { tenantId: c.tenantId, userId: c.userId, bytes: file.bytes }); }
     catch (e) { if (e instanceof ImageRefused) refuse(e.message, "image"); throw e; }
@@ -120,24 +152,30 @@ export function uploadAdImage(actor: Actor, meta: Meta, file: { bytes: Uint8Arra
 
 /** Scheduled: clears ad images past their 90-day keep-until date. */
 export function purgeAdImages(): Promise<number> {
-  return withPlatform({ userId: SYSTEM_USER_ID }, (q) => purgeExpiredAdImages(q));
+  return asPlatform((q) => purgeExpiredAdImages(q));
 }
 
-/** Queues the run and returns straight away. A draft, failed or cancelled experiment can be run (again). */
-export function run(actor: Actor, meta: Meta, experimentId: string): Promise<Result<ExperimentStatus>> {
+/**
+ * Starts preparing: evidence is gathered and personas drafted in the background, then the focus group waits for approval.
+ * The prepare fee (a platform setting, 0 by default) is charged here, whether or not the run is approved later.
+ */
+export async function prepare(actor: Actor, meta: Meta, experimentId: string): Promise<Result<ExperimentStatus>> {
+  const s = await settings();
   return tx(actor, async (c) => {
     const e = await mustGet(c, experimentId, true);
-    if (isActive(e.status)) refuse("This experiment is already running.");
-    if (e.status === "complete") refuse("This experiment has already finished. Copy it to run it again.");
-    await assertWritable(c.q, c.tenantId, actor.role === "owner" ? "owner" : "team");
-    // Serialise the limit check per business, so two clicks at once can't both get past it.
-    await c.q.query("select pg_advisory_xact_lock(hashtextextended('research.active:' || $1, 0))", [c.tenantId]);
-    if ((await R.countActive(c.q, c.tenantId)) >= MAX_ACTIVE) refuse(`You can have up to ${MAX_ACTIVE} research runs going at once. Wait for one to finish, or cancel one.`);
-    await R.markQueued(c.q, c.tenantId, e.id);
-    await R.enqueue(c.q, c.tenantId, { experimentId: e.id, operation: "start", maxAttempts: MAX_ATTEMPTS });
-    await audit(c.q, { action: "research.experiment_run", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent, metadata: { modelType: e.modelType } });
-    await publish(c.q, { type: "research.experiment_queued", payload: { experimentId: e.id } });
-    return ok(statusOf((await R.get(c.q, c.tenantId, e.id))!), "Research run queued");
+    if (e.status !== "draft" && !(e.status === "failed" && !e.startedAt) && e.status !== "awaiting_approval")
+      refuse(e.status === "preparing" ? "This experiment is already being prepared." : "This experiment has already been run. Copy it to prepare it again.");
+    await writable(c);
+    const fee = s.prepareFeeCredits;
+    if (fee > 0) {
+      if ((await Ledger.balance(c.q, c.tenantId)) < fee) refuse("Your business doesn’t have enough credits to prepare this research. Top up and try again.");
+      await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -fee, reason: "Research: evidence and personas", kind: "usage", actorUserId: c.userId, op: "research_prepare", units: 1 });
+      await L.setPrepareFee(c.q, c.tenantId, e.id, fee);
+    }
+    await L.setStatus(c.q, c.tenantId, e.id, "preparing", ["draft", "failed", "awaiting_approval"]);
+    await R.enqueue(c.q, c.tenantId, { experimentId: e.id, operation: "prepare", maxAttempts: 3 });
+    await audit(c.q, { action: "research.experiment_prepared", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent, metadata: { fee } });
+    return ok(statusOf((await R.get(c.q, c.tenantId, e.id))!), "Gathering evidence and building personas");
   });
 }
 
@@ -145,7 +183,7 @@ export function getStatus(actor: Actor, experimentId: string): Promise<Result<Ex
   return tx(actor, async (c) => ok(statusOf(await mustGet(c, experimentId))));
 }
 
-/** The standard result, without engine details. Only once the run is complete. */
+/** The standard result, without engine details. Every claim says whether it rests on evidence or is simulated opinion. */
 export function getResults(actor: Actor, experimentId: string): Promise<Result<BusinessResult>> {
   return tx(actor, async (c) => {
     const e = await mustGet(c, experimentId);
@@ -154,13 +192,14 @@ export function getResults(actor: Actor, experimentId: string): Promise<Result<B
   });
 }
 
-/** Stops a queued or running experiment. The engine is told in the background. */
+/** Stops a queued or running experiment. The engine is told in the background; credits held for it are returned. */
 export function cancel(actor: Actor, meta: Meta, experimentId: string): Promise<Result<ExperimentStatus>> {
   return tx(actor, async (c) => {
     const e = await mustGet(c, experimentId, true);
     if (isFinal(e.status)) refuse("This experiment has already finished, so there’s nothing to cancel.");
-    if (e.status === "draft") refuse("This experiment hasn’t been started.");
+    if (e.status === "draft" || e.status === "awaiting_approval") refuse("This experiment hasn’t been started.");
     await R.finish(c.q, c.tenantId, e.id, { status: "cancelled" });
+    await refundHeld(c.q, c.tenantId, e.id, "Research cancelled: credits returned");
     if (e.engineRef) await R.enqueue(c.q, c.tenantId, { experimentId: e.id, operation: "cancel", maxAttempts: 3 });
     await audit(c.q, { action: "research.experiment_cancelled", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent, metadata: { at: e.status } });
     await publish(c.q, { type: "research.experiment_cancelled", payload: { experimentId: e.id } });
@@ -171,9 +210,292 @@ export function cancel(actor: Actor, meta: Meta, experimentId: string): Promise<
 /** The business's experiments, newest first: for the research list screen. */
 export function listExperiments(actor: Actor): Promise<Result<ExperimentSummary[]>> {
   return tx(actor, async (c) => ok((await R.list(c.q, c.tenantId)).map((e) => ({
-    id: e.id, modelType: e.modelType, modelName: MODEL_LABELS[e.modelType].name, briefPreview: e.brief, status: e.status, statusLabel: STATUS_LABELS[e.status],
-    percent: e.percent, createdBy: e.createdBy, createdAt: e.createdAt, finishedAt: e.finishedAt,
+    id: e.id, modelType: e.modelType, modelName: MODEL_LABELS[e.modelType]?.name ?? e.modelType, briefPreview: e.brief, status: e.status, statusLabel: STATUS_LABELS[e.status],
+    percent: e.percent, createdBy: e.createdBy, createdAt: e.createdAt, finishedAt: e.finishedAt, studyId: e.studyId,
   }))));
+}
+
+// ---------- Evidence ----------
+
+export type EvidenceView = { ref: string; title: string; url: string | null; kind: StoredEvidence["kind"]; publishedAt: string | null; retrievedAt: string; snippet: string };
+
+/** The evidence gathered for an experiment, with links and dates. The source's provider is never named. */
+export function evidenceFor(actor: Actor, experimentId: string): Promise<Result<EvidenceView[]>> {
+  return tx(actor, async (c) => {
+    await mustGet(c, experimentId);
+    return ok((await L.evidenceFor(c.q, c.tenantId, experimentId)).map((x) => ({ ref: x.ref, title: x.title, url: x.url, kind: x.kind, publishedAt: x.publishedAt, retrievedAt: x.retrievedAt, snippet: x.snippet })));
+  });
+}
+
+// ---------- Personas and the focus group ----------
+
+export type FocusGroupView = {
+  experimentId: string; status: "proposed" | "approved"; approvedAt: Date | null;
+  groups: { name: string; count: number }[];
+  personas: (Persona & { groupName: string })[];
+  limits: { min: number; max: number; step: number | null; planMax: number; maxRounds: number };
+};
+
+async function planCap(c: { q: Queryable; tenantId: string }, s: ResearchSettings) {
+  const t = await getTenant(c.q, c.tenantId);
+  return capFor(s, t?.planKey ?? null);
+}
+
+/** The proposed (or approved) focus group: who is in it, in which group, and the evidence behind each persona. */
+export async function focusGroupFor(actor: Actor, experimentId: string): Promise<Result<FocusGroupView>> {
+  const s = await settings();
+  return tx(actor, async (c) => {
+    const e = await mustGet(c, experimentId);
+    const g = (await L.focusGroup(c.q, c.tenantId, e.id)) ?? refuse("This experiment doesn’t have a focus group yet. Prepare it first.");
+    return ok(await viewOf(c, e, g, s));
+  });
+}
+
+async function viewOf(c: Ctx, e: R.Experiment, g: L.FocusGroupRow, s: ResearchSettings): Promise<FocusGroupView> {
+  const personas: (Persona & { groupName: string })[] = [];
+  for (const m of g.members) { const p = await L.getPersona(c.q, c.tenantId, m.personaId); if (p) personas.push({ ...p, groupName: m.groupName }); }
+  const groups = new Map<string, number>();
+  for (const p of personas) groups.set(p.groupName, (groups.get(p.groupName) ?? 0) + 1);
+  const prof = profileFor(e.modelType), cap = await planCap(c, s);
+  return {
+    experimentId: e.id, status: g.status, approvedAt: g.approvedAt, groups: [...groups].map(([name, count]) => ({ name, count })), personas,
+    limits: { min: prof.panel.min, max: Math.min(prof.panel.max, cap.maxPersonas), step: prof.panel.step ?? null, planMax: cap.maxPersonas, maxRounds: Math.min(prof.maxRounds, cap.maxRounds) },
+  };
+}
+
+/** The business's persona library (active personas), for reuse across experiments. */
+export function listPersonas(actor: Actor): Promise<Result<Persona[]>> {
+  return tx(actor, async (c) => ok(await L.activePersonas(c.q, c.tenantId)));
+}
+
+/** A focus group can only change while it waits for approval. Changing an approved group sends it back for approval. */
+async function editableGroup(c: Ctx, experimentId: string) {
+  const e = await mustGet(c, experimentId, true);
+  if (e.status !== "awaiting_approval") refuse(e.status === "preparing" ? "The focus group is still being built." : "This focus group can’t be changed now.");
+  const g = (await L.focusGroup(c.q, c.tenantId, e.id, true)) ?? refuse("This experiment doesn’t have a focus group yet. Prepare it first.");
+  if (g.status === "approved") { await L.unapprove(c.q, c.tenantId, g.id); await L.saveEstimate(c.q, c.tenantId, e.id, null); }
+  return { e, g };
+}
+
+const PersonaPatchSchema = PersonaFieldsSchema.omit({ segment: true }).partial().strict();
+
+/** Edits a persona in the library. Any focus group waiting for approval that includes it goes back for approval. */
+export function updatePersona(actor: Actor, meta: Meta, personaId: string, patch: z.input<typeof PersonaPatchSchema>): Promise<Result<Persona>> {
+  return tx(actor, async (c) => {
+    if (!R.isId(personaId)) refuse(NO_PERSONA);
+    const p = PersonaPatchSchema.parse(patch);
+    const cur = (await L.getPersona(c.q, c.tenantId, personaId)) ?? refuse(NO_PERSONA);
+    if (cur.status !== "active") refuse(NO_PERSONA);
+    await L.updatePersona(c.q, c.tenantId, personaId, { ...p, origin: cur.origin === "added" ? "added" : "edited" });
+    for (const g of await L.groupsWithPersona(c.q, c.tenantId, personaId)) await L.unapprove(c.q, c.tenantId, g);
+    await audit(c.q, { action: "research.persona_edited", targetType: "research_persona", targetId: personaId, ip: meta.ip, userAgent: meta.userAgent, metadata: { fields: Object.keys(p) } });
+    return ok((await L.getPersona(c.q, c.tenantId, personaId))!, "Persona saved");
+  }, "research.approve");
+}
+
+const AddSchema = z.union([
+  z.object({ personaId: z.string().uuid(NO_PERSONA), groupName: z.string().trim().min(1).max(120).optional() }).strict(),
+  z.object({ persona: PersonaFieldsSchema, groupName: z.string().trim().min(1).max(120).optional() }).strict(),
+]);
+
+/** Adds a persona to the focus group: one from the library, or a new one written by the person (saved to the library). */
+export function addPersona(actor: Actor, meta: Meta, experimentId: string, input: z.input<typeof AddSchema>): Promise<Result<{ personaId: string }>> {
+  return tx(actor, async (c) => {
+    const p = AddSchema.parse(input);
+    const { e, g } = await editableGroup(c, experimentId);
+    let personaId: string, group: string;
+    if ("personaId" in p) {
+      const found = (await L.getPersona(c.q, c.tenantId, p.personaId)) ?? refuse(NO_PERSONA);
+      if (found.status !== "active") refuse(NO_PERSONA);
+      personaId = found.id; group = p.groupName ?? found.segment;
+    } else {
+      personaId = await L.insertPersona(c.q, c.tenantId, { ...p.persona, origin: "added", createdBy: c.userId,
+        evidence: [{ title: "Added by a person on your team", url: null, publishedAt: new Date().toISOString().slice(0, 10), kind: "added_by_person" }] });
+      group = p.groupName ?? p.persona.segment;
+    }
+    if (g.members.some((m) => m.personaId === personaId)) refuse("That persona is already in this focus group.");
+    const max = Math.min(profileFor(e.modelType).panel.max, 10_000);
+    if (g.members.length + 1 > max) refuse(`This research takes up to ${max} personas in the focus group.`);
+    await L.addMember(c.q, c.tenantId, g.id, personaId, group);
+    await audit(c.q, { action: "research.focus_group_changed", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { change: "added", personaId, fromLibrary: "personaId" in p } });
+    return ok({ personaId }, "Persona added to the focus group");
+  }, "research.approve");
+}
+
+/** Takes a persona out of the focus group (it stays in the library). */
+export function removeFromFocusGroup(actor: Actor, meta: Meta, experimentId: string, personaId: string): Promise<Result<undefined>> {
+  return tx(actor, async (c) => {
+    if (!R.isId(personaId)) refuse(NO_PERSONA);
+    const { e, g } = await editableGroup(c, experimentId);
+    if (!(await L.removeMember(c.q, c.tenantId, g.id, personaId))) refuse("That persona isn’t in this focus group.");
+    await audit(c.q, { action: "research.focus_group_changed", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent, metadata: { change: "removed", personaId } });
+    return ok(undefined, "Persona removed from the focus group");
+  }, "research.approve");
+}
+
+/** Moves a persona to another group of the mix (a segment, stakeholder group or market). */
+export function moveToGroup(actor: Actor, meta: Meta, experimentId: string, personaId: string, groupName: string): Promise<Result<undefined>> {
+  return tx(actor, async (c) => {
+    if (!R.isId(personaId)) refuse(NO_PERSONA);
+    const name = z.string().trim().min(1, "Name the group").max(120).parse(groupName);
+    const { e, g } = await editableGroup(c, experimentId);
+    if (!g.members.some((m) => m.personaId === personaId)) refuse("That persona isn’t in this focus group.");
+    await L.addMember(c.q, c.tenantId, g.id, personaId, name);
+    await audit(c.q, { action: "research.focus_group_changed", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent, metadata: { change: "moved", personaId } });
+    return ok(undefined, "Persona moved");
+  }, "research.approve");
+}
+
+const key = (i: number) => `P${String(i + 1).padStart(2, "0")}`;
+
+/**
+ * Approves the focus group. Its size must suit the research model and the business's plan. The personas are frozen as a
+ * snapshot: that is exactly what the engine receives, whatever is edited in the library later.
+ */
+export async function approveFocusGroup(actor: Actor, meta: Meta, experimentId: string): Promise<Result<FocusGroupView>> {
+  const s = await settings();
+  return tx(actor, async (c) => {
+    const e = await mustGet(c, experimentId, true);
+    if (e.status !== "awaiting_approval") refuse("This focus group isn’t waiting for approval.");
+    const g = (await L.focusGroup(c.q, c.tenantId, e.id, true)) ?? refuse("This experiment doesn’t have a focus group yet. Prepare it first.");
+    if (g.status === "approved") refuse("This focus group is already approved.");
+    const size = g.members.length;
+    const problem = panelProblem(e.modelType, size);
+    if (problem) refuse(problem);
+    const cap = await planCap(c, s);
+    if (size > cap.maxPersonas) refuse(`Your plan allows up to ${cap.maxPersonas} personas in a focus group. Remove some, or upgrade your plan.`);
+    const evidence = await L.evidenceFor(c.q, c.tenantId, e.id);
+    const personas: (PersonaRecord & { personaId: string })[] = [];
+    for (const [i, m] of g.members.entries()) {
+      const p = (await L.getPersona(c.q, c.tenantId, m.personaId))!;
+      // Each persona's evidence, as refs into this run's evidence (matched by link, else by title).
+      const refs = evidence.filter((x) => p.evidence.some((pe) => (pe.url && pe.url === x.url) || pe.title === x.title)).map((x) => x.ref).slice(0, 20);
+      personas.push({ key: key(i), personaId: p.id, segment: m.groupName, label: p.label, role: p.role, demographics: p.demographics, income: p.income,
+        needs: p.needs, habits: p.habits, objections: p.objections, evidenceRefs: refs });
+    }
+    const groups = spreadOf(personas.map((p) => p.segment));
+    await L.approve(c.q, c.tenantId, g.id, c.userId, { groups, personas });
+    await audit(c.q, { action: "research.focus_group_approved", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent, metadata: { personas: size, groups: groups.length } });
+    await publish(c.q, { type: "research.focus_group_approved", payload: { experimentId: e.id, personas: size } });
+    return ok(await viewOf(c, e, (await L.focusGroup(c.q, c.tenantId, e.id))!, s), "Focus group approved");
+  }, "research.approve");
+}
+const spreadOf = (names: string[]) => [...names.reduce((m, n) => m.set(n, (m.get(n) ?? 0) + 1), new Map<string, number>())].map(([name, count]) => ({ name, count }));
+
+// ---------- Cost ----------
+
+export type CostEstimate = { estimateId: string; credits: number; personas: number; rounds: number };
+
+async function tokenPrice(q: Queryable) {
+  const op = (await priceBook(q)).ops.find((o) => o.key === TOKEN_OP);
+  return { version: (await priceBook(q)).version, credits: op?.credits ?? FALLBACK_TOKEN_PRICE.credits, cost: op?.cost ?? FALLBACK_TOKEN_PRICE.cost };
+}
+
+async function computeEstimate(c: { q: Queryable; tenantId: string }, e: R.Experiment, g: L.FocusGroupRow, s: ResearchSettings): Promise<R.Estimate> {
+  const snap = g.snapshot!;
+  const personas = snap.personas.length;
+  const cap = await planCap(c, s);
+  const prof = profileFor(e.modelType);
+  const pv = panelView(e.inputs);
+  const rounds = pv.rounds;
+  if (rounds > Math.min(cap.maxRounds, prof.maxRounds)) refuse(`Your plan allows up to ${Math.min(cap.maxRounds, prof.maxRounds)} discussion rounds. Lower the rounds, or upgrade your plan.`);
+  const evidence = (await L.evidenceFor(c.q, c.tenantId, e.id)).length;
+  const proto = protocolFor(pv, personas);
+  const shape: PlanShape = { personas, groups: Math.max(snap.groups.length, groupsFor(personas)), rounds, interviews: proto.interviews, questions: pv.questions.length,
+    options: pv.options.length, evidence };
+  const w = prof.estimate(e.inputs, shape);
+  const price = await tokenPrice(c.q);
+  const credits = Math.max(1, Math.ceil((w.tokens / 1000) * price.credits));
+  const costCents = Math.ceil((w.tokens / 1000) * price.cost * 100);
+  const estimateId = createHash("sha256").update(JSON.stringify({ e: e.id, a: g.approvedAt, shape, w, price, cap })).digest("hex").slice(0, 24);
+  return { estimateId, tokens: w.tokens, llmCalls: w.llmCalls, credits, costCents, personas, rounds };
+}
+
+/** What the run will cost at most, in credits. Shown before the run; run() needs this estimate's id. Needs an approved group. */
+export async function estimateCost(actor: Actor, experimentId: string): Promise<Result<CostEstimate>> {
+  const s = await settings();
+  return tx(actor, async (c) => {
+    const e = await mustGet(c, experimentId, true);
+    const g = await L.focusGroup(c.q, c.tenantId, e.id);
+    if (!g || g.status !== "approved") refuse("Approve the focus group first, then we can work out the cost.");
+    const est = await computeEstimate(c, e, g!, s);
+    await L.saveEstimate(c.q, c.tenantId, e.id, est);
+    return ok({ estimateId: est.estimateId, credits: est.credits, personas: est.personas, rounds: est.rounds }, `Up to ${est.credits} credits`);
+  });
+}
+
+async function refundHeld(q: Queryable, tenantId: string, id: string, reason: string, charged = 0): Promise<number> {
+  const held = await L.settle(q, tenantId, id, charged);
+  const back = held - Math.min(charged, held);
+  if (back > 0) await Ledger.addEntry(q, { tenantId, delta: back, reason, kind: "refund", actorUserId: null, op: TOKEN_OP });
+  return back;
+}
+
+// ---------- Running ----------
+
+/**
+ * Queues the run and returns straight away. Needs an approved focus group and the current estimate, accepted by the
+ * person: its credits are held now, and whatever the run doesn't use comes back when it finishes (all of it if it fails).
+ */
+export async function run(actor: Actor, meta: Meta, experimentId: string, accept?: { acceptedEstimateId?: string }): Promise<Result<ExperimentStatus>> {
+  const s = await settings();
+  return tx(actor, async (c) => {
+    const e = await mustGet(c, experimentId, true);
+    if (isActive(e.status)) refuse("This experiment is already running.");
+    if (e.status === "complete") refuse("This experiment has already finished. Copy it to run it again.");
+    if (e.status === "draft" || e.status === "preparing") refuse("Prepare the experiment and approve its focus group first.");
+    const g = await L.focusGroup(c.q, c.tenantId, e.id);
+    if (!g || g.status !== "approved") refuse("Nothing runs until the focus group is approved.");
+    await writable(c);
+    // Serialise per business, so two clicks at once can't both get past the limits or spend the same credits.
+    await c.q.query("select pg_advisory_xact_lock(hashtextextended('research.active:' || $1, 0))", [c.tenantId]);
+    if ((await R.countActive(c.q, c.tenantId)) >= MAX_ACTIVE) refuse(`You can have up to ${MAX_ACTIVE} research runs going at once. Wait for one to finish, or cancel one.`);
+    const est = await computeEstimate(c, e, g!, s);
+    if (!accept?.acceptedEstimateId || accept.acceptedEstimateId !== est.estimateId) {
+      await L.saveEstimate(c.q, c.tenantId, e.id, est);
+      refuse(`The cost has changed. This run will cost up to ${est.credits} credits. Check it and run again.`);
+    }
+    // The Marketing department's budget gate plugs in here once that module lands (PR 37): marketing.checkRunBudget(q, actor,
+    // est.credits, { approvalId }); over budget → marketing.submitForApproval and stop; after the hold,
+    // marketing.recordResearchSpend (negative credits on refunds). Members may run; only over-budget runs need a lead.
+    if ((await Ledger.balance(c.q, c.tenantId)) < est.credits) refuse(`This run needs up to ${est.credits} credits and your business doesn’t have enough. Top up and try again.`);
+    await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -est.credits, reason: "Research run (held; unused credits come back)", kind: "usage", actorUserId: c.userId,
+      op: TOKEN_OP, units: Math.ceil(est.tokens / 1000) });
+    await L.saveEstimate(c.q, c.tenantId, e.id, est);
+    await L.hold(c.q, c.tenantId, e.id, est.credits);
+    await R.markQueued(c.q, c.tenantId, e.id);
+    await R.enqueue(c.q, c.tenantId, { experimentId: e.id, operation: "start", maxAttempts: MAX_ATTEMPTS });
+    await audit(c.q, { action: "research.experiment_run", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { modelType: e.modelType, credits: est.credits, personas: est.personas, rounds: est.rounds } });
+    await publish(c.q, { type: "research.experiment_queued", payload: { experimentId: e.id } });
+    return ok(statusOf((await R.get(c.q, c.tenantId, e.id))!), "Research run queued");
+  });
+}
+
+// ---------- After the run ----------
+
+export type TranscriptView = { stages: { stage: string; label: string; entries: { speaker: string; round?: number; text: string; cites: string[] }[] }[] };
+
+/** What happened in each protocol stage. Speakers are shown by persona label; the critic and moderator by role. */
+export function transcriptFor(actor: Actor, experimentId: string): Promise<Result<TranscriptView>> {
+  return tx(actor, async (c) => {
+    const e = await mustGet(c, experimentId);
+    const t = await L.transcriptFor(c.q, c.tenantId, e.id);
+    if (!t) refuse("This experiment hasn’t finished yet, so there is no transcript.");
+    const names = new Map(((await L.focusGroup(c.q, c.tenantId, e.id))?.snapshot?.personas ?? []).map((p) => [p.key, p.label]));
+    const who = (s: string) => (s === "critic" ? "Critic" : s === "moderator" ? "Moderator" : names.get(s) ?? s);
+    return ok({ stages: t!.stages.map((st) => ({ stage: st.stage, label: STATUS_LABELS[st.stage], entries: st.entries.map((x) => ({ speaker: who(x.speaker), round: x.round, text: x.text, cites: x.cites })) })) });
+  });
+}
+
+export type ValidationView = L.ValidationRow & { otherModelName: string };
+/** Where this experiment's findings agree or conflict with other models in the same study. Conflicts first. */
+export function validationsFor(actor: Actor, experimentId: string): Promise<Result<ValidationView[]>> {
+  return tx(actor, async (c) => {
+    await mustGet(c, experimentId);
+    return ok((await L.validationsFor(c.q, c.tenantId, experimentId)).map((v) => ({ ...v, otherModelName: MODEL_LABELS[v.otherModelType as ModelType]?.name ?? "Another model" })));
+  });
 }
 
 /**
@@ -187,18 +509,60 @@ export async function buyerProfileFor(q: Queryable, experimentId: string): Promi
   return r.rows[0]?.p ?? null;
 }
 
-/** Super admin console only: which engine ran an experiment, with the full run metadata. */
+/** For other modules: a complete experiment's result as the business sees it, inside the caller's transaction. */
+export async function resultForTenant(q: Queryable, experimentId: string): Promise<BusinessResult | null> {
+  if (!R.isId(experimentId)) return null;
+  const r = await q.query<{ result: ResearchResult | null }>("select result from research.experiments where id = $1 and tenant_id = app.current_tenant() and status = 'complete'", [experimentId]);
+  return r.rows[0]?.result ? businessView(r.rows[0].result) : null;
+}
+
+/** For the Learning module: the saved prediction of a complete experiment (calibration store), inside the caller's transaction. */
+export async function predictionFor(q: Queryable, experimentId: string): Promise<(Prediction & { predictionId: string }) | null> {
+  if (!R.isId(experimentId)) return null;
+  const p = await L.predictionRow(q, experimentId);
+  return p ? { ...p.prediction, predictionId: p.id } : null;
+}
+
+/** Super admin console only: which engine ran an experiment, with the full run metadata and the credits. */
 export async function runDetailsForConsole(actor: Actor, experimentId: string) {
   assertCan(actor, "platform.console");
   const e = await withPlatform({ userId: actor.userId }, (q) => R.getAny(q, experimentId));
   if (!e) return null;
   return { id: e.id, tenantId: e.tenantId, modelType: e.modelType, engine: e.engineKey, status: e.status, percent: e.percent, startedAt: e.startedAt,
-    finishedAt: e.finishedAt, runMetadata: e.result?.runMetadata ?? null };
+    finishedAt: e.finishedAt, runMetadata: e.result?.runMetadata ?? null, estimate: e.estimate, creditsHeld: e.creditsHeld, creditsCharged: e.creditsCharged, prepareFee: e.prepareFee };
 }
+
+// ---------- Learning feedback: what real customers said ----------
+
+const GroundingSchema = z.object({
+  modelType: z.string().regex(/^[a-z_]{2,40}$/),
+  segment: z.string().trim().min(1).max(120),
+  /** The Learning module's version for this model and segment; we keep the higher of it and our own count. */
+  version: z.number().int().min(1).max(1_000_000).optional(),
+  phrases: z.array(z.object({ text: z.string().trim().min(1).max(200), category: z.string().trim().min(1).max(40), share: z.number().min(0).max(1) })).max(20),
+});
+
+/** Stores what real customers said against the business's model and segment. Runs inside that business's RLS. */
+export async function applyGrounding(q: Queryable, tenantId: string, payload: unknown): Promise<number | null> {
+  const p = GroundingSchema.safeParse(payload);
+  if (!p.success) return null;
+  // Defence in depth: the Learning module cleans phrases, and we strip anything that still looks like contact details.
+  const phrases = p.data.phrases.map((x) => ({ ...x, text: x.text.replace(/[^\s@]+@[^\s@]+/g, "").replace(/https?:\/\/\S+/g, "").replace(/\+?\d[\d\s().-]{6,}\d/g, "").trim() }))
+    .filter((x) => x.text.length > 0);
+  return L.upsertGrounding(q, tenantId, { modelType: p.data.modelType, segment: p.data.segment, phrases }, p.data.version);
+}
+
+registerConsumer({
+  name: "research.grounding",
+  types: ["learning.grounding_updated"],
+  async handle(q, e) {
+    if (!e.tenantId) return;
+    await applyGrounding(q, e.tenantId, e.payload);
+  },
+});
 
 // ---------- Background work ----------
 
-const asPlatform = <T>(fn: (q: Queryable) => Promise<T>) => withPlatform({ userId: SYSTEM_USER_ID }, fn);
 /** Engine errors are logged for the platform, cleaned of anything that looks like a key, an address or a long id. */
 const clean = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/[A-Za-z0-9_-]{24,}/g, "[redacted]").replace(/[^\s@]+@[^\s@]+/g, "[email]").slice(0, 300);
 const log = (msg: string, f: Record<string, unknown>) => console.error(JSON.stringify({ level: "error", msg, ...f }));
@@ -210,9 +574,71 @@ async function failRun(tenantId: string, id: string, error: string) {
   await withSystem(tenantId, async (q) => {
     const e = await R.get(q, tenantId, id, true);
     if (!e || isFinal(e.status)) return;
+    if (e.status === "preparing") { await L.failPrepare(q, tenantId, id, PREP_FAILED); await publish(q, { type: "research.experiment_failed", payload: { experimentId: id } }); return; }
     await R.finish(q, tenantId, id, { status: "failed", error });
+    await refundHeld(q, tenantId, id, "Research run failed: credits returned");
     await publish(q, { type: "research.experiment_failed", payload: { experimentId: id } });
   });
+}
+
+/** Gathers evidence, then refreshes and drafts personas and proposes the focus group. */
+async function prep(e: R.Experiment): Promise<Again> {
+  if (e.status !== "preparing") return;
+  const s = await settings();
+  const found = await withSystem(e.tenantId, (q) => gather({ q, tenantId: e.tenantId, modelType: e.modelType, brief: e.brief, audience: e.audience, inputs: panelView(e.inputs), competitors: e.competitors }));
+  if (found.failed.length) log("research evidence source failed", { experimentId: e.id, sources: found.failed });
+  await withSystem(e.tenantId, async (q) => {
+    const cur = await R.get(q, e.tenantId, e.id, true);
+    if (!cur || cur.status !== "preparing") return;
+    await L.replaceEvidence(q, e.tenantId, e.id, found.items);
+    const evidence = await L.evidenceFor(q, e.tenantId, e.id);
+    const facts = await audienceFacts(q).catch(() => null);
+    const grounding = await L.groundingFor(q, e.tenantId, e.modelType);
+    const prof = profileFor(e.modelType), cap = capFor(s, (await getTenant(q, e.tenantId))?.planKey ?? null);
+    let n = Math.max(prof.panel.min, Math.min(panelView(e.inputs).personaCount, cap.maxPersonas, prof.panel.max));
+    if (prof.panel.step) n = Math.max(prof.panel.step, n - (n % prof.panel.step));
+    const members: { personaId: string; groupName: string }[] = [];
+    for (const grp of spread(n, segmentsFor(e.audience, panelView(e.inputs)))) {
+      const said = grounding.find((x) => x.segment.toLowerCase() === grp.name.toLowerCase());
+      const reuse = (await L.activePersonas(q, e.tenantId, grp.name)).slice(0, grp.count);
+      const refreshed: string[] = [];
+      for (const p of reuse) {
+        if (said && p.groundingVersion < said.version) {
+          await L.updatePersona(q, e.tenantId, p.id, { ...withGrounding(p, said.phrases), groundingVersion: said.version });
+          refreshed.push(p.id);
+        }
+        members.push({ personaId: p.id, groupName: grp.name });
+      }
+      if (refreshed.length) await publish(q, { type: "research.personas_refreshed", payload: { segment: grp.name, personaIds: refreshed, groundingVersion: said!.version } });
+      for (let i = reuse.length; i < grp.count; i++) {
+        const d = await personaWriter().write({ tenantId: e.tenantId, brief: e.brief, audience: e.audience, inputs: panelView(e.inputs), segment: grp.name, index: i, facts, evidence,
+          grounding: said?.phrases ?? [] });
+        const fields = PersonaFieldsSchema.parse({ segment: d.segment, label: d.label, role: d.role, demographics: d.demographics, income: d.income, needs: d.needs, habits: d.habits, objections: d.objections });
+        const id = await L.insertPersona(q, e.tenantId, { ...fields, evidence: d.evidence, origin: "built", groundingVersion: said?.version ?? 0, createdBy: null });
+        members.push({ personaId: id, groupName: grp.name });
+      }
+    }
+    await L.proposeFocusGroup(q, e.tenantId, e.id, members);
+    await L.setStatus(q, e.tenantId, e.id, "awaiting_approval", ["preparing"]);
+    await publish(q, { type: "research.focus_group_proposed", payload: { experimentId: e.id, personas: members.length } });
+  });
+}
+
+async function planFor(q: Queryable, e: R.Experiment): Promise<RunPlan> {
+  const g = (await L.focusGroup(q, e.tenantId, e.id))!;
+  const snap = g.snapshot!;
+  const evidence = await L.evidenceFor(q, e.tenantId, e.id);
+  const grounding = await L.groundingFor(q, e.tenantId, e.modelType);
+  const names = new Set(snap.groups.map((x) => x.name.toLowerCase()));
+  return {
+    tenantId: e.tenantId, modelType: e.modelType, brief: e.brief, audience: e.audience, inputs: e.inputs,
+    // The engine sees persona keys only, never our ids.
+    focusGroup: { groups: snap.groups, personas: snap.personas.map((p) => { const { personaId, ...rest } = p; void personaId; return rest; }) },
+    evidence: evidence.map((x) => ({ ref: x.ref, title: x.title, snippet: x.snippet, kind: x.kind, publishedAt: x.publishedAt })),
+    grounding: grounding.filter((x) => names.has(x.segment.toLowerCase())).map((x) => ({ segment: x.segment, phrases: x.phrases })),
+    protocol: protocolFor(panelView(e.inputs), snap.personas.length),
+    limits: { maxTokens: e.estimate?.tokens ?? 0 },
+  };
 }
 
 async function start(e: R.Experiment): Promise<Again> {
@@ -220,17 +646,54 @@ async function start(e: R.Experiment): Promise<Again> {
   const engine = e.engineKey ? engineByKey(e.engineKey) : engineFor(e.modelType);
   let ref = e.engineRef;
   if (!ref) {
-    ref = await engine.createExperiment(e.tenantId, e.modelType, e.brief, e.audience, e.inputs);
+    const plan = await withSystem(e.tenantId, (q) => planFor(q, e));
+    if (!plan.limits.maxTokens) throw new Error("No accepted estimate for this run");
+    ref = await engine.createExperiment(plan);
     if (!(await withSystem(e.tenantId, (q) => R.saveEngineRef(q, e.tenantId, e.id, engine.key, ref!)))) return;
   }
   await engine.run({ tenantId: e.tenantId, experimentId: ref });
   const begun = await withSystem(e.tenantId, async (q) => {
-    if (!(await R.markStarted(q, e.tenantId, e.id, "building_personas", 0))) return false;
+    if (!(await R.markStarted(q, e.tenantId, e.id, "individual_evaluation", 0))) return false;
     await R.enqueue(q, e.tenantId, { experimentId: e.id, operation: "poll", afterMs: timing.pollMs, maxAttempts: MAX_ATTEMPTS });
     return true;
   });
   // Cancelled while the engine was starting: tell the engine to stop.
   if (!begun) await withSystem(e.tenantId, (q) => R.enqueue(q, e.tenantId, { experimentId: e.id, operation: "cancel", maxAttempts: 3 }));
+}
+
+async function complete(e: R.Experiment, engineKey: string, raw: { result: unknown; transcript: unknown }): Promise<void> {
+  const v = validateResult(raw?.result);
+  if (!v.ok) { log("research engine returned an invalid result", { experimentId: e.id, engine: engineKey, issues: v.issues.map(clean) }); return failRun(e.tenantId, e.id, INCOMPLETE); }
+  // The result must say which model produced it; anything else means it isn't this run's.
+  if (v.result.runMetadata.modelType !== e.modelType) { log("research engine returned another model's result", { experimentId: e.id, engine: engineKey }); return failRun(e.tenantId, e.id, INCOMPLETE); }
+  const failed = await withSystem(e.tenantId, async (q) => {
+    const cur = await R.get(q, e.tenantId, e.id, true);
+    if (!cur || isFinal(cur.status)) return false;
+    const g = (await L.focusGroup(q, e.tenantId, e.id))!;
+    const t = checkTranscript(raw?.transcript, { personaKeys: g.snapshot!.personas.map((p) => p.key), rounds: panelView(e.inputs).rounds });
+    if (!t.ok) { log("research engine skipped the protocol", { experimentId: e.id, engine: engineKey, issues: t.issues.map(clean) }); return true; }
+    const evidence = await L.evidenceFor(q, e.tenantId, e.id);
+    const result = traceClaims(v.result, evidence.map((x) => ({ ref: x.ref, title: x.title, url: x.url, kind: x.kind, publishedAt: x.publishedAt, retrievedAt: x.retrievedAt })));
+    await R.finish(q, e.tenantId, e.id, { status: "complete", result });
+    await L.saveTranscript(q, e.tenantId, e.id, t.transcript);
+    // Calibration: every prediction saved with an id, for scoring against real results later.
+    const predictionId = await L.savePrediction(q, e.tenantId, e.id, predictionOf(e.modelType, result));
+    await publish(q, { type: "research.prediction_recorded", payload: { experimentId: e.id, predictionId, modelType: e.modelType } });
+    // Cross-model validation against the other models in the same study.
+    for (const peer of await L.studyPeers(q, e.tenantId, e.id)) {
+      const rows = compare({ modelType: e.modelType, result }, peer);
+      await L.saveValidations(q, e.tenantId, e.id, peer.id, rows);
+      const conflict = rows.find((r) => r.verdict === "conflict");
+      if (conflict) await publish(q, { type: "research.validation_conflict", payload: { experimentId: e.id, otherExperimentId: peer.id, dimension: conflict.dimension } });
+    }
+    // Credits: what the run used, never more than was held; the rest goes back.
+    const price = await tokenPrice(q);
+    const used = Math.ceil((result.runMetadata.tokens.total / 1000) * price.credits);
+    await refundHeld(q, e.tenantId, e.id, "Research run: unused credits returned", used);
+    await publish(q, { type: "research.experiment_completed", payload: { experimentId: e.id, modelType: e.modelType, confidence: result.confidence.level } });
+    return false;
+  });
+  if (failed) await failRun(e.tenantId, e.id, INCOMPLETE);
 }
 
 async function poll(e: R.Experiment): Promise<Again> {
@@ -251,19 +714,7 @@ async function poll(e: R.Experiment): Promise<Again> {
     log("research engine reported a failed run", { experimentId: e.id, engine: engine.key, error: clean(s.error) });
     return failRun(e.tenantId, e.id, FAILED);
   }
-  if (s.status === "complete") {
-    const v = validateResult(await engine.getResults(ref));
-    if (!v.ok) { log("research engine returned an invalid result", { experimentId: e.id, engine: engine.key, issues: v.issues.map(clean) }); return failRun(e.tenantId, e.id, INCOMPLETE); }
-    // The result must say which model and engine produced it; anything else means it isn't this run's.
-    if (v.result.runMetadata.modelType !== e.modelType) { log("research engine returned another model's result", { experimentId: e.id, engine: engine.key }); return failRun(e.tenantId, e.id, INCOMPLETE); }
-    await withSystem(e.tenantId, async (q) => {
-      const cur = await R.get(q, e.tenantId, e.id, true);
-      if (!cur || isFinal(cur.status)) return;
-      await R.finish(q, e.tenantId, e.id, { status: "complete", result: v.result });
-      await publish(q, { type: "research.experiment_completed", payload: { experimentId: e.id, modelType: e.modelType, confidence: v.result.confidence.level } });
-    });
-    return;
-  }
+  if (s.status === "complete") return complete(e, engine.key, await engine.getResults(ref));
   const again = await withSystem(e.tenantId, async (q) => {
     const cur = await R.get(q, e.tenantId, e.id, true);
     if (!cur || isFinal(cur.status)) return false;
@@ -281,16 +732,17 @@ async function stop(e: R.Experiment): Promise<Again> {
   await engineByKey(e.engineKey).cancel({ tenantId: e.tenantId, experimentId: e.engineRef });
 }
 
-const HANDLERS: Record<R.Operation, (e: R.Experiment) => Promise<Again>> = { start, poll, cancel: stop };
+const HANDLERS: Record<R.Operation, (e: R.Experiment) => Promise<Again>> = { prepare: prep, start, poll, cancel: stop };
 
 /**
- * Scheduled: takes due research jobs one at a time. Each runs inside its experiment's own business; engines are called
- * outside any transaction. A job that throws is retried with back-off; when its tries are used up the run is failed.
+ * Scheduled: takes due research jobs one at a time. Each runs inside its experiment's own business; engines and evidence
+ * sources are called outside the experiment's lock. A job that throws is retried with back-off; when its tries are used
+ * up the run (or the preparation) is failed and any held credits returned.
  */
 export async function runResearchJobs(max = 10): Promise<{ done: number; failed: number }> {
   let done = 0, failed = 0;
   for (let i = 0; i < max; i++) {
-    const job = await asPlatform((q) => R.claim(q));
+    const job = await asPlatform((q) => R.claim(q, jobTenants));
     if (!job) break;
     try {
       const e = await withSystem(job.tenantId, (q) => R.get(q, job.tenantId, job.experimentId));
