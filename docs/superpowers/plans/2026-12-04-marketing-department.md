@@ -68,7 +68,12 @@ leads. Owners can now invite Marketing lead and Marketing member, not only Sales
   - Reject needs a note. Edit-and-approve stores the edited payload and keeps the original in history.
   - A decided item can't be decided again.
 - Functions other modules call: `submitForApproval(q, actor, …)`, `isApproved(q, tenantId, approvalId)`.
-  Approved buyer profiles and playbooks publish `marketing.buyer_profile.approved` / `marketing.playbook.published` events for sales.
+  Every decision publishes `marketing.approval_decided { approvalId, kind, sourceRef, decision, experimentId }`.
+- Hand-off agreed with the "Connect research to sales and learning" thread (2026-12-04): an approved `buyer_profile` calls
+  `research.sendBuyerProfileIn(q, actor, experimentId)` in the same transaction, which publishes `research.buyer_profile.approved`.
+  Draft buyer lists and playbooks are listed in Approvals via `sales.pendingResearchLists` and approved with
+  `sales.approveResearchList` (publishes `prospect_list.approved`). Playbooks reads `sales.approvedPlaybooks`.
+  Ad copy drafts live in `modules/ads` and come in through `submitForApproval` with `sourceRef: { module: "ads", id }`.
 
 ### 3.3 Department budget
 
