@@ -25,12 +25,14 @@ export function estimateChatCredits(personas: number): number {
 }
 
 /** Desired-outcome rounds the business's plan allows. Replaced by the plan setting from the shared research layer. */
-export async function planRoundLimit(_q: Queryable, _tenantId: string): Promise<number> {
+export async function planRoundLimit(q: Queryable, tenantId: string): Promise<number> {
+  void q; void tenantId;
   return DEFAULT_MAX_ROUNDS;
 }
 
 /** The Marketing department's budget gate. Stand-in: always within budget. */
-export async function checkRunBudget(_q: Queryable, _actor: Actor, _credits: number): Promise<"ok" | "needs_approval"> {
+export async function checkRunBudget(q: Queryable, actor: Actor, credits: number): Promise<"ok" | "needs_approval"> {
+  void q; void actor; void credits;
   return "ok";
 }
 
