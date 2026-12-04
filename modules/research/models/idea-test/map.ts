@@ -91,7 +91,8 @@ const CONTACTS = /\bhttps?:\/\/[^\s<>"')]+|\bwww\.[^\s<>"')]+|[\w.+-]+@[\w-]+\.[
 const norm = (s: string) => s.toLowerCase().replace(/[\s().-]/g, "").replace(/[.,;:!?]+$/, "");
 /** Links, emails and phone numbers in a text, normalised. Kept with the engine reference so results can be checked later. */
 export function contactsIn(texts: string[]): string[] {
-  return [...new Set(texts.flatMap((t) => (t.match(CONTACTS) ?? []).map(norm)))].slice(0, 30);
+  // Capped (20 of up to 200 characters) so the engine reference that carries them stays small.
+  return [...new Set(texts.flatMap((t) => (t.match(CONTACTS) ?? []).map((c) => norm(c).slice(0, 200))))].slice(0, 20);
 }
 /** The fence the scenario wraps business text in. It must never come back out in the written parts. */
 const FENCE = /⟦|⟧|BUSINESS_TEXT/;

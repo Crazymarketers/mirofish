@@ -190,3 +190,17 @@ describe("the real scenario's answer", () => {
     expect(v.data!.ideaTest!.predictions.topObjection).toBe("Price");
   });
 });
+
+describe("the engine reference", () => {
+  it("stays well under the 16,000-character limit even with long links in every field", async () => {
+    const s = setup();
+    const long = (k: number) => `https://example.com/${"x".repeat(560)}${k}`;
+    const i = inputs({
+      problem: `Clinics lose bookings. ${long(1)} ${long(2)}`,
+      alternatives: Array.from({ length: 6 }, (_, k) => ({ name: `Alt ${k}`, kind: "competitor", description: `${long(k + 10)}`.slice(0, 600) })),
+      features: Array.from({ length: 10 }, (_, k) => `Feature www.f${k}.example`),
+    });
+    const id = await s.engine.createExperiment(randomUUID(), "idea_test", BRIEF, audience, i);
+    expect(id.length).toBeLessThan(8000);
+  });
+});
