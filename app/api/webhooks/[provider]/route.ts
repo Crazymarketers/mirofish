@@ -1,6 +1,7 @@
 import { receiveWebhook } from "@/modules/integrations";
 import { dispatchEvents } from "@/shared/events/consume";
 import "@/modules/sales"; // registers the sales timeline consumer
+import "@/modules/ai"; // registers the call-summary consumer
 
 /**
  * Webhooks from a provider account the platform holds. The body is read once as text so the signature is checked on

@@ -12,6 +12,10 @@ import { hitOf, normaliseCompanies } from "./models";
 import { linkExternal } from "./webhooks";
 import * as Prospects from "./prospects";
 import * as O from "./outreach";
+import * as T from "./telephony";
+import * as N from "./numbers";
+import * as X from "./texting";
+import * as D from "./dnc";
 import type { CompanyHit } from "./contract";
 
 /**
@@ -21,9 +25,13 @@ import type { CompanyHit } from "./contract";
  */
 
 export { eraseSubjects } from "./store";
-export { receiveWebhook, linkExternal, setupWebhook, setWebhookSecret, type WebhookResult } from "./webhooks";
+export { receiveWebhook, linkExternal, setupWebhook, setWebhookSecret, hasWebhookSecret, type WebhookResult } from "./webhooks";
 export { ProviderUnavailable } from "./contract";
 export { ProviderError } from "./errors";
+export { TelephonyRefused, DEFAULT_PRICES, type PhoneNumber, type NumberChoice, type TelephonySettings } from "./numbers";
+export { CONSENT_MESSAGE, type CallView, type CallBlock, type StartedCall } from "./telephony";
+export { OPT_OUT_LINE, REGISTRATION_COST_USD, USE_CASES, VERTICALS, RegistrationInput, segmentsOf, withOptOutLine, type TextView, type TextingStatus, type Registration, type RegistrationRow } from "./texting";
+export { REFRESH_DAYS as DNC_REFRESH_DAYS, type DncStatus } from "./dnc";
 export { usageForTenant } from "./ledger";
 export { OutreachRefused, type OutreachStatus, type OutreachMode, type Enrolment, type EnrolmentStatus, type SequencerConnection, type ConnectResult } from "./outreach";
 export type { SequenceReadiness } from "./ports";
@@ -115,30 +123,73 @@ export const outreach = {
   },
 };
 
+/** Our call id → the provider and id that carried it. */
+async function callRef(q: Queryable, callId: string) {
+  const r = (await q.query<{ provider_key: string; external_id: string | null }>("select provider_key, external_id from integrations.calls where id = $1", [callId])).rows[0];
+  if (!r?.external_id) throw new Error("Unknown call");
+  return { provider_key: r.provider_key, external_id: r.external_id };
+}
+const currentUser = async (q: Queryable) => (await q.query<{ u: string | null }>("select app.current_user_id() u")).rows[0]?.u ?? null;
+
 export const calling = {
-  /** Starts a call. Refuses numbers on the opt-out list. The call id is ours to keep; webhooks find the lead through it. */
+  /** The generic contract (a provider that places the call itself). Refuses numbers on the opt-out list. Returns our call id. */
   async startCall(q: Queryable, p: { leadId: string; to: string; from: string; record: boolean }): Promise<{ callId: string }> {
     if (await isOptedOut(q, { phone: p.to })) throw new OptedOut();
     const r = await invoke(q, "calling", "startCall", [{ to: p.to, from: p.from, record: p.record }], { payload: { leadId: p.leadId } });
-    await linkExternal(q, { providerKey: r.providerKey, externalId: r.value.callId, entity: "call", ourId: p.leadId, subject: { phone: p.to } });
-    return { callId: r.value.callId };
+    const callId = await T.recordExternalCall(q, { providerKey: r.providerKey, externalId: r.value.callId, direction: "outbound", leadId: p.leadId, userId: await currentUser(q), startedAt: new Date(), peer: p.to });
+    return { callId };
   },
   async endCall(q: Queryable, p: { callId: string }): Promise<void> {
-    const ref = await refFor(q, "call", null, p.callId);
+    const ref = await callRef(q, p.callId);
     await invoke(q, "calling", "endCall", [ref.external_id], { only: ref.provider_key });
   },
   async getRecording(q: Queryable, p: { callId: string }) {
-    const ref = await refFor(q, "call", null, p.callId);
+    const ref = await callRef(q, p.callId);
     return (await invoke(q, "calling", "getRecording", [ref.external_id], { only: ref.provider_key })).value;
   },
   async getTranscript(q: Queryable, p: { callId: string }) {
-    const ref = await refFor(q, "call", null, p.callId);
+    const ref = await callRef(q, p.callId);
     return (await invoke(q, "calling", "getTranscript", [ref.external_id], { only: ref.provider_key })).value;
   },
   async sendText(q: Queryable, p: { to: string; from: string; body: string }): Promise<{ messageId: string }> {
     if (await isOptedOut(q, { phone: p.to })) throw new OptedOut();
     return (await invoke(q, "calling", "sendText", [{ to: p.to, from: p.from, body: p.body.slice(0, 1600) }])).value;
   },
+
+  // Click-to-call on the platform's voice account, and what every calling provider shares (telephony.ts).
+  callBlock: T.callBlock,
+  startBrowserCall: T.startBrowserCall,
+  hangUp: T.hangUpCall,
+  callsForLead: T.callsForLead,
+  callById: T.callById,
+  transcriptFor: T.transcriptFor,
+  recordingFor: T.recordingFor,
+  /** Shared contract for a business's own phone system (RingCentral). */
+  recordExternalCall: T.recordExternalCall,
+  recordCallEvent: T.recordCallEvent,
+  saveRecording: T.saveRecording,
+  saveTranscript: T.saveTranscript,
+  // Numbers, browser phones and settings (numbers.ts).
+  numbers: N.listNumbers,
+  activeNumber: N.activeNumber,
+  searchNumbers: N.searchNumbers,
+  buyNumber: N.buyNumber,
+  releaseNumber: N.releaseNumber,
+  settings: N.telephonySettings,
+  setRecordCalls: N.setRecordCalls,
+  numberPrice: (q: Queryable) => N.priceOf(q, "number"),
+  // Texting (texting.ts).
+  sendBusinessText: X.sendBusinessText,
+  textsForLead: X.textsForLead,
+  textingStatus: X.textingStatus,
+  linkTextToLead: X.linkTextToLead,
+  registration: X.registrationFor,
+  saveRegistration: X.saveRegistration,
+  listRegistrations: X.listRegistrations,
+  submitRegistration: X.submitRegistration,
+  // The national Do Not Call registry (dnc.ts).
+  dncStatus: D.dncStatus,
+  importDnc: D.importDnc,
 };
 
 export const calendar = {

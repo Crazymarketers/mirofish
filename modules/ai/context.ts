@@ -18,7 +18,7 @@ export type Built = { facts: Facts; flags: Flag[]; prompt: { system: string; use
 const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 const usd = (cents: number) => "$" + Math.round(cents / 100).toLocaleString("en-US");
 
-export function buildContext(f: LeadFacts, task: Task, notes?: string): Built {
+export function buildContext(f: LeadFacts, task: Task, notes?: string, notesLabel = "Meeting notes you pasted"): Built {
   const l = f.lead;
   const raw: Omit<Source, "id">[] = [];
   raw.push({ kind: "lead", label: "Lead record", text: [
@@ -40,7 +40,7 @@ export function buildContext(f: LeadFacts, task: Task, notes?: string): Built {
   }
   for (const a of f.activity.filter((x) => x.kind !== "stage").slice(0, 10))
     raw.push({ kind: "activity", label: `${KIND_LABEL[a.kind] ?? a.kind} on ${day(a.at)}${a.outcome ? ` · ${OUTCOME_LABEL[a.outcome]}` : ""}`, text: a.notes || "(no notes)", at: day(a.at), outcome: a.outcome });
-  if (task === "summary" && notes !== undefined) raw.push({ kind: "notes", label: "Meeting notes you pasted", text: notes });
+  if (task === "summary" && notes !== undefined) raw.push({ kind: "notes", label: notesLabel, text: notes });
 
   const flags: Flag[] = [];
   const sources: Source[] = raw.map((s, i) => {

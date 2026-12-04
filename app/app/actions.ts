@@ -5,6 +5,7 @@ import { can, type Actor, type Permission } from "@/modules/identity/permissions
 import { requireActor, requestMeta } from "@/shared/security/request-context";
 import * as I from "@/modules/integrations";
 import { asOwner } from "./owner";
+import { ZodError } from "zod";
 
 /**
  * Server actions for the owner screens. Each one checks the permission on the server for the actor's own
@@ -50,4 +51,42 @@ export async function disconnectSequencer(i: { providerKey: string }): Promise<C
   catch (e) { return { ok: false, error: e instanceof Error && /isn’t an email sequence/.test(e.message) ? e.message : "That didn’t go through. Nothing was changed. Try again." }; }
   revalidatePath("/app", "layout");
   return { ok: true, message: "Disconnected. The key was deleted here. Delete the webhook in your sequence account too." };
+}
+
+// Company settings → Phone: the business's numbers (billed in credits), call recording, and the carrier texting
+// registration. The voice account belongs to ProveAndLaunch; nothing here names the service that carries the calls.
+async function phone<T>(fn: (actor: Actor) => Promise<T>, done: (v: T) => C.Result): Promise<C.Result> {
+  const actor = await requireActor("business.read_own", { signIn: "/sign-in" });
+  if (!can(actor, "business.settings", { tenantId: actor.tenantId })) return { ok: false, error: "Only the owner can do this." };
+  let r: C.Result;
+  try { r = done(await fn(actor)); }
+  catch (e) {
+    if (e instanceof I.TelephonyRefused) return { ok: false, error: /[.!?]$/.test(e.message) ? e.message : `${e.message}.` };
+    if (e instanceof ZodError) { const i = e.issues[0]; return { ok: false, error: i.message === "Required" ? "Fill this in." : i.message, field: String(i.path[0] ?? "") }; }
+    if (e instanceof I.ProviderUnavailable || e instanceof I.ProviderError) return { ok: false, error: "The phone service didn’t answer. Nothing was bought or charged. Try again in a minute." };
+    console.error(`[phone] ${e instanceof Error ? e.message.slice(0, 200) : "unknown error"}`);
+    return { ok: false, error: "That didn’t go through. Nothing was changed. Try again." };
+  }
+  revalidatePath("/app", "layout");
+  return r;
+}
+export async function searchPhoneNumbers(i: { areaCode: string }) {
+  return phone((a) => asOwner(a, (q) => I.calling.searchNumbers(q, a, { areaCode: String(i?.areaCode ?? "").trim() })),
+    (choices) => ({ ok: true, message: choices.length ? `${choices.length} number${choices.length === 1 ? "" : "s"} found` : "No numbers free in that area code. Try a nearby one.", data: { choices } }));
+}
+export async function buyPhoneNumber(i: { e164: string; credits: number }) {
+  return phone((a) => asOwner(a, (q) => I.calling.buyNumber(q, a, { e164: String(i?.e164 ?? ""), credits: Number(i?.credits) })),
+    (n) => ({ ok: true, message: n.status === "active" ? "Number added. Your team can call from it now." : "Number ordered. It’s ready in a few minutes." }));
+}
+export async function releasePhoneNumber(i: { numberId: string; typed: string }) {
+  return phone((a) => asOwner(a, (q) => I.calling.releaseNumber(q, a, { numberId: String(i?.numberId ?? ""), typed: String(i?.typed ?? "") })),
+    () => ({ ok: true, message: "Number released. It no longer costs credits." }));
+}
+export async function setCallRecording(i: { on: boolean }) {
+  return phone((a) => asOwner(a, (q) => I.calling.setRecordCalls(q, a, i?.on === true)),
+    () => ({ ok: true, message: i?.on === true ? "Calls will be recorded, with the disclosure played first." : "Calls won’t be recorded." }));
+}
+export async function saveTextingRegistration(i: Record<string, unknown>) {
+  return phone((a) => asOwner(a, (q) => I.calling.saveRegistration(q, a, i)),
+    () => ({ ok: true, message: "Saved. We’ll submit it to the carriers and tell you when texting is approved." }));
 }

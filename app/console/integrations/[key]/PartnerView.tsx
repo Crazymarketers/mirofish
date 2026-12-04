@@ -90,7 +90,8 @@ export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: P
               {p.live && p.hasKey && <button type="button" className="btn ghost" onClick={sync}>Sync now</button>}
               {!p.live && <span className="small muted">Built-in data is used until the live connection is switched on.</span>}
             </>) : p.platformKey && <button type="button" className="btn ghost" onClick={rotate}>Rotate key</button>}
-            <span className="small muted">Shown masked. The full key can’t be viewed again.</span></div></section>
+            <span className="small muted">Shown masked. The full key can’t be viewed again.</span>
+            {p.key === "Telnyx" && <Link className="btn ghost" href="/console/integrations/calling">Webhook key, Do Not Call list and texting registrations</Link>}</div></section>
           <section className="panel"><div className="panel-h"><h2 className="h2">Monthly spending cap</h2></div><div className="pad stack">
             <div className="field"><label htmlFor="cap">Cap in dollars</label>
               <input id="cap" className="input num" inputMode="numeric" autoComplete="off" placeholder="12,000…" value={cap ?? (p.capDollars ? String(p.capDollars) : "")} aria-invalid={!!ce} aria-describedby={ce ? "ce" : undefined}

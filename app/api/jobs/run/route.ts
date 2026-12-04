@@ -4,11 +4,12 @@ import { checkDeadlines } from "@/modules/privacy";
 import { deliverAlerts } from "@/modules/admin/notify";
 import { dispatchEvents } from "@/shared/events/consume";
 import "@/modules/sales"; // registers the sales timeline consumer
+import * as AI from "@/modules/ai"; // registers the call-summary consumer
 
 /**
  * Scheduled background work: live provider key checks and credit sync, due job retries, cache retention, alerts for
  * deletion requests close to their 30-day deadline, then sending new alerts and incidents to Slack/email, and handing new
- * events to the modules that consume them (sequence activity onto lead timelines). Polling for email-sequence activity
+ * events to the modules that consume them (sequence activity and calls onto lead timelines), and writing call summaries. Polling for email-sequence activity
  * whose webhooks aren't delivering runs inside runScheduled.
  * Called every few minutes by the Worker's Cron Trigger (worker.ts) with `Authorization: Bearer $JOBS_SECRET`.
  */
@@ -22,7 +23,10 @@ export async function POST(req: Request) {
     const privacy = await checkDeadlines();
     const delivered = await deliverAlerts();
     const events = await dispatchEvents();
-    return Response.json({ ...jobs, privacyAlerts: privacy.alerts, alertsSent: delivered.sent, alertsFailed: delivered.failed, eventsApplied: events.applied, eventsFailed: events.failed });
+    // Call summaries queued by the events just applied, then their own events (the summary appears on the lead).
+    const summaries = await AI.runCallSummaries(10);
+    if (summaries.written) await dispatchEvents(50);
+    return Response.json({ ...jobs, callSummaries: summaries.written, privacyAlerts: privacy.alerts, alertsSent: delivered.sent, alertsFailed: delivered.failed, eventsApplied: events.applied, eventsFailed: events.failed });
   } catch (e) {
     console.error(JSON.stringify({ level: "error", msg: "scheduled jobs failed", error: (e as Error).message }));
     return new Response("Try again", { status: 500 });

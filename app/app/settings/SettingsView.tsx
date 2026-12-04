@@ -5,21 +5,22 @@ import { useRun } from "@/components/console/useRun";
 import { useToast } from "@/components/ui/Toast";
 import * as A from "../actions";
 import { ConnectionsTab, type ConnectionView } from "./ConnectionsTab";
+import { PhoneTab, type PhoneView } from "./PhoneTab";
 
 type V = { name: string; website: string; industry: string; logo: string; accent: string; allowedDomain: string; signOutAfter: string; keepRecordings: string };
-type Tab = "p" | "b" | "s" | "c" | "d";
-const TABS: [Tab, string][] = [["p", "Profile"], ["b", "Branding"], ["s", "Security"], ["c", "Connections"], ["d", "Your data"]];
+type Tab = "p" | "b" | "s" | "c" | "t" | "d";
+const TABS: [Tab, string][] = [["p", "Profile"], ["b", "Branding"], ["s", "Security"], ["c", "Connections"], ["t", "Phone"], ["d", "Your data"]];
 const TAB_OF: Partial<Record<string, Tab>> = { name: "p", website: "p", industry: "p", logo: "b", accent: "b", allowedDomain: "s", signOutAfter: "s", keepRecordings: "s" };
 const FOCUS: Partial<Record<string, string>> = { name: "sn", website: "sw", industry: "si", logo: "sl", accent: "sc", allowedDomain: "sd", signOutAfter: "so", keepRecordings: "sk" };
 
-export function SettingsView({ base, requireMfa, closing, options, connections, initialTab }: {
+export function SettingsView({ base, requireMfa, closing, options, connections, phone, initialTab }: {
   base: V; requireMfa: boolean; closing: string | null; options: { industries: string[]; signOut: string[]; keep: string[] };
-  connections: ConnectionView[] | null; initialTab?: string;
+  connections: ConnectionView[] | null; phone: PhoneView; initialTab?: string;
 }) {
   const { run, fire, pending } = useRun();
   const toast = useToast();
   const { ask, dialog } = useConfirm();
-  const [tab, setTab] = useState<Tab>(initialTab === "connections" ? "c" : "p");
+  const [tab, setTab] = useState<Tab>(initialTab === "connections" ? "c" : initialTab === "phone" ? "t" : "p");
   const [d, setD] = useState<Partial<V>>({});
   const [err, setErr] = useState<{ field: string; msg: string } | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -103,6 +104,7 @@ export function SettingsView({ base, requireMfa, closing, options, connections, 
           </section>
         )}
         {tab === "c" && <ConnectionsTab connections={connections} />}
+        {tab === "t" && <PhoneTab phone={phone} />}
         {tab === "d" && (
           <section className="panel" style={{ maxWidth: 720 }}>
             <div className="list">

@@ -67,3 +67,47 @@ export async function setPlatformSequences(i: { tenantId: string; providerKey: s
   revalidatePath("/console", "layout");
   return { ok: true, message: i.on ? "The business can use the platform’s sequence account now." : "The platform’s sequence account is no longer lent to this business." };
 }
+
+// Integrations → Calling and texting: the voice account's webhook key, the national Do Not Call list, and businesses'
+// carrier texting registrations. Submitting a registration costs the platform money, so it needs the business's name typed.
+async function calling(fn: (actor: Awaited<ReturnType<typeof requireActor>>) => Promise<string>): Promise<C.Result> {
+  const actor = await requireActor("integrations.manage");
+  try {
+    const message = await fn(actor);
+    revalidatePath("/console", "layout");
+    return { ok: true, message };
+  } catch (e) {
+    if (e instanceof I.TelephonyRefused) return { ok: false, error: /[.!?]$/.test(e.message) ? e.message : `${e.message}.` };
+    if (e instanceof I.ProviderUnavailable || e instanceof I.ProviderError) return { ok: false, error: "The voice provider turned that down or didn’t answer. Nothing was charged. Check the error log and try again." };
+    console.error(`[console calling] ${e instanceof Error ? e.message.slice(0, 200) : "unknown error"}`);
+    return { ok: false, error: "That didn’t go through. Nothing was changed. Try again." };
+  }
+}
+export async function setCallingWebhookKey(i: { publicKey: string }) {
+  return calling(async (a) => {
+    const k = String(i?.publicKey ?? "").trim();
+    // An Ed25519 public key, base64: 32 bytes.
+    if (!/^[A-Za-z0-9+/]{43}=$/.test(k)) throw new I.TelephonyRefused("Paste the public key from the voice provider’s portal (44 characters ending in =)");
+    await withPlatform({ userId: a.userId }, (q) => I.setWebhookSecret(q, a, "Telnyx", k));
+    return "Webhook key saved. Only events signed with it are accepted.";
+  });
+}
+export async function importDoNotCall(i: { areaCodes: string; numbers: string; source: string }) {
+  return calling(async (a) => {
+    const r = await withPlatform({ userId: a.userId }, (q) => I.calling.importDnc(q, a, { areaCodes: String(i?.areaCodes ?? "").split(/[\s,;]+/), numbers: String(i?.numbers ?? ""), source: String(i?.source ?? "") }));
+    return `Do Not Call list updated: ${r.added.toLocaleString("en-US")} numbers in, ${r.removed.toLocaleString("en-US")} old entries replaced.`;
+  });
+}
+export async function submitTextingRegistration(i: { tenantId: string; typed: string }) {
+  return calling(async (a) => {
+    const tenantId = String(i?.tenantId ?? "");
+    if (!/^[0-9a-f-]{36}$/i.test(tenantId)) throw new I.TelephonyRefused("That business no longer exists");
+    await withPlatform({ userId: a.userId }, async (q) => {
+      const reg = (await I.calling.listRegistrations(q, a)).find((r) => r.tenantId === tenantId);
+      if (!reg) throw new I.TelephonyRefused("This business hasn’t filled in its registration yet");
+      if (String(i?.typed ?? "").trim() !== reg.summary.legalName) throw new I.TelephonyRefused(`Type “${reg.summary.legalName}” exactly to submit`);
+      await I.calling.submitRegistration(q, a, tenantId);
+    });
+    return "Submitted to the carriers. Approval usually takes a few days; we check every 30 minutes.";
+  });
+}

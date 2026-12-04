@@ -9,6 +9,8 @@ import { hashSubject, recordOptOut } from "@/modules/privacy";
 import { getAdapter, type NormalizedWebhook } from "./catalog";
 import { asPlatform } from "./runtime";
 import { invoke } from "./call";
+import { onCallEvent, recordCallEvent } from "./telephony";
+import { onTextEvent } from "./texting";
 
 /**
  * Provider webhooks. One endpoint per provider: /api/webhooks/<provider> for our own (platform) accounts and
@@ -34,6 +36,11 @@ export async function setWebhookSecret(q: Queryable, actor: Actor, providerKey: 
   await audit(q, { action: "integration.webhook_secret_set", targetType: "provider", targetId: providerKey, metadata: { last4: secret.slice(-4) } });
 }
 
+/** Whether a provider's platform webhook secret (or public key) has been stored. Never returns it. */
+export async function hasWebhookSecret(q: Queryable, providerKey: string): Promise<boolean> {
+  return ((await q.query("select 1 from integrations.vault_secrets where ref = $1", [platformRef(providerKey)])).rowCount ?? 0) > 0;
+}
+
 /**
  * Owner: gives the business's connected account its own webhook address and signing secret, to register with the
  * provider. Both are shown once; only a hash of the address and the encrypted secret are kept.
@@ -56,7 +63,7 @@ export async function setupWebhook(q: Queryable, actor: Actor, providerKey: stri
  * `subject` is the person it's about: only their privacy fingerprints are kept, so erasure removes the link and later
  * sends can check the opt-out list.
  */
-export async function linkExternal(q: Queryable, r: { providerKey: string; externalId: string; entity: "lead" | "call" | "event"; ourId: string;
+export async function linkExternal(q: Queryable, r: { providerKey: string; externalId: string; entity: "lead" | "call" | "event" | "number" | "text"; ourId: string;
   subject?: { email?: string | null; phone?: string | null } }): Promise<void> {
   const hashes = [r.subject?.email ? hashSubject("email", r.subject.email) : null, r.subject?.phone ? hashSubject("phone", r.subject.phone) : null].filter((h): h is string => !!h);
   await q.query(`insert into integrations.external_refs(tenant_id, provider_key, external_id, entity, our_id, subject_hashes) values (app.current_tenant(), $1, $2, $3, $4, $5)
@@ -85,7 +92,9 @@ export async function processEvent(q: Queryable, providerKey: string, tenantId: 
   const ref = (await q.query<{ entity: string; our_id: string }>("select entity, our_id from integrations.external_refs where provider_key = $1 and external_id = $2",
     [providerKey, e.externalId])).rows[0];
   const leadId = ref?.entity === "lead" ? ref.our_id : null;
-  const callId = ref?.entity === "call" ? ref.our_id : null;
+  // A call carried by another provider is found by its id in our calls table (recordExternalCall wrote it).
+  const callId = e.kind === "call.completed"
+    ? (await q.query<{ id: string }>("select id from integrations.calls where provider_key = $1 and external_id = $2", [providerKey, e.externalId])).rows[0]?.id ?? null : null;
   // An unsubscribe is honoured even for someone we can't match: the opt-out list is what keeps them from being contacted.
   const publishable = e.kind === "prospect.unsubscribed" || e.kind === "email.bounced"
     || (!shared && ((LEAD_EVENTS.has(e.kind) && !!leadId) || (e.kind === "call.completed" && !!callId)));
@@ -115,7 +124,9 @@ export async function processEvent(q: Queryable, providerKey: string, tenantId: 
     case "sequence.outcome_changed": await publish(q, { type: "sequence.outcome_changed", payload: { leadId: L, outcome: (e.detail.outcome ?? "Unknown").slice(0, 40) } }); break;
     case "email.bounced": await publish(q, { type: "email.bounced", payload: { leadId } }); break;
     case "call.completed":
-      await publish(q, { type: "call.completed", payload: { leadId: callId!, callId: e.externalId, durationSec: e.detail.durationSec ?? 0, outcome: (e.detail.outcome ?? "unknown").slice(0, 40) } });
+      // Ends our row once and publishes call.completed with our own call id and its lead.
+      await recordCallEvent(q, { providerKey, externalId: e.externalId, kind: "completed", at: e.at, durationSec: e.detail.durationSec ?? 0,
+        hangupCause: e.detail.outcome === "connected" ? undefined : e.detail.outcome });
       break;
     case "prospect.unsubscribed":
       if (e.detail.email || e.detail.phone)
@@ -131,6 +142,24 @@ async function blockAtProvider(providerKey: string, tenantId: string, e: Normali
   if (e.kind !== "email.bounced" || !e.detail.email || !getAdapter(providerKey)?.ports.outreach) return;
   try { await withSystem(tenantId, (q) => invoke(q, "outreach", "blockAddress", [e.detail.email!], { only: providerKey, payload: { reason: "bounce" } })); }
   catch (err) { console.warn(JSON.stringify({ level: "warn", msg: "couldn't add a bounced address to the sequencer's do-not-contact list", provider: providerKey.slice(0, 60), error: (err as Error).message.slice(0, 120) })); }
+}
+
+const TELEPHONY = new Set<NormalizedWebhook["kind"]>(["call.initiated", "call.answered", "call.hangup", "call.speak_ended", "call.recording_saved", "call.transcribed",
+  "text.received", "text.finalized"]);
+
+async function telephonyEvent(providerKey: string, e: NormalizedWebhook): Promise<"published" | "ignored" | "duplicate"> {
+  if (e.kind === "text.received" || e.kind === "text.finalized") return onTextEvent(providerKey, e);
+  const s = e.detail.state;
+  const known = s ? await asPlatform(async (q) => (await q.query("select 1 from integrations.calls where id = $1 and tenant_id = $2", [s.call, s.tenant])).rowCount) : 0;
+  if (s && known) return withSystem(s.tenant, (q) => onCallEvent(q, s.tenant, providerKey, e));
+  // A call we didn't place (someone calling a business number): not taken here, so it's ended at once.
+  const claimed = await asPlatform(async (q) => (await q.query<{ ok: boolean }>("select integrations.claim_webhook($1, $2, null, $3, 'ignored') ok", [providerKey, e.eventId, e.kind])).rows[0].ok);
+  if (!claimed) return "duplicate";
+  if (e.kind === "call.initiated" && e.detail.direction === "inbound" && e.detail.legId && e.detail.to) {
+    const owner = await asPlatform(async (q) => (await q.query<{ tenant_id: string }>("select tenant_id from integrations.phone_numbers where e164 = $1 and status in ('active','suspended') limit 1", [e.detail.to])).rows[0]);
+    if (owner) await withSystem(owner.tenant_id, (q) => invoke(q, "calling", "hangup", [e.detail.legId!], { only: providerKey, payload: { step: "inbound_not_taken" } })).catch(() => undefined);
+  }
+  return "ignored";
 }
 
 export async function receiveWebhook(input: { providerKey: string; connectionToken?: string; raw: string; headers: Headers }): Promise<WebhookResult> {
@@ -163,6 +192,8 @@ export async function receiveWebhook(input: { providerKey: string; connectionTok
 
   const outcomes: string[] = [];
   for (const e of events) {
+    // Call control and texts on our own voice account: the leg's state says which business and call it is.
+    if (!tenantId && TELEPHONY.has(e.kind)) { outcomes.push(await telephonyEvent(providerKey, e)); continue; }
     if (tenantId) {
       const o = await withSystem(tenantId, (q) => processEvent(q, providerKey, tenantId!, e));
       if (o === "published") await blockAtProvider(providerKey, tenantId, e);

@@ -2,7 +2,7 @@ import "server-only";
 import { SYSTEM_USER_ID, withPlatform } from "@/shared/db/tenant";
 import { decryptVault } from "@/shared/security/crypto";
 import { ProviderError } from "./errors";
-import type { Limits, Port, PortImpl } from "./ports";
+import type { LegState, Limits, Port, PortImpl } from "./ports";
 import { workingCiphertext } from "./registry";
 import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
 import { mockData } from "./adapters/mock-data";
@@ -10,6 +10,7 @@ import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
 import { mockCalendar } from "./adapters/mock-calendar";
 import { SALESHANDY_KEY, saleshandyAdapter, saleshandyWebhook } from "./adapters/saleshandy";
+import { TELNYX_KEY, telnyxAdapter, telnyxWebhook } from "./adapters/telnyx";
 
 /**
  * The adapter registry. Each provider is one adapter that implements one or more contracts (ports). The rest of
@@ -20,11 +21,16 @@ import { SALESHANDY_KEY, saleshandyAdapter, saleshandyWebhook } from "./adapters
 export type Deps = { apiKey: () => Promise<string>; http?: Http; sleep?: (ms: number) => Promise<void> };
 
 export type WebhookKind = "call.completed" | "email.replied" | "prospect.unsubscribed" | "email.sent" | "email.opened" | "email.clicked" | "email.bounced"
-  | "sequence.outcome_changed" | "sequence.finished" | "other";
+  | "sequence.outcome_changed" | "sequence.finished"
+  // Call control and texts on the platform's voice account (handled by telephony.ts, not published as they come).
+  | "call.initiated" | "call.answered" | "call.hangup" | "call.speak_ended" | "call.recording_saved" | "call.transcribed" | "text.received" | "text.finalized"
+  | "other";
 /** A provider event in our own terms. `externalId` is the provider's id for the prospect or call. */
 export type NormalizedWebhook = {
   eventId: string; kind: WebhookKind; externalId: string; at: string;
-  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; phone?: string; channel?: "email" | "sms" | "call"; step?: number };
+  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; phone?: string; channel?: "email" | "sms" | "call"; step?: number;
+    legId?: string; state?: LegState | null; hangupCause?: string; startedAt?: string; recordingId?: string; recordingUrl?: string; transcript?: string;
+    from?: string; to?: string; text?: string; status?: string; direction?: "inbound" | "outbound" };
 };
 /** How a provider signs its webhooks and what its events mean. verify() runs on the raw body before anything is parsed. */
 export type WebhookSpec = { verify(raw: string, headers: Headers, secret: string): boolean; parse(raw: string): NormalizedWebhook[] };
@@ -119,6 +125,17 @@ registerAdapter({
   ports: { outreach: (d) => saleshandyAdapter(d) },
   limits: { perMinute: 120, timeoutMs: 12_000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 30_000 },
   creditCents: 0, webhook: saleshandyWebhook,
+});
+/**
+ * Calling and texting on the platform's own voice account. Each business gets its own numbers, messaging profile and
+ * browser phone logins on it; the business never sees the provider's name. Call control commands are small and
+ * idempotent (each carries a command id), so a retry never dials twice.
+ */
+registerAdapter({
+  key: TELNYX_KEY, version: "1.0.0", flag: "TELNYX_ADAPTER", ownership: "platform",
+  ports: { calling: (d) => telnyxAdapter(d) }, unsupported: ["startCall", "endCall", "getRecording", "getTranscript"],
+  limits: { perMinute: 600, timeoutMs: 10_000, maxAttempts: 3, breakerAfter: 8, coolDownMs: 60_000, budgetMs: 20_000 },
+  creditCents: 0, webhook: telnyxWebhook,
 });
 registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",

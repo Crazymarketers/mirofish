@@ -1,0 +1,191 @@
+import "server-only";
+import { z } from "zod";
+import type { Actor } from "@/modules/identity/permissions";
+import type { Queryable } from "@/shared/db/client";
+import { registerConsumer } from "@/shared/events/consume";
+import type { DeliveredEvent } from "@/shared/events/contracts";
+import { hashSubject, isOptedOut, recordOptOut } from "@/modules/privacy";
+import { calling, ProviderError, ProviderUnavailable, TelephonyRefused, CONSENT_MESSAGE, OPT_OUT_LINE, type CallView, type StartedCall, type TextView } from "@/modules/integrations";
+import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
+import { ownLead } from "./leads";
+import * as R from "./repo";
+import { toE164 } from "./phone";
+
+export { toE164 };
+
+/**
+ * Calls and texts from the sales app, the same whichever provider carries them. A rep calls or texts their own lead
+ * (the owner, anyone's). Before anything is dialled or sent: the lead's number must be revealed, the person must not be
+ * on the shared opt-out list or this business's do-not-contact list, and the integrations module checks the national
+ * Do Not Call registry, calling hours in the lead's time zone, credits and carrier registration. Results land on the
+ * lead's timeline through the consumer at the bottom.
+ */
+
+/** This business's do-not-contact list holds phone numbers too (E.164). */
+async function phoneSuppressed(c: Ctx, phone: string): Promise<boolean> {
+  return (await R.suppressedValues(c.q, c.tenantId)).has(phone.toLowerCase());
+}
+
+/** Turns the integrations module's refusals into words a rep can act on. */
+async function guarded<T>(fn: () => Promise<T>): Promise<T> {
+  try { return await fn(); }
+  catch (e) {
+    if (e instanceof TelephonyRefused) return refuse(e.message);
+    if (e instanceof ProviderUnavailable) return refuse("The phone service didn’t answer. Nothing was charged. Try again in a minute.");
+    if (e instanceof ProviderError) return refuse("The phone service turned that down. Nothing was charged. Try again, or tell your owner if it keeps happening.");
+    throw e;
+  }
+}
+
+const OUTCOME_TEXT: Record<string, string> = { connected: "Connected", no_answer: "No answer", busy: "Busy", failed: "Didn’t connect" };
+const minutes = (s: number | null) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "0:00");
+
+export type CallPanel = {
+  canCall: boolean; canText: boolean; blocked: string | null; textBlocked: string | null; phoneMasked: string | null;
+  recordCalls: boolean; consentMessage: string; optOutLine: string;
+  calls: (Omit<CallView, "startedAt"> & { startedAt: string; label: string; length: string })[];
+  texts: (Omit<TextView, "at"> & { at: string })[];
+};
+
+/** The lead page's phone panel: whether the rep may call or text now (and why not), and past calls and texts. */
+export function callPanel(actor: Actor, leadId: string): Promise<Result<CallPanel | null>> {
+  return read(actor, async (c) => {
+    const l = await ownLead(c, leadId);
+    if (!l) return null;
+    const phone = toE164(l.phone);
+    let blocked: string | null = null;
+    if (!l.phone) blocked = "Reveal this person’s phone number first.";
+    else if (!phone) blocked = "This phone number isn’t in a format that can be dialled.";
+    else if (await isOptedOut(c.q, { phone })) blocked = "This person asked not to be contacted.";
+    else if (await phoneSuppressed(c, phone)) blocked = "This number is on your do-not-contact list.";
+    else {
+      const b = await calling.callBlock(c.q, phone, { live: false });
+      if (b) blocked = b.message;
+      else if (!(await calling.activeNumber(c.q))) blocked = "Your business has no active phone number yet. Your owner can add one in Company settings.";
+    }
+    const status = await calling.textingStatus(c.q);
+    const textBlocked = blocked && !/outside 8am/.test(blocked) ? blocked
+      : status.registration !== "approved" ? "Texting starts once your business’s carrier registration is approved."
+      : !status.numberReady ? "None of your business’s numbers is registered for texting yet." : null;
+    const settings = await calling.settings(c.q);
+    const calls = (await calling.callsForLead(c.q, l.id)).map((x) => ({ ...x, startedAt: x.startedAt.toISOString(), length: minutes(x.durationSec),
+      label: x.outcome ? OUTCOME_TEXT[x.outcome] ?? "Ended" : x.status === "answered" ? "Talking" : "Calling…" }));
+    const texts = (await calling.textsForLead(c.q, l.id)).map((t) => ({ ...t, at: t.at.toISOString() }));
+    return { canCall: !blocked, canText: !textBlocked, blocked, textBlocked, phoneMasked: l.phone ? `••• ${l.phone.replace(/\D/g, "").slice(-4)}` : null,
+      recordCalls: settings.recordCalls, consentMessage: CONSENT_MESSAGE, optOutLine: OPT_OUT_LINE, calls, texts };
+  });
+}
+
+/** Click-to-call. Returns the browser phone's login (live) or plays a demo call through (no provider switched on). */
+export function startCall(actor: Actor, meta: Meta, input: { leadId: string }): Promise<Result<StartedCall>> {
+  return run(actor, "sales.workspace", async (c) => {
+    const l = (await ownLead(c, input.leadId, { forWrite: true }))!;
+    const phone = toE164(l.phone);
+    if (!phone) return refuse("Reveal this person’s phone number first.");
+    if (await phoneSuppressed(c, phone)) refuse("This number is on your do-not-contact list.");
+    const r = await guarded(() => calling.startBrowserCall(c.q, { leadId: l.id, userId: c.userId, to: phone }));
+    await log(c, meta, { action: "call.started", targetType: "lead", targetId: l.id, label: `Called ${l.name}` });
+    return ok(r, r.demo ? "Demo call connected (nothing was dialled)" : "Calling… answer in your browser");
+  });
+}
+
+export function hangUp(actor: Actor, meta: Meta, input: { callId: string }): Promise<Result<undefined>> {
+  return run(actor, "sales.workspace", async (c) => {
+    const id = Id("That call no longer exists.").parse(input.callId);
+    await guarded(() => calling.hangUp(c.q, { callId: id, userId: c.userId }));
+    return ok(undefined, "Call ended");
+  });
+}
+
+/** For the call dock to follow a live call. Only the rep who placed it, or the owner. */
+export function callStatus(actor: Actor, callId: string): Promise<Result<(Omit<CallView, "startedAt"> & { startedAt: string }) | null>> {
+  return read(actor, async (c) => {
+    const id = Id("That call no longer exists.").safeParse(callId);
+    if (!id.success) return null;
+    const v = await calling.callById(c.q, id.data);
+    if (!v || (!c.isOwner && v.userId !== c.userId)) return null;
+    return { ...v, startedAt: v.startedAt.toISOString() };
+  });
+}
+
+/** The call's recording (decrypted for this request only), for the rep who placed it or the owner. Audited. */
+export function callRecording(actor: Actor, meta: Meta, callId: string): Promise<Result<{ bytes: Buffer; contentType: string } | null>> {
+  return run(actor, "sales.workspace", async (c) => {
+    const id = Id("That call no longer exists.").safeParse(callId);
+    const v = id.success ? await calling.callById(c.q, id.data) : null;
+    if (!v || (!c.isOwner && v.userId !== c.userId)) return ok(null);
+    const r = await calling.recordingFor(c.q, v.id);
+    if (r) await log(c, meta, { action: "call.recording_played", targetType: "call", targetId: v.id, label: "Played a call recording" });
+    return ok(r);
+  });
+}
+/** The call's transcript, for the rep who placed it or the owner. Audited. */
+export function callTranscript(actor: Actor, meta: Meta, input: { callId: string }): Promise<Result<{ text: string }>> {
+  return run(actor, "sales.workspace", async (c) => {
+    const id = Id("That call no longer exists.").parse(input.callId);
+    const v = await calling.callById(c.q, id);
+    if (!v || (!c.isOwner && v.userId !== c.userId)) return refuse("That call isn’t yours.");
+    const t = await calling.transcriptFor(c.q, v.id);
+    if (!t) return refuse("There’s no transcript for this call yet.");
+    await log(c, meta, { action: "call.transcript_read", targetType: "call", targetId: v.id, label: "Read a call transcript" });
+    return ok({ text: t.text });
+  });
+}
+
+const Text = z.object({ leadId: z.string(), body: z.string().trim().min(1, "Write a message first.").max(900, "Keep texts under 900 characters.") });
+
+/** Sends a text to the lead. The opt-out line is added to every message. Logged on the timeline and audited. */
+export function sendText(actor: Actor, meta: Meta, input: z.input<typeof Text>): Promise<Result<{ segments: number }>> {
+  return run(actor, "sales.workspace", async (c) => {
+    const p = Text.parse(input);
+    const l = (await ownLead(c, p.leadId, { forWrite: true }))!;
+    const phone = toE164(l.phone);
+    if (!phone) return refuse("Reveal this person’s phone number first.");
+    if (await phoneSuppressed(c, phone)) refuse("This number is on your do-not-contact list.");
+    const r = await guarded(() => calling.sendBusinessText(c.q, { leadId: l.id, userId: c.userId, to: phone, body: p.body }));
+    await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: "text", outcome: null, notes: `Text sent: ${p.body}`.slice(0, 2000) });
+    if (l.stage === "new") await R.updateLead(c.q, c.tenantId, l.id, { stage: "contacted" });
+    await log(c, meta, { action: "text.sent", targetType: "lead", targetId: l.id, label: `Texted ${l.name}`, after: `${r.segments} part${r.segments === 1 ? "" : "s"}` });
+    return ok({ segments: r.segments }, "Text sent");
+  });
+}
+
+// ---------- Calls and texts onto the lead's timeline ----------
+
+export const CALL_CONSUMER = "sales.call-events";
+
+/** Applies one call or text event to this business's lead. Runs in the business's transaction; a repeat changes nothing. */
+export async function applyCallEvent(q: Queryable, e: DeliveredEvent): Promise<void> {
+  const tenantId = e.tenantId!;
+  const fresh = await q.query("insert into sales.event_receipts(tenant_id, event_id, consumer) values ($1,$2,$3) on conflict do nothing", [tenantId, e.id, CALL_CONSUMER]);
+  if (!fresh.rowCount) return;
+  if (e.type === "call.completed") {
+    const p = e.payload as DeliveredEvent<"call.completed">["payload"];
+    const l = p.leadId ? await R.getLead(q, tenantId, p.leadId) : null;
+    if (!l) return;
+    const text = OUTCOME_TEXT[p.outcome] ?? "Ended";
+    await R.addActivity(q, tenantId, { leadId: l.id, userId: null, kind: "call", outcome: null, notes: p.outcome === "connected" ? `Call, ${minutes(p.durationSec)} · ${text}` : `Call · ${text}` });
+    if (p.outcome === "connected" && l.stage === "new") await R.updateLead(q, tenantId, l.id, { stage: "contacted" });
+    return;
+  }
+  if (e.type === "text.received") {
+    const p = e.payload as DeliveredEvent<"text.received">["payload"];
+    // Find the lead by the sender's fingerprint among this business's revealed numbers.
+    const leadId = (await R.leadPhones(q, tenantId)).find((x) => { const n = toE164(x.phone); return n && hashSubject("phone", n) === p.peerHash; })?.leadId ?? null;
+    if (!leadId) return;
+    await calling.linkTextToLead(q, p.textId, leadId);
+    const l = (await R.getLead(q, tenantId, leadId))!;
+    const phone = toE164(l.phone);
+    if (p.keyword === "stop") {
+      if (phone) await R.addSuppression(q, tenantId, phone, "Replied STOP to a text", null);
+      if (phone) await recordOptOut(q, { phone, note: "Replied STOP to a text" });
+      await R.addActivity(q, tenantId, { leadId, userId: null, kind: "text", outcome: null, notes: "Replied STOP. Added to your do-not-contact list and the opt-out list; they won’t be texted or called again." });
+      if (l.stage !== "won") await R.updateLead(q, tenantId, leadId, { stage: "lost", lostReason: "Opted out by text", nextStep: "", nextAt: null });
+      return;
+    }
+    await R.addActivity(q, tenantId, { leadId, userId: null, kind: "text", outcome: null, notes: p.keyword === "help" ? "Asked for help by text" : "Replied by text" });
+    if (!l.nextStep) await R.updateLead(q, tenantId, leadId, { nextStep: "Answer their text", nextAt: new Date() });
+  }
+}
+
+registerConsumer({ name: CALL_CONSUMER, types: ["call.completed", "text.received"], handle: applyCallEvent });

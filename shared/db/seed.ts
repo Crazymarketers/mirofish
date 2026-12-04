@@ -49,6 +49,7 @@ const OPS: [string, string, string, number, number][] = [
   ["research", "Research run", "One virtual-audience test", 120, 4.2], ["lookup", "Contact lookup", "Find one decision-maker", 2, 0.09],
   ["verify", "Email or phone check", "Verify one contact", 1, 0.03], ["minute", "Call minute", "Outbound calling", 3, 0.12],
   ["sms", "Text message", "One text sent", 2, 0.05], ["ai", "AI summary or draft", "Call summary, opener or reply", 1, 0.02],
+  ["number", "Phone number", "One business number, each month", 20, 1.0],
 ];
 // Usage mix by operation (share of credits)
 const MIX: [string, number][] = [["lookup", 0.34], ["verify", 0.22], ["minute", 0.24], ["ai", 0.14], ["sms", 0.06]];

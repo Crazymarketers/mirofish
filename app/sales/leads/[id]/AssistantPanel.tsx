@@ -10,7 +10,7 @@ import { approveFollowUp, approveSummary, draftFollowUp, prepareCall, rejectSugg
 type Point = { text: string; sources: string[] };
 type Src = { id: string; label: string; kind: string };
 type Flag = { id: string; label: string };
-type Base = { id: string; status: "ready" | "draft" | "approved" | "rejected"; sources: Src[]; flags: Flag[]; when: string };
+type Base = { id: string; status: "pending" | "ready" | "draft" | "approved" | "rejected"; sources: Src[]; flags: Flag[]; when: string };
 export type BriefView = Base & { research: Point[]; talkingPoints: Point[]; questions: string[]; nextAction: Point };
 export type FollowUpView = Base & { to: string | null; subject: string; body: string };
 export type SummaryView = Base & { points: Point[]; outcome: string | null; nextStep: string };

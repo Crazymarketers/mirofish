@@ -4,7 +4,7 @@ import { getAdapter, isSwitchedOn, listAdapters, mockFor, resolve, supports } fr
 import { accessToken, accountRejected, hasActiveConnection, platformAccess } from "./connections";
 import { ProviderUnavailable } from "./contract";
 import { ProviderError } from "./errors";
-import type { CallOpts, OpsOf, Port, PortImpl, PlatformAccount } from "./ports";
+import { Unsupported, type CallOpts, type OpsOf, type Port, type PortImpl, type PlatformAccount } from "./ports";
 import { asPlatform, runProviderJob, type Bill, type CallCtx } from "./runtime";
 
 /**
@@ -14,7 +14,7 @@ import { asPlatform, runProviderJob, type Bill, type CallCtx } from "./runtime";
  * With no live provider on the route, the demo adapter answers, so the app runs with no keys.
  */
 
-type Fn<P extends Port, O extends OpsOf<P>> = PortImpl<P>[O] extends (...a: infer A) => infer R ? { args: A; ret: Awaited<R> } : never;
+type Fn<P extends Port, O extends OpsOf<P>> = NonNullable<PortImpl<P>[O]> extends (...a: infer A) => infer R ? { args: A; ret: Awaited<R> } : never;
 /** The operation's arguments without the trailing CallOpts. */
 export type Args<P extends Port, O extends OpsOf<P>> = Fn<P, O>["args"] extends [...infer Head, CallOpts] ? Head : never;
 export type Result<P extends Port, O extends OpsOf<P>> = Fn<P, O>["ret"];
@@ -47,6 +47,9 @@ export async function routeFor(q: Queryable, port: Port, op: string): Promise<st
   const chosen = parseRoute((await q.query<{ c: string | null }>("select integrations.route_for($1) c", [capabilityFor(port, op)])).rows[0]?.c ?? null);
   // Email sequences run on the sequencer the business connected (or the platform account lent to it) unless the console
   // set a route: every switched-on business-owned sequencer adapter, tried in turn; with none switched on, demo data.
+  // Calling defaults to the platform's voice account when the console set no route (a business's own phone system is
+  // recorded through the facade, not routed).
+  if (port === "calling" && !chosen.length) return ["Telnyx"];
   if (port === "outreach" && !chosen.length) return listAdapters().filter((d) => d.key !== "mock" && d.ownership === "tenant" && d.ports.outreach && isSwitchedOn(d)).map((d) => d.key);
   return chosen;
 }
@@ -62,8 +65,12 @@ export async function invoke<P extends Port, O extends OpsOf<P>>(q: Queryable, p
   type T = Result<P, O>;
   const call = (impl: PortImpl<P>, o: CallOpts) => (impl[op] as unknown as (...a: unknown[]) => Promise<T>)(...(args as unknown[]), o);
   const route = opts.only ? [opts.only] : await routeFor(q, port, op);
-  const keys = route.filter((k) => k !== "mock" && supports(k, port, op) && resolve(port, k));
-  if (!keys.length) return { value: await call(mockFor(port), { signal: new AbortController().signal }), providerKey: "mock", servedFrom: "mock" };
+  const has = (impl: PortImpl<P> | null) => !!impl && typeof (impl as unknown as Record<string, unknown>)[op] === "function";
+  const keys = route.filter((k) => k !== "mock" && supports(k, port, op) && has(resolve(port, k)));
+  if (!keys.length) {
+    if (!has(mockFor(port))) throw new Unsupported(op);
+    return { value: await call(mockFor(port), { signal: new AbortController().signal }), providerKey: "mock", servedFrom: "mock" };
+  }
 
   const ctx = await callerOf(q);
   let lastError: ProviderError | null = null;

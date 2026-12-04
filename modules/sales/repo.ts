@@ -75,6 +75,11 @@ export async function saveReveal(q: Queryable, tenantId: string, id: string, v: 
 
 // ---------- Suppression ----------
 
+/** Leads with a revealed phone number, for matching an incoming text to its lead. */
+export async function leadPhones(q: Queryable, tenantId: string): Promise<{ leadId: string; phone: string }[]> {
+  return (await q.query<{ id: string; phone: string }>(`select l.id, ct.phone from sales.leads l join sales.contacts ct on ct.id = l.contact_id and ct.tenant_id = l.tenant_id
+    where l.tenant_id = $1 and ct.phone is not null order by l.updated_at desc limit 5000`, [tenantId])).rows.map((r) => ({ leadId: r.id, phone: r.phone }));
+}
 export async function suppressedValues(q: Queryable, tenantId: string): Promise<Set<string>> {
   return new Set((await q.query<{ v: string }>("select lower(value::text) v from sales.suppressions where tenant_id = $1", [tenantId])).rows.map((r) => r.v));
 }

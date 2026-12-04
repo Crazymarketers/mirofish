@@ -6,6 +6,7 @@ import { publish } from "@/shared/events/outbox";
 import { isOptedOut, recordOptOut } from "@/modules/privacy/optouts";
 import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
 import * as R from "./repo";
+import { toE164 } from "./phone";
 import { OUTCOMES, STAGES, type LeadRow, type Outcome, type Stage } from "./repo";
 
 export { OUTCOMES, STAGES, type Outcome, type Stage };
@@ -204,6 +205,8 @@ export function markOptedOut(actor: Actor, meta: Meta, input: { leadId: string }
     if (await isOptedOut(c.q, { email: l.email, phone: l.phone })) return ok(undefined, `${l.name} is already on the opt-out list.`);
     const added = await recordOptOut(c.q, { email: l.email, phone: l.phone, note: "Marked on a lead" });
     if (l.email) await R.addSuppression(c.q, c.tenantId, l.email.toLowerCase(), "Opted out", c.userId);
+    const phone = toE164(l.phone);
+    if (phone) await R.addSuppression(c.q, c.tenantId, phone, "Opted out", c.userId);
     await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: "note", outcome: null, notes: "Asked not to be contacted. Added to the opt-out list." });
     if (l.stage !== "won") await R.updateLead(c.q, c.tenantId, l.id, { stage: "lost", lostReason: "Opted out", nextStep: "", nextAt: null });
     await publish(c.q, { type: "privacy.opted_out", payload: { source: "business", added } });

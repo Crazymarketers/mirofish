@@ -7,12 +7,13 @@ import { logActivity, markOptedOut, reassignLead } from "../../actions";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { AssistantPanel, type AssistantData } from "./AssistantPanel";
 import { SequencePanel, type SequenceData } from "./SequencePanel";
+import { CallPanel, type CallData, type CallSummaryView } from "./CallPanel";
 
 type Lead = { id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; stage: string; valueCents: number;
   nextStep: string; nextAt: string; overdue: boolean; owner: string; ownerId: string; lastOutcome: string; size: string; signals: string[]; website: string | null; insight: string; hot: string; optedOut: boolean };
 const KINDS: [string, string][] = [["call", "Call"], ["email", "Email"], ["meeting", "Meeting"], ["text", "Text"], ["note", "Note"]];
 
-export function LeadView({ lead, history, outcomes, team, assistant, sequences, isOwner }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[]; assistant: AssistantData; sequences: SequenceData; isOwner: boolean }) {
+export function LeadView({ lead, history, outcomes, team, assistant, sequences, calls, callSummary, isOwner }: { lead: Lead; history: { id: number; when: string; text: string; by: string }[]; outcomes: [string, string][]; team: { id: string; name: string }[]; assistant: AssistantData; sequences: SequenceData; calls: CallData; callSummary: CallSummaryView; isOwner: boolean }) {
   const { run, fire, pending } = useRun();
   const { move, drawer } = useStageMove();
   const { ask, dialog } = useConfirm();
@@ -93,6 +94,7 @@ export function LeadView({ lead, history, outcomes, team, assistant, sequences, 
         </section>
       </div>
 
+      {!lead.optedOut && <CallPanel leadId={lead.id} name={lead.name} data={calls} summary={callSummary} outcomes={outcomes} />}
       {!lead.optedOut && <AssistantPanel leadId={lead.id} data={assistant} outcomes={outcomes} />}
       {!lead.optedOut && <SequencePanel leadId={lead.id} name={lead.name} data={sequences} isOwner={isOwner} />}
 

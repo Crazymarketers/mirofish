@@ -9,6 +9,11 @@ import type { DataProvider } from "./ports";
 import { ProviderError, asPlatform, drain, enqueue, runProviderJob } from "./runtime";
 import { TERMS } from "./terms";
 import { pollOutreach } from "./outreach-poll";
+import { saveRecordingJob } from "./telephony";
+import { chargeDueNumbers, settleOrders } from "./numbers";
+import { checkRegistrations } from "./texting";
+import { dncStatus } from "./dnc";
+import { openSystemIncident } from "@/modules/admin/alerts";
 
 /**
  * Which providers are live. Each live adapter is behind its own feature flag (APOLLO_ADAPTER=live) and also needs a
@@ -59,7 +64,7 @@ export async function syncProvider(key: string): Promise<{ ok: true; balanceLabe
 }
 
 /** Scheduled work: sync every live provider, retry due jobs, and drop cached searches older than their terms allow. */
-export async function runScheduled(): Promise<{ done: number; failed: number; outreachPolled?: number }> {
+export async function runScheduled(): Promise<{ done: number; failed: number; outreachPolled?: number; numbersCharged?: number; numbersSuspended?: number }> {
   await asPlatform(async (q) => {
     for (const key of realAdapters().map((d) => d.key).filter((k) => isLive(k) && !!liveAdapter(k))) {
       const pending = (await q.query<{ n: number }>("select count(*)::int n from integrations.jobs where provider_key = $1 and operation = 'sync' and status = 'queued'", [key])).rows[0].n;
@@ -70,10 +75,19 @@ export async function runScheduled(): Promise<{ done: number; failed: number; ou
   const jobs = await drain({
     sync: async (j) => { const r = await syncProvider(j.providerKey); if (!r.ok) throw new Error(r.error); },
     retention: async () => { await asPlatform((q) => purgeCache(q)); },
+    "calling.saveRecording": saveRecordingJob,
+  });
+  // Calling and texting: monthly number charges, orders that finished, carrier registrations, and the Do Not Call list's age.
+  await settleOrders();
+  const numbers = await chargeDueNumbers();
+  await checkRegistrations();
+  if (isLive("Telnyx")) await asPlatform(async (q) => {
+    if (!(await dncStatus(q)).fresh) await openSystemIncident(q, { title: "Do Not Call list out of date: calls are paused",
+      summary: "The national Do Not Call list hasn’t been refreshed in 31 days, so no calls can be placed. Import a fresh FTC download in Integrations → Calling.", affected: ["Calling"] });
   });
   // Email sequences whose webhooks aren't delivering: read their activity instead.
   const polled = await pollOutreach();
-  return { ...jobs, outreachPolled: polled.events };
+  return { ...jobs, outreachPolled: polled.events, numbersCharged: numbers.charged, numbersSuspended: numbers.suspended };
 }
 
 /** Deletes cached search results past their provider's reuse window, or from providers whose terms don't allow caching. */
