@@ -57,8 +57,8 @@ export async function setRound(q: Queryable, t: string, id: string, f: { status:
 
 export async function insertVariant(q: Queryable, t: string, v: { goalId: string; roundId: string; lever: Lever | null; change: string | null; proposal: string | null;
   parentVariantId: string | null; experimentId: string | null }): Promise<string> {
-  return (await q.query<{ id: string }>(`insert into research.outcome_variants(tenant_id, goal_id, round_id, lever, change, proposal, parent_variant_id, experiment_id)
-    values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`, [t, v.goalId, v.roundId, v.lever, v.change, v.proposal, v.parentVariantId, v.experimentId])).rows[0].id;
+  return (await q.query<{ id: string }>(`insert into research.outcome_variants(tenant_id, goal_id, round_id, lever, change, proposal, parent_variant_id, experiment_id, created_at)
+    values ($1,$2,$3,$4,$5,$6,$7,$8, clock_timestamp()) returning id`, [t, v.goalId, v.roundId, v.lever, v.change, v.proposal, v.parentVariantId, v.experimentId])).rows[0].id;
 }
 export async function variants(q: Queryable, t: string, goalId: string): Promise<Variant[]> {
   return (await q.query(`select * from research.outcome_variants where tenant_id = $1 and goal_id = $2 order by created_at, id`, [t, goalId])).rows.map((r) => variant(r as never));
@@ -80,7 +80,7 @@ const chat = (r: Record<string, never>): Chat => ({ id: r.id, experimentId: r.ex
   status: r.status, answers: r.answers, credits: r.credits, createdAt: r.created_at });
 
 export async function insertChat(q: Queryable, t: string, c: { experimentId: string; askedBy: string; personaIds: string[] | null; question: string; credits: number }): Promise<string> {
-  return (await q.query<{ id: string }>(`insert into research.persona_chats(tenant_id, experiment_id, asked_by, persona_ids, question, credits) values ($1,$2,$3,$4,$5,$6) returning id`,
+  return (await q.query<{ id: string }>(`insert into research.persona_chats(tenant_id, experiment_id, asked_by, persona_ids, question, credits, created_at) values ($1,$2,$3,$4,$5,$6, clock_timestamp()) returning id`,
     [t, c.experimentId, c.askedBy, c.personaIds, c.question, c.credits])).rows[0].id;
 }
 export async function chats(q: Queryable, t: string, experimentId: string): Promise<Chat[]> {
