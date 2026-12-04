@@ -81,6 +81,7 @@ export async function twoTenants() {
       const rd = (await q.query<{ id: string }>("insert into research.outcome_rounds(tenant_id, goal_id, round) values ($1, $2, 0) returning id", [t, gl])).rows[0].id;
       await q.query("insert into research.outcome_variants(tenant_id, goal_id, round_id, experiment_id) values ($1, $2, $3, $4)", [t, gl, rd, rx]);
       await q.query("insert into research.persona_chats(tenant_id, experiment_id, asked_by, question) values ($1, $2, $3, 'Why?')", [t, rx, u]);
+      await q.query("insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, 1, $3)", [t, u, "0".repeat(64)]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);

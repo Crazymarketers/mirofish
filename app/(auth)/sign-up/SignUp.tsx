@@ -54,6 +54,7 @@ export function SignUp({ start }: { start: SignupStep }) {
           <span className="small muted" id="ph">At least 12 characters.</span>
           <button className="btn lime wide" type="submit" disabled={busy}>Create account</button>
           <span className="small">Already have one? <Link href="/sign-in">Sign in</Link></span>
+          <span className="tiny muted">Read our <Link href="/terms">Terms of Service</Link>.</span>
         </form>
       )}
       {s.step === "c" && (

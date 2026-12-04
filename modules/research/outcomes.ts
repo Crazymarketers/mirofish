@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { can, type Actor } from "@/modules/identity/permissions";
 import { assertWritable } from "@/modules/billing/standing";
+import { assertCurrentConsent } from "@/modules/disclaimer";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import * as R from "./repo";
@@ -110,6 +111,7 @@ export function startOutcome(actor: Actor, meta: Meta, experimentId: string, inp
     const e = (await R.get(c.q, c.tenantId, experimentId, true)) ?? refuse("That experiment doesn’t exist.");
     if (e.status !== "complete" || !e.result) refuse("You can set a desired outcome once the run has finished.");
     await assertWritable(c.q, c.tenantId, "team");
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     const why = measurable(target, e.result!);
     if (why) refuse(why, "target");
     if ((await O.goalsFor(c.q, c.tenantId, e.id)).some((g) => g.status === "active")) refuse("This experiment already has a target in progress. Stop it first to set a new one.");
@@ -151,6 +153,7 @@ export function approveRound(actor: Actor, meta: Meta, goalId: string, input: z.
     const vs = (await O.variants(c.q, c.tenantId, goal.id)).filter((v) => v.roundId === round.id);
     if (p.keep.some((id) => !vs.some((v) => v.id === id)) || Object.keys(p.proposals).some((id) => !vs.some((v) => v.id === id))) refuse("Those changes aren’t part of this round. Reload the page.");
     await assertWritable(c.q, c.tenantId, "team");
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     const parent = vs[0]?.parentVariantId ? (await O.variants(c.q, c.tenantId, goal.id)).find((v) => v.id === vs[0].parentVariantId) : null;
     const base = parent?.experimentId ? await R.get(c.q, c.tenantId, parent.experimentId) : null;
     if (!base) refuse("The version these changes build on is missing. Stop this target and set a new one.");

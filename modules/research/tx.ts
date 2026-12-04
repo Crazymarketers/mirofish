@@ -3,6 +3,7 @@ import { z } from "zod";
 import { assertCan, type Actor, type Permission } from "@/modules/identity/permissions";
 import { ReadOnlyAccount } from "@/modules/billing/standing";
 import { withTenant } from "@/shared/db/tenant";
+import { ConsentRequired } from "@/modules/disclaimer";
 import type { Queryable } from "@/shared/db/client";
 
 /** Shared by the research module's files: one checked business transaction, and refusals the person can act on. */
@@ -31,6 +32,8 @@ export async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>, pe
       return { ok: false, error: msg, field: i?.path.join(".") || undefined };
     }
     if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
+    // field "consent": the screen sends the person to read and accept the AI simulation disclaimer.
+    if (e instanceof ConsentRequired) return { ok: false, error: e.message, field: "consent" };
     throw e;
   }
 }

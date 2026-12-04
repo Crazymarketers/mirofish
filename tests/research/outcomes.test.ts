@@ -10,6 +10,7 @@ import { ForbiddenError } from "@/modules/identity/errors";
 import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform } from "@/shared/db/tenant";
 import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
+import * as Disclaimer from "@/modules/disclaimer";
 
 const meta = { ip: "203.0.113.9", userAgent: "vitest" };
 const db = <T = Record<string, unknown>>(sql: string, args: unknown[] = []) => withPlatform(PLATFORM_ACTOR, async (q) => (await q.query(sql, args)).rows as T[]);
@@ -57,6 +58,7 @@ beforeAll(async () => {
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   const o = await business("Other Co");
   otherCmo = { userId: await makeUser(o, "cmo"), tenantId: o, role: "cmo" };
+  for (const a of [owner, cmo, otherCmo]) ok(await Disclaimer.acceptDisclaimer(a, meta, { version: Disclaimer.DISCLAIMER.version, understood: true }));
 });
 beforeEach(async () => {
   clock = { t: Date.now() };
@@ -189,6 +191,17 @@ describe("run a follow-up", () => {
     const [row] = await db<{ parent_id: string; status: string; brief: string }>("select parent_id, status, brief from research.experiments where id = $1", [f]);
     expect(row).toEqual({ parent_id: id, status: "draft", brief: INPUT.brief });
     await expect(Research.followUp(rep, meta, id)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe("the AI simulation disclaimer", () => {
+  it("is required before setting a target or asking personas", async () => {
+    const id = await finished();
+    const fresh: Actor = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+    const r = await Outcomes.startOutcome(fresh, meta, id, { target: { kind: "positive_share", percent: 100 } });
+    expect(r.ok === false && r.field).toBe("consent");
+    const c = await Chat.askPersonas(fresh, meta, id, { personaIds: "all", question: "Hi?", acceptedCredits: 6 });
+    expect(c.ok === false && c.field).toBe("consent");
   });
 });
 

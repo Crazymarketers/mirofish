@@ -45,6 +45,7 @@ const TENANT_TABLES = [
   "research.outcome_rounds",
   "research.outcome_variants",
   "research.persona_chats",
+  "disclaimer.acceptances",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",

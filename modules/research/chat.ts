@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import type { Actor } from "@/modules/identity/permissions";
 import { assertWritable } from "@/modules/billing/standing";
+import { assertCurrentConsent } from "@/modules/disclaimer";
 import { withSystem } from "@/shared/db/tenant";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
@@ -49,6 +50,7 @@ export function askPersonas(actor: Actor, meta: Meta, experimentId: string, inpu
     if (e.status !== "complete" || !e.result) refuse("You can ask the personas questions once the run has finished.");
     if (!e.engineKey || !e.engineRef || !engineByKey(e.engineKey).ask) refuse("Follow-up questions aren’t available for this run.");
     await assertWritable(c.q, c.tenantId, "team");
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     const all = e.result!.personaReactions.map((x) => x.personaId);
     if (p.personaIds !== "all" && p.personaIds.some((id) => !all.includes(id))) refuse("Pick personas from this run.", "personaIds");
     const credits = chatEstimate(p.personaIds, all.length);
