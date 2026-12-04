@@ -2,7 +2,7 @@
  * Every event ProveAndLaunch emits. Modules talk to each other only through these and through
  * exported functions, never by reading each other's tables. Add new events here first.
  */
-type Role = "owner" | "cmo" | "sales";
+type Role = "owner" | "marketing_lead" | "marketing_member" | "sales";
 
 export type EventPayloads = {
   "business.created": { businessId: string; name: string; planId: string | null };
@@ -101,7 +101,16 @@ export type EventPayloads = {
   "privacy.deletion_requested": { requestId: string; dueAt: string; channel: string };
   "privacy.deletion_completed": { requestId: string; businesses: number; people: number; leads: number };
   "privacy.deletion_cancelled": { requestId: string };
+  // Marketing department. Never the submitted content: modules read it through the marketing module.
+  "marketing.approval_submitted": { approvalId: string; kind: ApprovalKind; experimentId: string | null };
+  /** A lead or the owner decided. editedPayload is set when they edited before approving; sourceRef names the draft in another module. */
+  "marketing.approval_decided": { approvalId: string; kind: ApprovalKind; sourceRef: { module: string; id: string } | null;
+    decision: "approved" | "rejected" | "edited_approved"; experimentId: string | null; note: string | null; editedPayload: Record<string, unknown> | null };
+  "marketing.budget_set": { monthlyCredits: number | null };
+  /** The ads module drafted copy and it waits for a marketing lead (marketing files the approval in submittedBy's name). */
+  "ad.draft_created": { draftId: string; experimentId: string | null; optionLabel: string; submittedBy: string };
 };
+export type ApprovalKind = "ad_copy" | "buyer_profile" | "campaign_draft" | "extra_paid_round" | "over_budget_run";
 
 export type EventType = keyof EventPayloads;
 

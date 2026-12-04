@@ -13,7 +13,7 @@ export async function makeTenant(name = "Tenant " + randomUUID().slice(0, 6)) {
   });
 }
 
-export async function makeUser(tenantId: string | null, role: "super_admin" | "owner" | "cmo" | "sales", email?: string) {
+export async function makeUser(tenantId: string | null, role: import("@/modules/identity/permissions").Role, email?: string) {
   return withPlatform(PLATFORM_ACTOR, async (q) => {
     const r = await q.query<{ id: string }>(
       "insert into identity.users(tenant_id, email, name, role, password_hash, status) values ($1, $2, $3, $4, 'x', 'active') returning id",
@@ -76,6 +76,11 @@ export async function twoTenants() {
       await q.query("insert into integrations.texts(tenant_id, lead_id, provider_key, direction, peer_hash, peer_masked, body_ct) values ($1, $2, 'Telnyx', 'outbound', $3, '•••0111', 'x')", [t, ld, tag.padEnd(64, "0")]);
       await q.query("insert into integrations.texting_registrations(tenant_id, details_ct, updated_by) values ($1, 'x', $2)", [t, u]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
+      const ap = (await q.query<{ id: string }>("insert into marketing.approvals(tenant_id, kind, title, submitted_by) values ($1, 'ad_copy', 'Test copy', $2) returning id", [t, u])).rows[0].id;
+      await q.query("insert into marketing.approval_events(tenant_id, approval_id, actor_user_id, action) values ($1, $2, $3, 'submitted')", [t, ap, u]);
+      await q.query("insert into marketing.budgets(tenant_id, monthly_credits, updated_by) values ($1, 500, $2)", [t, u]);
+      await q.query("insert into marketing.spend(tenant_id, credits, actor_user_id) values ($1, 5, $2)", [t, u]);
+      await q.query("insert into marketing.notifications(tenant_id, user_id, kind, approval_id) values ($1, $2, 'approval_waiting', $3)", [t, u, ap]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
     await q.query("insert into privacy.opt_outs(kind, hash, masked, source) values ('email', $1, 'te•••@example.test', 'console')", [randomUUID().replace(/-/g, "").padEnd(64, "0")]);

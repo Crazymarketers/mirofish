@@ -273,7 +273,7 @@ export async function costByProvider(q: Queryable, from: Date, to: Date) {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ROLE_NAME: Record<string, string> = { owner: "Owner", cmo: "CMO", sales: "Sales" };
+const ROLE_NAME: Record<string, string> = { owner: "Owner", marketing_lead: "Marketing lead", marketing_member: "Marketing member", sales: "Sales" };
 export type Person = { id: string; name: string; role: string; lastSeen: Date | null; mfa: boolean; status: "Active" | "Invited" | "Signed out" | "Disabled" };
 export type BizDetail = { biz: Biz; people: Person[]; usage: { label: string; credits: number }[]; failedJobs: number; openAlerts: number; activity: AuditRow[] };
 

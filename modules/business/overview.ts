@@ -1,6 +1,7 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
 import * as Dir from "@/modules/identity/directory";
+import { roleLabel } from "@/modules/identity/permissions";
 import * as Ledger from "@/modules/billing/ledger";
 import * as Billing from "@/modules/billing/accounts";
 import { stripeConnected } from "@/modules/billing/stripe";
@@ -65,7 +66,7 @@ export async function team(q: Queryable, tenantId: string) {
   const seats = (await Dir.getTenant(q, tenantId))!.seats;
   return { rows, seats, used: users.length + invites.filter((i) => i.expiresAt > now).length };
 }
-const roleName = (r: string) => (r === "owner" ? "Owner" : r === "cmo" ? "CMO" : "Sales");
+const roleName = (r: string) => roleLabel(r);
 
 export async function member(q: Queryable, tenantId: string, id: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
@@ -149,7 +150,7 @@ export async function activity(q: Queryable, tenantId: string, limit = 500): Pro
   const r = await q.query<{ id: string; at: Date; actor_user_id: string | null; actor_role: string | null; action: string; metadata: Record<string, string> | null }>(
     `select id::text, at, actor_user_id, actor_role, action, metadata from platform.audit_log
      where tenant_id = $1 and action <> 'security.permission_denied'
-       and (actor_role in ('owner', 'cmo', 'sales') or action = any($3::text[]))
+       and (actor_role in ('owner', 'marketing_lead', 'marketing_member', 'sales') or action = any($3::text[]))
      order by at desc, id desc limit $2`, [tenantId, limit, PLATFORM_VISIBLE]);
   const names = await Dir.userNames(q, r.rows.map((x) => x.actor_user_id));
   return r.rows.map((a) => {

@@ -1,4 +1,5 @@
 import "server-only";
+import type { BusinessRole } from "./permissions";
 import type { Queryable } from "@/shared/db/client";
 
 /**
@@ -108,7 +109,7 @@ export async function userNames(q: Queryable, ids: (string | null | undefined)[]
   return new Map(r.rows.map((x) => [x.id, x.name]));
 }
 /** Callers must check canAssignRole first. */
-export async function setRole(q: Queryable, userId: string, role: "owner" | "cmo" | "sales"): Promise<void> {
+export async function setRole(q: Queryable, userId: string, role: BusinessRole): Promise<void> {
   await q.query("update identity.users set role = $2 where id = $1", [userId, role]);
 }
 
