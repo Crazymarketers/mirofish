@@ -11,7 +11,7 @@ No module reads another module's tables. Everything below moves through `shared/
 **Who owns what.** Research owns the experiment and its buyer profile. Integrations owns provider search (TheirStack signals, Apollo/Lusha contacts, cache-first store, credits). Sales owns lists, leads and playbooks (lists are already sales tables). So "integrations turns it into a search" becomes: integrations exports `searchForProfile(q, profile)` that does the mapping and the cache-first search; the sales module's consumer calls it and writes the draft list. Nobody crosses a table boundary.
 
 Flow:
-1. CMO clicks **Send buyer profile to sales** on a complete experiment → `research.sendBuyerProfile(actor, experimentId)`. Checked with `assertCan("research.send_to_sales")`, audited, and publishes
+1. CMO clicks **Send buyer profile to sales** on a complete experiment → `research.sendBuyerProfile(actor, experimentId)`. Checked with `assertCan("marketing.approve")`, audited, and publishes
    `research.buyer_profile.approved { experimentId, modelType, profile: { industries, companySize, locations, jobTitles, signals }, playbook: { objections: [{label, detail}], recommendations: [...] } }`.
    The profile is targeting criteria, not personal data, so it is safe in a payload. Sending twice is refused while a draft list for that experiment is open.
 2. Sales consumer `sales.research-profiles` receives it, calls `integrations.searchForProfile()`:
@@ -19,13 +19,13 @@ Flow:
    - signals with kind `hiring` go to TheirStack (only where `THEIRSTACK_TENANTS` allows; otherwise skipped and shown as "signal search not available");
    - companies and people come from the cache first, then Apollo/Lusha via the existing routing. **No reveal happens here**: emails and phones stay hidden, so no credits are spent automatically.
 3. Sales creates a **draft list** (`sales.lists.status = 'draft'`, `experiment_id`) with up to 200 companies and their people, and a **draft playbook** (`sales.playbooks`, `experiment_id`): top objections from the result, a suggested answer for each (from the result's recommendations), and messaging lines. Publishes `prospect_list.drafted { listId, experimentId, companies, people, revealCredits }`.
-4. CMO opens the draft: sees companies, people (names and titles only), "Revealing all contacts costs up to N credits" (from the price book, before any spend), edits playbook answers and messaging, removes rows, then **Approve list and playbook**. `assertCan("sales.approve_research_list")`, audited. List becomes `approved`, playbook `approved`, publishes `prospect_list.approved { listId, experimentId }`.
+4. CMO opens the draft: sees companies, people (names and titles only), "Revealing all contacts costs up to N credits" (from the price book, before any spend), edits playbook answers and messaging, removes rows, then **Approve list and playbook**. `assertCan("marketing.approve")`, audited. List becomes `approved`, playbook `approved`, publishes `prospect_list.approved { listId, experimentId }`.
 5. Sales reps then see the list in Prospect lists and the playbook on the lead and call screens. Reveals stay per contact, with the cost shown first, as today.
 
 ## 2. Research → ads (stub)
 
 New small module `modules/ads`, table `ads.campaign_drafts (tenant_id, experiment_id, option_label, headline, body, status draft|approved, approved_by)`.
-- CMO picks the winning option on a result → `ads.createDraftFromExperiment()` (reads the result through `research.resultForTenant()`, not the table). Copy is editable; status stays `draft` until the CMO approves it (`ads.approve_copy`, audited).
+- CMO picks the winning option on a result → `ads.createDraftFromExperiment()` (reads the result through `research.resultForTenant()`, not the table). Copy is editable; status stays `draft` until the CMO approves it (`marketing.approve`, audited).
 - **Publish** is shown disabled: "Publishing to Meta and Google comes with the ads connection." No provider code.
 - Event types are defined now so learning is ready: `ad.draft_created`, `ad.copy_approved`, and later `ad.results_reported { campaignId, experimentId, impressions, clicks, conversions, spendCents, periodEnd }`. Learning already consumes the last one; it just never arrives yet.
 
@@ -77,13 +77,16 @@ Agreed with the Learning area thread (it builds the screens): learning also expo
 
 ## Permissions (all server-side, `assertCan`)
 
-- `research.send_to_sales`, `sales.approve_research_list`, `ads.approve_copy`, `learning.read_insights`: marketing lead and owner.
+Uses the Marketing department thread's permissions (roles owner | marketing_lead | marketing_member | sales):
+- `marketing.approve` (marketing lead): send buyer profile to sales, approve the draft list and playbook, approve ad copy.
+- `marketing.insight` (aggregates only, breakdowns under 5 hidden): funnel, insight, prediction vs reality, track record.
+- `playbooks.read` (sales and marketing): approved playbooks, with experiment details stripped for sales.
 - `learning.owner_summary`: owner.
 - Sales role: none of the above. Tests prove a rep gets "permission denied" on every learning and research call, and that playbook reads strip experiment details.
 
 ## Migrations
 
-`0034_research_loop.sql` (number agreed with the other threads at merge): `sales.lists.status/experiment_id`, `sales.leads.experiment_id`, `sales.playbooks`, `ads.campaign_drafts`, `learning.*` tables, all with `tenant_id`, RLS, grants to `proveandlaunch_app` only.
+`0035_research_loop.sql` (0034 is the Marketing department's; final number agreed with the other threads at merge): `sales.lists.status/experiment_id`, `sales.leads.experiment_id`, `sales.playbooks`, `ads.campaign_drafts`, `learning.*` tables, all with `tenant_id`, RLS, grants to `proveandlaunch_app` only.
 
 ## Tests first
 
