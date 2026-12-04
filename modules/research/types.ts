@@ -93,14 +93,14 @@ const uniqueBy = <T>(key: (x: T) => string) => (xs: T[]) => new Set(xs.map(key))
 
 export const ReactionInputsSchema = z.object({
   announcementType: z.enum(ANNOUNCEMENT_TYPES, { message: "Pick what kind of announcement this is" }),
-  channels: z.array(z.enum(CHANNELS)).min(1).max(4, "Up to 4 channels").refine(uniqueBy((c) => c), "Each channel once").default(["social"]),
+  channels: z.array(z.enum(CHANNELS)).min(1).max(4, "Up to 4 channels").refine(uniqueBy((c: string) => c), "Each channel once").default(["social"]),
   stakeholders: z.array(z.object({
     kind: z.enum(STAKEHOLDER_KINDS),
     label: text(1, 80, "The group name"),
     description: text(1, 400, "The group description").optional(),
     weight: z.enum(WEIGHTS).default("medium"),
   }).strict()).min(1, "Add at least one stakeholder group").max(6, "Up to 6 stakeholder groups")
-    .refine(uniqueBy((g) => g.label.toLowerCase()), "Give each stakeholder group a different name"),
+    .refine(uniqueBy((g: { label: string }) => g.label.toLowerCase()), "Give each stakeholder group a different name"),
   seedDocuments: z.array(z.object({ title: text(1, 120, "The document title"), text: text(1, 20_000, "A seed document") }).strict())
     .max(5, "Up to 5 seed documents").default([])
     .refine((ds) => ds.reduce((n, d) => n + d.text.length, 0) <= SEED_TOTAL_MAX, `Seed documents can be up to ${SEED_TOTAL_MAX.toLocaleString("en-US")} characters in total`),
@@ -129,7 +129,7 @@ export const MarketInputsSchema = z.object({
     kind: z.enum(MARKET_KINDS),
     countryCode: z.string().transform((c) => c.trim().toUpperCase()).pipe(z.string().regex(/^[A-Z]{2}$/, "Use the two-letter country code, like KE")),
   }).strict()).min(2, "Compare at least 2 markets").max(10, "Up to 10 markets")
-    .refine(uniqueBy((m) => `${m.name.toLowerCase()}|${m.countryCode}`), "Each market can only be listed once"),
+    .refine(uniqueBy((m: { name: string; countryCode: string }) => `${m.name.toLowerCase()}|${m.countryCode}`), "Each market can only be listed once"),
   horizonMonths: z.union([z.literal(12), z.literal(24), z.literal(36)]).default(24),
   personaCount: z.number().int().min(20, "At least 20 people per market").max(100, "Up to 100 people per market").default(40),
 }).strict();

@@ -6,12 +6,13 @@ import { withPlatform, withSystem, withTenant, SYSTEM_USER_ID } from "@/shared/d
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
-import { EngineNotFound, type EngineRef } from "./contract";
+import { EngineNotConfigured, EngineNotFound, type EngineContext, type EngineRef } from "./contract";
+import { loadFigures } from "./figures";
 import { engineByKey, engineFor } from "./engine";
 import * as R from "./repo";
 import {
   CreateExperimentSchema, MODEL_LABELS, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
-  type BusinessResult, type ExperimentStatus, type ModelType, type ResearchResult, type Status,
+  type BusinessResult, type ExperimentInputs, type ExperimentStatus, type Inputs, type MarketInputs, type ModelType, type ReactionInputs, type ResearchResult, type Status,
 } from "./types";
 
 /**
@@ -77,6 +78,21 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>): Promise<
 const statusOf = (e: R.Experiment): ExperimentStatus => ({ status: e.status, label: STATUS_LABELS[e.status], percent: e.percent, error: e.error, updatedAt: e.updatedAt });
 const mustGet = async (c: Ctx, id: string, lock = false) => (await R.get(c.q, c.tenantId, id, lock)) ?? refuse(NOT_FOUND);
 
+/** Sizes only, never the business's words: seed documents, briefs and market names stay out of the audit log. */
+function auditShape(m: ModelType, i: ExperimentInputs): Record<string, number | string> {
+  if (m === "reaction") {
+    const x = i as ReactionInputs;
+    return { announcementType: x.announcementType, stakeholders: x.stakeholders.length, seedDocuments: x.seedDocuments.length,
+      seedCharacters: x.seedDocuments.reduce((n, d) => n + d.text.length, 0), rounds: x.rounds, personaCount: x.personaCount };
+  }
+  if (m === "market") {
+    const x = i as MarketInputs;
+    return { markets: x.markets.length, horizonMonths: x.horizonMonths, personaCount: x.personaCount };
+  }
+  const x = i as Inputs;
+  return { personaCount: x.personaCount, rounds: x.rounds, options: x.options.length };
+}
+
 // ---------- The contract ----------
 
 /** Saves a new experiment as a draft. Nothing runs until run(). Returns our experiment id. */
@@ -89,7 +105,7 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
-      metadata: { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, options: p.inputs.options.length } });
+      metadata: { modelType: p.modelType, ...auditShape(p.modelType, p.inputs) } });
     await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: p.modelType } });
     return ok({ experimentId: id }, "Experiment saved");
   });
@@ -192,7 +208,14 @@ async function start(e: R.Experiment): Promise<Again> {
   const engine = e.engineKey ? engineByKey(e.engineKey) : engineFor(e.modelType);
   let ref = e.engineRef;
   if (!ref) {
-    ref = await engine.createExperiment(e.tenantId, e.modelType, e.brief, e.audience, e.inputs);
+    // Market runs take the markets' public figures with them, fetched here in the background, never in a request.
+    const ctx: EngineContext = e.modelType === "market" ? { figures: await loadFigures((e.inputs as MarketInputs).markets.map((m) => m.countryCode)) } : {};
+    try { ref = await engine.createExperiment(e.tenantId, e.modelType, e.brief, e.audience, e.inputs, ctx); }
+    catch (err) {
+      // Not set up for this model: retrying won't help, and a demo result in its place would mislead. Fail it now.
+      if (err instanceof EngineNotConfigured) { log("research engine is not configured", { experimentId: e.id, engine: engine.key }); return failRun(e.tenantId, e.id, FAILED); }
+      throw err;
+    }
     if (!(await withSystem(e.tenantId, (q) => R.saveEngineRef(q, e.tenantId, e.id, engine.key, ref!)))) return;
   }
   await engine.run({ tenantId: e.tenantId, experimentId: ref });

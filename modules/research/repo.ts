@@ -1,5 +1,5 @@
 import type { Queryable } from "@/shared/db/client";
-import type { Audience, Inputs, ModelType, ResearchResult, Status } from "./types";
+import type { Audience, ExperimentInputs, ModelType, ResearchResult, Status } from "./types";
 
 /**
  * SQL for the research schema only. Business-facing reads run inside withTenant (row-level security keeps each business
@@ -8,12 +8,12 @@ import type { Audience, Inputs, ModelType, ResearchResult, Status } from "./type
  */
 
 export type Experiment = {
-  id: string; tenantId: string; createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: Inputs;
+  id: string; tenantId: string; createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: ExperimentInputs;
   status: Status; percent: number; engineKey: string | null; engineRef: string | null; result: ResearchResult | null; error: string | null;
   queuedAt: Date | null; startedAt: Date | null; finishedAt: Date | null; createdAt: Date; updatedAt: Date;
 };
 type Db = {
-  id: string; tenant_id: string; created_by: string; model_type: ModelType; brief: string; audience: Audience; inputs: Inputs; status: Status; percent: number;
+  id: string; tenant_id: string; created_by: string; model_type: ModelType; brief: string; audience: Audience; inputs: ExperimentInputs; status: Status; percent: number;
   engine_key: string | null; engine_ref: string | null; result: ResearchResult | null; error: string | null; queued_at: Date | null; started_at: Date | null;
   finished_at: Date | null; created_at: Date; updated_at: Date;
 };
@@ -27,7 +27,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isId = (id: string) => UUID.test(id);
 const ACTIVE_SQL = "('queued','building_personas','individual_evaluation','group_discussion','adversarial_review','interviews','synthesising')";
 
-export async function insert(q: Queryable, tenantId: string, e: { createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: Inputs }): Promise<string> {
+export async function insert(q: Queryable, tenantId: string, e: { createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: ExperimentInputs }): Promise<string> {
   return (await q.query<{ id: string }>(`insert into research.experiments(tenant_id, created_by, model_type, brief, audience, inputs)
     values ($1,$2,$3,$4,$5::jsonb,$6::jsonb) returning id`, [tenantId, e.createdBy, e.modelType, e.brief, JSON.stringify(e.audience), JSON.stringify(e.inputs)])).rows[0].id;
 }

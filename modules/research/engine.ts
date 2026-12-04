@@ -16,15 +16,31 @@ export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
   agentsociety: (o) => agentsocietyEngine(o),
 };
 
-/** Which engine runs each research model. All four use the mock until the engine services are live. */
-const ROUTES: Record<ModelType, string> = { buyer_panel: "mock", scenario_simulation: "mock", reaction: "mock", market: "mock" };
+/** Which engine service runs each research model, once it is configured. Until then, the demo engine. */
+const SERVICES: Partial<Record<ModelType, { key: string; urlEnv: string; liveEnv?: string }>> = {
+  reaction: { key: "mirofish", urlEnv: "RESEARCH_MIROFISH_URL", liveEnv: "RESEARCH_REACTION_LIVE" },
+  market: { key: "agentsociety", urlEnv: "RESEARCH_AGENTSOCIETY_URL" },
+};
+
+/**
+ * The engine key a new run of this model goes to. A service is used only when its URL and the service token are set,
+ * and, for Reaction, only once RESEARCH_REACTION_LIVE is exactly "true" (it stays off until the memory-graph service the
+ * MiroFish engine uses has passed review). A run keeps the engine it started on: it never falls back to demo data.
+ */
+export function routeFor(modelType: ModelType): string {
+  const s = SERVICES[modelType];
+  if (!s) return "mock";
+  const configured = /^https?:\/\//.test(process.env[s.urlEnv] ?? "") && (process.env.ENGINE_SERVICE_TOKEN ?? "").length >= 32;
+  if (!configured || (s.liveEnv && process.env[s.liveEnv] !== "true")) return "mock";
+  return s.key;
+}
 
 const engines = new Map<string, ResearchEngine>();
 let override: ResearchEngine | null = null;
 
 export function engineFor(modelType: ModelType): ResearchEngine {
   if (override) return override;
-  return engineByKey(ROUTES[modelType]);
+  return engineByKey(routeFor(modelType));
 }
 
 export function engineByKey(key: string): ResearchEngine {
