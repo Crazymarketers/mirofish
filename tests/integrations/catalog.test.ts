@@ -49,3 +49,14 @@ describe("adapter registry", () => {
     expect(limitsFor("Unknown provider").perMinute).toBe(60);
   });
 });
+
+describe("sales data partners on a fresh database", () => {
+  it("are listed on the Integrations screen without the demo seed, waiting for a key", async () => {
+    const { withPlatform } = await import("@/shared/db/tenant");
+    const { PLATFORM_ACTOR } = await import("../helpers/fixtures");
+    const rows = await withPlatform(PLATFORM_ACTOR, async (q) => (await q.query<{ key: string; key_type: string }>(
+      "select key, key_type from integrations.providers where key = any($1) order by key", [["Apollo", "Lusha", "TheirStack", "treg"]])).rows);
+    expect(rows.map((r) => r.key).sort()).toEqual(["Apollo", "Lusha", "TheirStack", "treg"]);
+    expect(rows.every((r) => r.key_type === "Platform key")).toBe(true);
+  });
+});
