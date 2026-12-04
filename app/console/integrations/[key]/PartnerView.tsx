@@ -10,7 +10,7 @@ import { partnerCls } from "../../products/ProductsView";
 import { partnerHref } from "../IntegrationsView";
 
 export type PartnerProps = {
-  p: { key: string; name: string; pillar: string; usedFor: string; seenAs: string; paused: boolean; backup: string; status: string; platformKey: boolean; liveAdapter: boolean; live: boolean; hasKey: boolean; capDollars: number | null; cost: number };
+  p: { key: string; name: string; pillar: string; usedFor: string; seenAs: string; paused: boolean; backup: string; status: string; platformKey: boolean; liveAdapter: boolean; appSecret: boolean; live: boolean; hasKey: boolean; capDollars: number | null; cost: number };
   options: { key: string; name: string }[];
   kpis: (readonly [string, string, string])[];
   errors: { at: string; error: string; business: string; count: number; action: string }[];
@@ -82,12 +82,12 @@ export function PartnerView({ p, options, kpis, errors, businesses, keyInfo }: P
           <section className="panel"><div className="panel-h"><h2 className="h2">Key</h2><span className={partnerCls(p.status)}>{p.status}</span></div><div className="pad stack">
             {keyInfo.map(([l, v]) => <div className="kv" key={l}><span>{l}</span><b className="num" translate="no">{v}</b></div>)}
             {p.liveAdapter ? (<>
-              <div className="field"><label htmlFor="secret">{p.hasKey ? "Paste a new key" : "Paste the key"}</label>
+              <div className="field"><label htmlFor="secret">{p.appSecret ? (p.hasKey ? "Paste a new app client secret" : "Paste the app client secret") : p.hasKey ? "Paste a new key" : "Paste the key"}</label>
                 <input id="secret" className="input num" type="password" autoComplete="off" spellCheck={false} value={secret} aria-invalid={!!ke} aria-describedby={ke ? "ke" : undefined}
                   onChange={(e) => { setSecret(e.target.value); setKe(""); }} />
                 {ke && <p className="ferr" id="ke" role="alert">{ke}</p>}</div>
               <button type="button" className="btn ghost" onClick={connect}>{p.hasKey ? "Replace key" : "Connect key"}</button>
-              {p.live && p.hasKey && <button type="button" className="btn ghost" onClick={sync}>Sync now</button>}
+              {p.live && p.hasKey && !p.appSecret && <button type="button" className="btn ghost" onClick={sync}>Sync now</button>}
               {!p.live && <span className="small muted">Built-in data is used until the live connection is switched on.</span>}
             </>) : p.platformKey && <button type="button" className="btn ghost" onClick={rotate}>Rotate key</button>}
             <span className="small muted">Shown masked. The full key can’t be viewed again.</span></div></section>

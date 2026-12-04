@@ -10,4 +10,5 @@ export { getSetup, saveSetup, setupInsights, suppressions, addSuppression, remov
 export { INDUSTRIES, SIZE_BANDS, SIGNALS } from "@/modules/integrations/contract";
 export { reassignOpenLeads } from "./repo";
 export { transferBook, undoTransfer, continuity, TRANSFER_REASONS, REASON_LABEL, UNDO_DAYS } from "./continuity";
+export { findLeadByPhone } from "./calls";
 export { leadFacts, openLeadSignals, type Who, type LeadFacts, type HotInput } from "./assistant";

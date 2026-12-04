@@ -4,6 +4,7 @@ import type { Queryable } from "@/shared/db/client";
 import { decryptConnection, encryptConnection } from "@/shared/security/crypto";
 import { assertCan, type Actor } from "@/modules/identity/permissions";
 import { ProviderError } from "./errors";
+import { isSwitchedOn } from "./catalog";
 import { saveUserConnection, userAdapter, type UserConnectionSummary } from "./user-connections";
 
 /**
@@ -37,6 +38,7 @@ export function startConnect(actor: Actor, providerKey: string, returnTo: string
   assertCan(actor, "sales.workspace", { tenantId: actor.tenantId });
   const def = userAdapter(providerKey);
   if (!def.oauth?.authorizeUrl || !def.oauth.exchange) throw new Error("That provider has no sign-in");
+  if (!isSwitchedOn(def)) throw new Error("That provider isn't switched on yet");
   const verifier = b64url(randomBytes(48));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
   const state = b64url(randomBytes(24));

@@ -11,5 +11,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ provider: stri
     console.error(JSON.stringify({ level: "error", msg: "webhook failed", provider: provider.slice(0, 60), error: e.message.slice(0, 200) }));
     return { status: 500 as const };
   });
-  return new Response(null, { status: r.status });
+  // Content-Type is sent even with no body: RingCentral rejects an address check without it.
+  return new Response(null, { status: r.status, headers: "headers" in r && r.headers ? { ...r.headers, "content-type": "application/json" } : undefined });
 }

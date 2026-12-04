@@ -9,6 +9,7 @@ import { mockData } from "./adapters/mock-data";
 import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
 import { mockCalendar } from "./adapters/mock-calendar";
+import { RC_CLIENT_ID_ENV, RC_KEY, RC_SERVER, rcHandshake, rcVerify, ringcentralCalling, ringcentralOAuth, type RcDeps } from "./adapters/ringcentral";
 
 /**
  * The adapter registry. Each provider is one adapter that implements one or more contracts (ports). The rest of
@@ -24,7 +25,12 @@ export type NormalizedWebhook = {
   detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; phone?: string; channel?: "email" | "sms" | "call" };
 };
 /** How a provider signs its webhooks and what its events mean. verify() runs on the raw body before anything is parsed. */
-export type WebhookSpec = { verify(raw: string, headers: Headers, secret: string): boolean; parse(raw: string): NormalizedWebhook[] };
+export type WebhookSpec = {
+  verify(raw: string, headers: Headers, secret: string): boolean;
+  parse(raw: string): NormalizedWebhook[];
+  /** Providers that check an address before sending to it (RingCentral): headers to echo back, or null when this isn't that check. */
+  handshake?(headers: Headers): Record<string, string> | null;
+};
 export type AdapterDef = {
   key: string;                       // matches integrations.providers.key
   version: string;
@@ -128,4 +134,28 @@ registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",
   ports: { data: () => mockData, outreach: () => mockOutreach, calling: () => mockCalling, calendar: () => mockCalendar },
   limits: DEFAULT_LIMITS, creditCents: 0, webhook: mockWebhook,
+});
+
+/**
+ * RingCentral for businesses that already use it: each rep connects their own RingCentral user, so calls ring on their
+ * own RingCentral phone and app. Per-person (ownership "user"), switched on by RINGCENTRAL_ADAPTER=live. The OAuth app's
+ * client id is RINGCENTRAL_CLIENT_ID; its client secret is kept in the vault under "RingCentral" (super admin only).
+ * Limits are per rep and app at RingCentral (RingOut is in the Heavy group, 10 a minute per rep); ours is the app-wide cap.
+ */
+const rcServer = () => { const v = process.env.RINGCENTRAL_SERVER_URL ?? ""; return /^https:\/\/[a-z0-9.-]+\.ringcentral\.com$/.test(v) ? v : RC_SERVER; };
+export const rcDeps = (): RcDeps => ({ http: http ?? ((url, init) => fetch(url, init)), client: () => oauthClient(RC_KEY, RC_CLIENT_ID_ENV), server: rcServer() });
+const rcOAuth = () => ringcentralOAuth(rcDeps(), () => process.env[RC_CLIENT_ID_ENV] ?? "");
+registerAdapter({
+  key: RC_KEY, version: "1.0.0", flag: "RINGCENTRAL_ADAPTER", ownership: "user",
+  ports: { calling: () => ringcentralCalling(rcDeps()) }, unsupported: ["sendText"],
+  limits: { perMinute: 300, timeoutMs: 8000, maxAttempts: 2, breakerAfter: 8, coolDownMs: 60_000, budgetMs: 12_000 },
+  creditCents: 0,
+  webhook: { verify: rcVerify, parse: () => [], handshake: rcHandshake },
+  oauth: {
+    requiredScopes: rcOAuth().requiredScopes,
+    authorizeUrl: (p) => rcOAuth().authorizeUrl(p),
+    exchange: (p, signal) => rcOAuth().exchange(p, signal),
+    refresh: (t, signal) => rcOAuth().refresh(t, signal),
+    revoke: (t, signal) => rcOAuth().revoke(t, signal),
+  },
 });

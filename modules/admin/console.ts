@@ -1,7 +1,7 @@
 import "server-only";
 import type { Queryable } from "@/shared/db/client";
 import { withDefaults, type RouteChoices } from "@/modules/integrations/routing";
-import { hasLiveAdapter, providerHealth } from "@/modules/integrations/live";
+import { hasLiveAdapter, providerHealth, takesAppSecret } from "@/modules/integrations/live";
 import type { ProviderHealth } from "@/modules/integrations/contract";
 import { monthShort, shortDate } from "@/shared/format";
 import { listTenants, listPeople, ownerNames, tenantNames, userNames } from "@/modules/identity/directory";
@@ -106,7 +106,7 @@ export async function monthlyRevenue(q: Queryable) {
 export { monthRange };
 
 export type Partner = {
-  key: string; name: string; pillar: string; seenAs: string; keyType: string; usedFor: string; backup: string; paused: boolean;
+  key: string; name: string; pillar: string; seenAs: string; keyType: string; usedFor: string; backup: string; paused: boolean; appSecret: boolean;
   status: "Healthy" | "Slow" | "Paused" | "Errors"; mask: string; rotates: string; capCents: number | null; cost: number; costShare: number;
   businesses: { id: string; name: string; used: number; role: "First choice" | "Backup" }[]; health: ProviderHealth; live: boolean; liveAdapter: boolean; revoked: boolean; rotatedRecently: boolean;
 };
@@ -147,7 +147,7 @@ export async function partners(q: Queryable, list?: Biz[]): Promise<Partner[]> {
       rotates: x.rotate_by ? shortDate(x.rotate_by) : "—",
       capCents: x.spend_cap_cents ? Number(x.spend_cap_cents) : null, cost: Number(x.cost_cents) / 100, costShare: Number(x.cost_cents) / totalCost,
       businesses: using.map((b) => ({ id: b.id, name: b.name, used: b.used, role: uses?.(b.route) ?? "First choice" })),
-      health, live: h.live, liveAdapter: hasLiveAdapter(x.key), revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
+      health, live: h.live, liveAdapter: hasLiveAdapter(x.key) || takesAppSecret(x.key), appSecret: takesAppSecret(x.key), revoked, rotatedRecently: !!x.key_created && Date.now() - new Date(x.key_created).getTime() < 3_600_000,
     };
   });
 }

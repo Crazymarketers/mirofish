@@ -223,3 +223,15 @@ export async function userWebhookTarget(providerKey: string, token: string): Pro
       externalAccountId: c.external_account_id, externalUserId: c.external_user_id };
   });
 }
+
+/** Background version of setupUserWebhook for one connection (e.g. re-creating a lapsed subscription). Platform, by id. */
+export async function setupUserWebhookFor(connectionId: string): Promise<{ path: string; secret: string } | null> {
+  return asPlatform(async (pq) => {
+    const c = (await pq.query<{ tenant_id: string; user_id: string; provider_key: string }>("select tenant_id, user_id, provider_key from integrations.user_connections where id = $1 and status = 'active'", [connectionId])).rows[0];
+    if (!c) return null;
+    const token = newToken(), secret = newToken();
+    await pq.query("update integrations.user_connections set webhook_token_hash = $2, webhook_secret_ct = $3 where id = $1",
+      [connectionId, hashToken(token), encryptConnection(secret, webhookAad(c.tenant_id, c.user_id, c.provider_key))]);
+    return { path: `/api/webhooks/${c.provider_key}/${token}`, secret };
+  });
+}
