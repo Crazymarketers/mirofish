@@ -19,7 +19,7 @@ const LIMITS = { options: 6, segments: 8, questions: 8 };
  * Persona review and the credit estimate are filled in by the shared research layer when it lands; until then those steps
  * say what will happen, and never show made-up personas or prices.
  */
-export function NewExperiment({ model: start, models, limits }: { model: ResearchModel; models: ResearchModel[]; limits: WorkspaceLimits }) {
+export function NewExperiment({ model: start, models, limits, consentPath }: { model: ResearchModel; models: ResearchModel[]; limits: WorkspaceLimits; consentPath: string }) {
   const router = useRouter();
   const [model, setModel] = useState(start);
   const [step, setStep] = useState<Step>(0);
@@ -169,7 +169,7 @@ export function NewExperiment({ model: start, models, limits }: { model: Researc
           <p className="small muted" style={{ margin: 0 }}>Results come from a simulated audience. Treat them as a guide to test with real customers, not a promise of what they’ll do.</p>
         </>}
 
-        {err.form && <p className="ferr" role="alert">{err.form}{needsConsent && <> <Link href={`/app/research/consent?next=${encodeURIComponent("/marketing/research/new?model=" + model.key)}`}>Read and accept the simulation notice</Link>.</>}</p>}
+        {err.form && <p className="ferr" role="alert">{err.form}{needsConsent && <> <Link href={`${consentPath}?next=${encodeURIComponent("/marketing/research/new?model=" + model.key)}`}>Read and accept the simulation notice</Link>.</>}</p>}
         <div className="row">
           {step > 0 && <button className="btn ghost" type="button" disabled={busy} onClick={() => { setErr({}); setStep((step - 1) as Step); }}>Back</button>}
           <span className="sp" />
