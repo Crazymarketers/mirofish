@@ -41,6 +41,7 @@ const TENANT_TABLES = [
   "integrations.texting_registrations",
   "research.experiments",
   "research.jobs",
+  "disclaimer.acceptances",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",
