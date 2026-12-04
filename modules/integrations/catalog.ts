@@ -2,7 +2,7 @@ import "server-only";
 import { SYSTEM_USER_ID, withPlatform } from "@/shared/db/tenant";
 import { decryptVault } from "@/shared/security/crypto";
 import { ProviderError } from "./errors";
-import type { Limits, Port, PortImpl } from "./ports";
+import type { LegState, Limits, Port, PortImpl } from "./ports";
 import { workingCiphertext } from "./registry";
 import { APOLLO_CREDIT_CENTS, apolloAdapter, type Http } from "./adapters/apollo";
 import { LUSHA_CREDIT_CENTS, lushaAdapter } from "./adapters/lusha";
@@ -12,6 +12,11 @@ import { mockData } from "./adapters/mock-data";
 import { mockOutreach, mockWebhook } from "./adapters/mock-outreach";
 import { mockCalling } from "./adapters/mock-calling";
 import { mockCalendar } from "./adapters/mock-calendar";
+import { GOOGLE_CALENDAR_KEY, GOOGLE_CLIENT_ID_ENV, googleCalendar, googleOAuth } from "./adapters/google-calendar";
+import { MICROSOFT_CALENDAR_KEY, MICROSOFT_CLIENT_ID_ENV, microsoftCalendar, microsoftOAuth } from "./adapters/microsoft-calendar";
+import { RC_CLIENT_ID_ENV, RC_KEY, RC_SERVER, rcHandshake, rcVerify, ringcentralCalling, ringcentralOAuth, type RcDeps } from "./adapters/ringcentral";
+import { SALESHANDY_KEY, saleshandyAdapter, saleshandyWebhook } from "./adapters/saleshandy";
+import { TELNYX_KEY, telnyxAdapter, telnyxWebhook } from "./adapters/telnyx";
 
 /**
  * The adapter registry. Each provider is one adapter that implements one or more contracts (ports). The rest of
@@ -19,29 +24,47 @@ import { mockCalendar } from "./adapters/mock-calendar";
  * Adding a provider = write its adapter and register it here. Nothing else changes.
  */
 
-export type Deps = { apiKey: () => Promise<string>; http?: Http };
+export type Deps = { apiKey: () => Promise<string>; http?: Http; sleep?: (ms: number) => Promise<void> };
 
+export type WebhookKind = "call.completed" | "email.replied" | "prospect.unsubscribed" | "email.sent" | "email.opened" | "email.clicked" | "email.bounced"
+  | "sequence.outcome_changed" | "sequence.finished"
+  // Call control and texts on the platform's voice account (handled by telephony.ts, not published as they come).
+  | "call.initiated" | "call.answered" | "call.hangup" | "call.speak_ended" | "call.recording_saved" | "call.transcribed" | "text.received" | "text.finalized"
+  | "other";
 /** A provider event in our own terms. `externalId` is the provider's id for the prospect or call. */
 export type NormalizedWebhook = {
-  eventId: string; kind: "call.completed" | "email.replied" | "prospect.unsubscribed" | "other"; externalId: string; at: string;
-  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; phone?: string; channel?: "email" | "sms" | "call" };
+  eventId: string; kind: WebhookKind; externalId: string; at: string;
+  detail: { threadId?: string; durationSec?: number; outcome?: string; email?: string; phone?: string; channel?: "email" | "sms" | "call"; step?: number;
+    legId?: string; state?: LegState | null; hangupCause?: string; startedAt?: string; recordingId?: string; recordingUrl?: string; transcript?: string;
+    from?: string; to?: string; text?: string; status?: string; direction?: "inbound" | "outbound" };
 };
 /** How a provider signs its webhooks and what its events mean. verify() runs on the raw body before anything is parsed. */
-export type WebhookSpec = { verify(raw: string, headers: Headers, secret: string): boolean; parse(raw: string): NormalizedWebhook[] };
+export type WebhookSpec = {
+  verify(raw: string, headers: Headers, secret: string): boolean;
+  parse(raw: string): NormalizedWebhook[];
+  /** Providers that check an address before sending to it (RingCentral): headers to echo back, or null when this isn't that check. */
+  handshake?(headers: Headers): Record<string, string> | null;
+};
 export type AdapterDef = {
   key: string;                       // matches integrations.providers.key
+  /** The provider's name, shown only where a business connects its own account (Company settings) and in the console. */
+  displayName?: string;
   version: string;
   /** Env flag that switches the live adapter on ("live"). null = always on (still needs a key or a connection). */
   flag: string | null;
-  /** platform: our key in the vault. tenant: each business connects its own account (OAuth token per business). */
-  ownership: "platform" | "tenant";
+  /**
+   * platform: our key in the vault. tenant: each business connects its own account (OAuth token per business).
+   * user: each person connects their own account (OAuth token per business and person; see user-connections.ts).
+   */
+  ownership: "platform" | "tenant" | "user";
+  /** A business-owned adapter whose provider also lets the super admin lend the platform's own account (key in the vault). */
+  platformAccount?: boolean;
   ports: { [P in Port]?: (d: Deps) => PortImpl<P> };
   /** Operations the provider doesn't offer; routing skips this adapter for them. */
   unsupported?: string[];
   limits: Limits;
   /** What one of the provider's own credits costs us, in cents. */
   creditCents: number;
-  /** Business-owned accounts: how to swap a refresh token for a new access token. */
   webhook?: WebhookSpec;
   /**
    * Env var listing the only businesses (tenant ids, comma-separated) this provider may serve, for providers whose
@@ -49,7 +72,23 @@ export type AdapterDef = {
    * Leave out for providers that may serve every business.
    */
   tenantsEnv?: string;
-  oauth?: { refresh(refreshToken: string, signal: AbortSignal): Promise<{ accessToken: string; refreshToken?: string; expiresAt: Date }> };
+  /** Accounts a business or a person connects: how to sign in (user accounts) and swap a refresh token for a new access token. */
+  oauth?: OAuthSpec;
+};
+
+/** What a provider hands back after a sign-in or a refresh. External ids let webhooks find the connection. */
+export type OAuthTokens = { accessToken: string; refreshToken?: string; expiresAt: Date; refreshExpiresAt?: Date; scopes?: string[];
+  accountLabel?: string; externalAccountId?: string; externalUserId?: string };
+export type OAuthSpec = {
+  /** The provider's sign-in page (PKCE S256). Only for accounts people connect themselves. */
+  authorizeUrl?(p: { state: string; codeChallenge: string; redirectUri: string }): string;
+  /** Swaps the code from the sign-in redirect for tokens. */
+  exchange?(p: { code: string; verifier: string; redirectUri: string }, signal: AbortSignal): Promise<OAuthTokens & { scopes: string[]; accountLabel: string }>;
+  refresh(refreshToken: string, signal: AbortSignal): Promise<OAuthTokens>;
+  /** Ends the provider-side session when someone disconnects. Best effort. */
+  revoke?(token: string, signal: AbortSignal): Promise<void>;
+  /** Scopes the feature needs; the sign-in is refused when one wasn't granted. */
+  requiredScopes?: string[];
 };
 
 export const DEFAULT_LIMITS: Limits = { perMinute: 60, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 };
@@ -76,6 +115,16 @@ const vaultKey = (key: string) => async () => {
   return decryptVault(c);
 };
 
+/**
+ * An OAuth app's credentials: the client id from the environment (it isn't secret, and is public in the sign-in URL),
+ * the client secret from the vault under the provider's key, so only the super admin can set or rotate it.
+ */
+export async function oauthClient(providerKey: string, clientIdEnv: string): Promise<{ clientId: string; clientSecret: string }> {
+  const clientId = process.env[clientIdEnv] ?? "";
+  if (!clientId) throw new ProviderError("auth", `${clientIdEnv} is not set`);
+  return { clientId, clientSecret: await vaultKey(providerKey)() };
+}
+
 export const isSwitchedOn = (def: AdapterDef) => def.flag === null || process.env[def.flag] === "live";
 
 /** The live adapter for a provider and contract, or null when it isn't registered, doesn't offer the contract, or is switched off. */
@@ -94,6 +143,12 @@ export function servesTenant(key: string, tenantId: string | null): boolean {
   if (!def?.tenantsEnv) return true;
   if (!tenantId) return false;
   return (process.env[def.tenantsEnv] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(tenantId.toLowerCase());
+}
+
+/** An instance with no platform key, for calls that carry a business's own key (checking it before it's saved). */
+export function unbound<P extends Port>(port: P, key: string): PortImpl<P> | null {
+  const make = defs.get(key)?.ports[port];
+  return make ? make({ apiKey: async () => { throw new ProviderError("auth", "No platform key here"); }, http }) : null;
 }
 
 export function supports(key: string, port: Port, op: string): boolean {
@@ -151,9 +206,69 @@ registerAdapter({
   ports: { data: (d) => theirstackAdapter(d) }, unsupported: ["findContacts", "enrichContact", "revealPhone", "pollPhone"],
   limits: { perMinute: 120, timeoutMs: 12_000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 25_000 },
   creditCents: THEIRSTACK_CREDIT_CENTS,
+ * Each business connects its own Saleshandy key (Company settings); the super admin may lend the platform account instead.
+ * Saleshandy publishes no general rate limit (its enrichment API allows 30 a minute), so we stay well under a cautious cap
+ * shared by every business. Imports are asynchronous, so a push gets a longer deadline.
+ */
+registerAdapter({
+  key: SALESHANDY_KEY, displayName: "Saleshandy", version: "1.0.0", flag: "SALESHANDY_ADAPTER", ownership: "tenant", platformAccount: true,
+  ports: { outreach: (d) => saleshandyAdapter(d) },
+  limits: { perMinute: 120, timeoutMs: 12_000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 30_000 },
+  creditCents: 0, webhook: saleshandyWebhook,
+});
+/**
+ * Calling and texting on the platform's own voice account. Each business gets its own numbers, messaging profile and
+ * browser phone logins on it; the business never sees the provider's name. Call control commands are small and
+ * idempotent (each carries a command id), so a retry never dials twice.
+ */
+registerAdapter({
+  key: TELNYX_KEY, version: "1.0.0", flag: "TELNYX_ADAPTER", ownership: "platform",
+  ports: { calling: (d) => telnyxAdapter(d) }, unsupported: ["startCall", "endCall", "getRecording", "getTranscript"],
+  limits: { perMinute: 600, timeoutMs: 10_000, maxAttempts: 3, breakerAfter: 8, coolDownMs: 60_000, budgetMs: 20_000 },
+  creditCents: 0, webhook: telnyxWebhook,
 });
 registerAdapter({
   key: "mock", version: "1.0.0", flag: null, ownership: "platform",
   ports: { data: () => mockData, outreach: () => mockOutreach, calling: () => mockCalling, calendar: () => mockCalendar },
   limits: DEFAULT_LIMITS, creditCents: 0, webhook: mockWebhook,
+});
+
+// Each person's own calendar. Flags: GOOGLE_CALENDAR_ADAPTER / MICROSOFT_CALENDAR_ADAPTER = live. Client id from the env, client secret in the vault.
+// Google's Calendar API allows 600 requests a minute per user and Graph about 10,000 per 10 minutes per app and mailbox; we stay far below both.
+const liveHttp: Http = (url, init) => (http ?? ((u, i) => fetch(u, i) as never))(url, init);
+const CALENDAR_LIMITS: Limits = { perMinute: 300, timeoutMs: 8000, maxAttempts: 3, breakerAfter: 5, coolDownMs: 60_000, budgetMs: 15_000 };
+registerAdapter({
+  key: GOOGLE_CALENDAR_KEY, version: "1.0.0", flag: "GOOGLE_CALENDAR_ADAPTER", ownership: "user",
+  ports: { calendar: (d) => googleCalendar({ http: d.http }) }, unsupported: ["listAvailability"],
+  limits: CALENDAR_LIMITS, creditCents: 0,
+  oauth: googleOAuth({ clientIdEnv: GOOGLE_CLIENT_ID_ENV, client: () => oauthClient(GOOGLE_CALENDAR_KEY, GOOGLE_CLIENT_ID_ENV), http: liveHttp }),
+});
+registerAdapter({
+  key: MICROSOFT_CALENDAR_KEY, version: "1.0.0", flag: "MICROSOFT_CALENDAR_ADAPTER", ownership: "user",
+  ports: { calendar: (d) => microsoftCalendar({ http: d.http }) }, unsupported: ["listAvailability"],
+  limits: CALENDAR_LIMITS, creditCents: 0,
+  oauth: microsoftOAuth({ clientIdEnv: MICROSOFT_CLIENT_ID_ENV, client: () => oauthClient(MICROSOFT_CALENDAR_KEY, MICROSOFT_CLIENT_ID_ENV), http: liveHttp }),
+});
+/**
+ * RingCentral for businesses that already use it: each rep connects their own RingCentral user, so calls ring on their
+ * own RingCentral phone and app. Per-person (ownership "user"), switched on by RINGCENTRAL_ADAPTER=live. The OAuth app's
+ * client id is RINGCENTRAL_CLIENT_ID; its client secret is kept in the vault under "RingCentral" (super admin only).
+ * Limits are per rep and app at RingCentral (RingOut is in the Heavy group, 10 a minute per rep); ours is the app-wide cap.
+ */
+const rcServer = () => { const v = process.env.RINGCENTRAL_SERVER_URL ?? ""; return /^https:\/\/[a-z0-9.-]+\.ringcentral\.com$/.test(v) ? v : RC_SERVER; };
+export const rcDeps = (): RcDeps => ({ http: http ?? ((url, init) => fetch(url, init)), client: () => oauthClient(RC_KEY, RC_CLIENT_ID_ENV), server: rcServer() });
+const rcOAuth = () => ringcentralOAuth(rcDeps(), () => process.env[RC_CLIENT_ID_ENV] ?? "");
+registerAdapter({
+  key: RC_KEY, version: "1.0.0", flag: "RINGCENTRAL_ADAPTER", ownership: "user",
+  ports: { calling: () => ringcentralCalling(rcDeps()) }, unsupported: ["sendText"],
+  limits: { perMinute: 300, timeoutMs: 8000, maxAttempts: 2, breakerAfter: 8, coolDownMs: 60_000, budgetMs: 12_000 },
+  creditCents: 0,
+  webhook: { verify: rcVerify, parse: () => [], handshake: rcHandshake },
+  oauth: {
+    requiredScopes: rcOAuth().requiredScopes,
+    authorizeUrl: (p) => rcOAuth().authorizeUrl(p),
+    exchange: (p, signal) => rcOAuth().exchange(p, signal),
+    refresh: (t, signal) => rcOAuth().refresh(t, signal),
+    revoke: (t, signal) => rcOAuth().revoke(t, signal),
+  },
 });

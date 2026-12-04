@@ -6,11 +6,14 @@ import { due, whenWithTime } from "@/shared/format";
 import { data, salesPage } from "../../page-guard";
 import { LeadView } from "./LeadView";
 import type { AssistantData } from "./AssistantPanel";
+import type { CalendarView, MeetingView } from "./MeetingPanel";
+import type { SequenceData } from "./SequencePanel";
+import type { CallData, CallSummaryView } from "./CallPanel";
 
 export const metadata: Metadata = { title: "Lead" };
 
 /** Design: Lead-z369. Contact, why now, next step, history, and logging calls with outcome tags. */
-export default async function Lead({ params }: { params: Promise<{ id: string }> }) {
+export default async function Lead({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const actor = (await salesPage())!;
   const { id } = await params;
   const d = data(await S.leadDetail(actor, id));
@@ -25,6 +28,30 @@ export default async function Lead({ params }: { params: Promise<{ id: string }>
     followUp: ai.followUp && { ...(ai.followUp.content as AI.FollowUp), ...((ai.followUp.content as { approved?: { subject: string; body: string } }).approved ?? {}), ...base(ai.followUp) },
     summary: ai.summary && { ...(ai.summary.content as AI.Summary), ...base(ai.summary) },
   };
+  const calendar = data(await S.myCalendar(actor)) as CalendarView;
+  const sp = await searchParams;
+  const connectError = typeof sp.connect_error === "string" ? sp.connect_error.slice(0, 20) : null;
+  const now = new Date();
+  const meetings: MeetingView[] = d.meetings.map((m) => ({ id: m.id, title: m.title, when: S.meetingTime(m.startsAt, m.timeZone), startsAt: m.startsAt.toISOString(),
+    durationMin: Math.round((+m.endsAt - +m.startsAt) / 60_000), joinUrl: m.joinUrl, status: m.status, response: S.RESPONSE_LABEL[m.response], mine: m.ownerId === actor.userId, demo: m.demo, upcoming: m.status === "scheduled" && m.endsAt > now }));
+  const blocked = d.optedOut ? `${l.name} asked not to be contacted, so meetings can’t be booked.`
+    : !l.email ? `Reveal ${l.name}’s email first, so the invitation has somewhere to go.`
+    : l.stage === "won" || l.stage === "lost" ? "This lead is closed. Move it back to an open stage to book a meeting." : null;
+  const sqr = await S.sequencePanel(actor, id).catch(() => null); // a sequence failure shows in its panel, not over the whole page
+  const sq = sqr?.ok ? sqr.data : null;
+  const sequences: SequenceData = sq && { mode: sq.status.mode, needsReconnect: sq.status.needsReconnect, liveUpdates: sq.status.liveUpdates, unreachable: sq.unreachable,
+    blocked: sq.blocked, sequences: sq.sequences, rules: sq.rules,
+    enrolments: sq.enrolments.map((e) => ({ sequenceId: e.sequenceId, sequenceName: e.sequenceName, status: e.status, label: e.label, started: whenWithTime(new Date(e.startedAt)) })) };
+  const cpr = await S.callPanel(actor, id).catch(() => null); // a phone failure shows in its panel, not over the whole page
+  const cp = cpr?.ok ? cpr.data : null;
+  const calls: CallData = cp && { via: cp.via, canCall: cp.canCall, canText: cp.canText, blocked: cp.blocked, textBlocked: cp.textBlocked, phoneMasked: cp.phoneMasked,
+    recordCalls: cp.recordCalls, consentMessage: cp.consentMessage, optOutLine: cp.optOutLine,
+    calls: cp.calls.map((c) => ({ id: c.id, when: whenWithTime(new Date(c.startedAt)), label: c.label, length: c.length, recorded: c.recorded, consent: c.consent,
+      recording: c.recording, transcript: c.transcript, mine: actor.role === "owner" || c.userId === actor.userId })),
+    texts: cp.texts.map((t) => ({ id: t.id, direction: t.direction, body: t.body, status: t.status, when: whenWithTime(new Date(t.at)) })) };
+  const cs = ai?.callSummary;
+  const callSummary: CallSummaryView = cs ? { id: cs.id, status: cs.status as NonNullable<CallSummaryView>["status"], when: whenWithTime(cs.createdAt),
+    points: (cs.content as AI.Summary).points ?? [], outcome: (cs.content as AI.Summary).outcome ?? null, nextStep: (cs.content as AI.Summary).nextStep ?? "" } : null;
   const insight = ai?.brief ? (ai.brief.content as AI.Brief).research[0]?.text ?? "" : "";
   return (
     <LeadView
@@ -34,9 +61,14 @@ export default async function Lead({ params }: { params: Promise<{ id: string }>
         signals: d.company?.signals.map((s) => `${s.text} · ${s.when}`) ?? [], website: d.company?.website ?? null,
         insight, hot: ai?.hot ? ai.hot.reasons.join(" · ") : "", optedOut: d.optedOut }}
       assistant={d.optedOut ? null : assistant}
+      meeting={{ calendar, meetings, blocked, connectError }}
       history={d.activity.map((a) => ({ id: a.id, when: whenWithTime(a.at), text: [S.KIND_LABEL[a.kind] ?? a.kind, a.outcome ? S.OUTCOME_LABEL[a.outcome] : "", a.notes].filter(Boolean).join(" · "), by: a.by }))}
       outcomes={S.OUTCOMES.map((o) => [o, S.OUTCOME_LABEL[o]])}
       team={team}
+      sequences={sequences}
+      calls={calls}
+      callSummary={d.optedOut ? null : callSummary}
+      isOwner={actor.role === "owner"}
     />
   );
 }

@@ -50,10 +50,40 @@ export type EventPayloads = {
   "lead.created": { leadId: string; source: string };
   "call.logged": { leadId: string; outcome: string };
   "email.replied": { leadId: string; threadId: string };
-  "call.completed": { leadId: string; callId: string; durationSec: number; outcome: string };
+  /** Calls, whichever provider carried them. callId is our own id (integrations.calls), never the provider's; never a phone number. */
+  "call.started": { callId: string; leadId: string | null; recorded: boolean };
+  "call.answered": { callId: string; leadId: string | null };
+  "call.completed": { leadId: string | null; callId: string; durationSec: number; outcome: string };
+  "call.blocked": { leadId: string | null; reason: string };
+  "call.recording_saved": { callId: string; leadId: string | null };
+  "call.transcribed": { callId: string; leadId: string | null };
+  /** Texts. Never the number or the message text: the integrations module holds those, encrypted. */
+  "text.sent": { textId: string; leadId: string | null };
+  /** peerHash: the privacy fingerprint (hashSubject) of the sender, so the sales module can find their lead. Never the number. */
+  "text.received": { textId: string; leadId: string | null; keyword: "stop" | "start" | "help" | null; peerHash: string };
+  "phone_number.provisioned": { numberId: string; credits: number };
+  "phone_number.released": { numberId: string };
+  "phone_number.suspended": { numberId: string; reason: string };
+  "texting.registration_changed": { status: string };
   /** Never the person's address: the opt-out list holds that, hashed. */
   "prospect.unsubscribed": { leadId: string | null; channel: "email" | "sms" | "call" };
+  // Email sequences (outreach). Never the person's address or any message text.
+  "sequence.enrolled": { leadId: string; sequenceId: string };
+  "sequence.paused": { leadId: string; sequenceId: string };
+  "sequence.resumed": { leadId: string; sequenceId: string };
+  "sequence.removed": { leadId: string; sequenceId: string };
+  "sequence.finished": { leadId: string };
+  "sequence.outcome_changed": { leadId: string; outcome: string };
+  "email.sent": { leadId: string; step: number | null };
+  "email.opened": { leadId: string };
+  "email.clicked": { leadId: string };
+  /** The address bounced. leadId is null when no lead of this business matches. */
+  "email.bounced": { leadId: string | null };
   "meeting.booked": { leadId: string; meetingId: string; at: string };
+  /** by "calendar" = the change was made in the rep's calendar app and read back by the two-way sync. */
+  "meeting.rescheduled": { leadId: string; meetingId: string; at: string; by: "rep" | "calendar" };
+  "meeting.cancelled": { leadId: string; meetingId: string; by: "rep" | "calendar" };
+  "meeting.responded": { leadId: string; meetingId: string; response: "needs_action" | "accepted" | "declined" | "tentative" };
   "outcome.tagged": { leadId: string; tag: string };
   "deal.won": { dealId: string; value: number };
   "deal.lost": { dealId: string; reason: string };

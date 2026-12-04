@@ -1,16 +1,16 @@
 import type { Queryable } from "@/shared/db/client";
 
 /** The ai module's own table. Every query runs inside the caller's business transaction (RLS). */
-export type Kind = "brief" | "follow_up" | "summary";
-export type Status = "ready" | "draft" | "approved" | "rejected";
+export type Kind = "brief" | "follow_up" | "summary" | "call_summary";
+export type Status = "pending" | "ready" | "draft" | "approved" | "rejected";
 export type SourceRef = { id: string; label: string; kind: string };
 export type Row = { id: string; leadId: string; userId: string; kind: Kind; status: Status; content: Record<string, unknown>; sources: SourceRef[];
-  flags: { id: string; label: string }[]; engine: "demo" | "live"; credits: number; createdAt: Date; decidedAt: Date | null };
+  flags: { id: string; label: string }[]; engine: "demo" | "live"; credits: number; createdAt: Date; decidedAt: Date | null; callId: string | null };
 
 type Db = { id: string; lead_id: string; user_id: string; kind: Kind; status: Status; content: Record<string, unknown>; sources: SourceRef[]; flags: { id: string; label: string }[];
-  engine: "demo" | "live"; credits: number; created_at: Date; decided_at: Date | null };
+  engine: "demo" | "live"; credits: number; created_at: Date; decided_at: Date | null; call_id: string | null };
 const toRow = (r: Db): Row => ({ id: r.id, leadId: r.lead_id, userId: r.user_id, kind: r.kind, status: r.status, content: r.content, sources: r.sources, flags: r.flags,
-  engine: r.engine, credits: r.credits, createdAt: r.created_at, decidedAt: r.decided_at });
+  engine: r.engine, credits: r.credits, createdAt: r.created_at, decidedAt: r.decided_at, callId: r.call_id });
 
 export async function insert(q: Queryable, tenantId: string, s: { leadId: string; userId: string; kind: Kind; status: Status; content: unknown; sources: SourceRef[]; flags: unknown; engine: string; credits: number }): Promise<Row> {
   const r = await q.query<Db>(`insert into ai.suggestions(tenant_id, lead_id, user_id, kind, status, content, sources, flags, engine, credits)
@@ -42,4 +42,17 @@ export async function drafts(q: Queryable, tenantId: string, userId: string, lim
 
 export async function countSince(q: Queryable, tenantId: string, userId: string, since: Date): Promise<number> {
   return (await q.query<{ n: number }>("select count(*)::int n from ai.suggestions where tenant_id = $1 and user_id = $2 and created_at >= $3", [tenantId, userId, since])).rows[0].n;
+}
+
+/** A call summary waiting to be written once the call's transcript is in. One per call. */
+export async function queueCallSummary(q: Queryable, tenantId: string, s: { leadId: string; userId: string; callId: string }): Promise<boolean> {
+  const r = await q.query(`insert into ai.suggestions(tenant_id, lead_id, user_id, kind, status, content, engine, call_id) values ($1,$2,$3,'call_summary','pending','{}'::jsonb,'demo',$4)
+    on conflict (tenant_id, call_id) where call_id is not null do nothing`, [tenantId, s.leadId, s.userId, s.callId]);
+  return (r.rowCount ?? 0) > 0;
+}
+/** Writes the summary into its pending row, ready for the rep. */
+export async function fillCallSummary(q: Queryable, tenantId: string, id: string, s: { status: "draft" | "rejected"; content: unknown; sources: SourceRef[]; flags: unknown; engine: string; credits: number }): Promise<boolean> {
+  const r = await q.query(`update ai.suggestions set status = $3, content = $4::jsonb, sources = $5::jsonb, flags = $6::jsonb, engine = $7, credits = $8
+    where tenant_id = $1 and id = $2 and status = 'pending'`, [tenantId, id, s.status, JSON.stringify(s.content), JSON.stringify(s.sources), JSON.stringify(s.flags), s.engine, s.credits]);
+  return (r.rowCount ?? 0) === 1;
 }

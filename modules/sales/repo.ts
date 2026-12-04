@@ -102,6 +102,11 @@ export async function savePhone(q: Queryable, tenantId: string, id: string, v: {
 
 // ---------- Suppression ----------
 
+/** Leads with a revealed phone number, for matching an incoming text to its lead. */
+export async function leadPhones(q: Queryable, tenantId: string): Promise<{ leadId: string; phone: string }[]> {
+  return (await q.query<{ id: string; phone: string }>(`select l.id, ct.phone from sales.leads l join sales.contacts ct on ct.id = l.contact_id and ct.tenant_id = l.tenant_id
+    where l.tenant_id = $1 and ct.phone is not null order by l.updated_at desc limit 5000`, [tenantId])).rows.map((r) => ({ leadId: r.id, phone: r.phone }));
+}
 export async function suppressedValues(q: Queryable, tenantId: string): Promise<Set<string>> {
   return new Set((await q.query<{ v: string }>("select lower(value::text) v from sales.suppressions where tenant_id = $1", [tenantId])).rows.map((r) => r.v));
 }
@@ -109,7 +114,7 @@ export async function suppressions(q: Queryable, tenantId: string) {
   return (await q.query<{ id: string; value: string; reason: string; created_at: Date }>("select id, value::text, reason, created_at from sales.suppressions where tenant_id = $1 order by created_at desc", [tenantId])).rows
     .map((r) => ({ id: r.id, value: r.value, reason: r.reason, createdAt: r.created_at }));
 }
-export async function addSuppression(q: Queryable, tenantId: string, value: string, reason: string, by: string): Promise<boolean> {
+export async function addSuppression(q: Queryable, tenantId: string, value: string, reason: string, by: string | null): Promise<boolean> {
   return ((await q.query("insert into sales.suppressions(tenant_id, value, reason, added_by) values ($1,$2,$3,$4) on conflict do nothing", [tenantId, value, reason, by])).rowCount ?? 0) > 0;
 }
 export async function removeSuppression(q: Queryable, tenantId: string, id: string): Promise<string | null> {
@@ -199,8 +204,8 @@ export async function reassignOpenLeads(q: Queryable, tenantId: string, from: st
 
 // ---------- Activity ----------
 
-export type ActivityRow = { id: number; leadId: string; userId: string; kind: string; outcome: Outcome | null; notes: string; at: Date; lead?: string; company?: string };
-export async function addActivity(q: Queryable, tenantId: string, a: { leadId: string; userId: string; kind: string; outcome: Outcome | null; notes: string }) {
+export type ActivityRow = { id: number; leadId: string; userId: string | null; kind: string; outcome: Outcome | null; notes: string; at: Date; lead?: string; company?: string };
+export async function addActivity(q: Queryable, tenantId: string, a: { leadId: string; userId: string | null; kind: string; outcome: Outcome | null; notes: string }) {
   await q.query("insert into sales.activities(tenant_id, lead_id, user_id, kind, outcome, notes) values ($1,$2,$3,$4,$5,$6)", [tenantId, a.leadId, a.userId, a.kind, a.outcome, a.notes]);
 }
 export async function activityFor(q: Queryable, tenantId: string, leadId: string, limit = 100): Promise<ActivityRow[]> {
@@ -290,4 +295,17 @@ export async function activityByUser(q: Queryable, tenantId: string, since: Date
     count(*) filter (where outcome is not null)::int tagged, count(*) filter (where outcome = 'interested')::int interested
     from sales.activities where tenant_id = $1 and at >= $2 group by user_id`, [tenantId, since])).rows
     .map((r) => ({ userId: r.user_id, calls: r.calls, meetings: r.meetings, tagged: r.tagged, interested: r.interested }));
+}
+
+/**
+ * The lead a phone number belongs to, for matching a call. Compares the last 10 digits of the revealed number.
+ * The rep's own leads come first, then open leads, then the most recently touched.
+ */
+export async function leadByPhone(q: Queryable, tenantId: string, phone: string, repUserId: string | null): Promise<{ id: string; ownerId: string } | null> {
+  const digits = phone.replace(/\D/g, "").slice(-10);
+  if (digits.length < 7) return null;
+  const r = await q.query<{ id: string; owner_id: string }>(`select l.id, l.owner_id from sales.leads l join sales.contacts c on c.tenant_id = l.tenant_id and c.id = l.contact_id
+    where l.tenant_id = $1 and c.phone is not null and right(regexp_replace(c.phone, '\\D', '', 'g'), 10) = $2
+    order by (l.owner_id = $3) desc nulls last, (l.stage not in ('won','lost')) desc, l.updated_at desc limit 1`, [tenantId, digits, repUserId]);
+  return r.rows[0] ? { id: r.rows[0].id, ownerId: r.rows[0].owner_id } : null;
 }

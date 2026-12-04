@@ -24,7 +24,7 @@ export const APOLLO_SOURCE = "apollo";
 /** What one Apollo credit costs us, in cents. Set from the Apollo order form; used for cost-per-business tracking. */
 export const APOLLO_CREDIT_CENTS = Number(process.env.APOLLO_CREDIT_CENTS ?? 7);
 
-export type HttpResponse = { status: number; headers: { get(name: string): string | null }; text(): Promise<string> };
+export type HttpResponse = { status: number; headers: { get(name: string): string | null }; text(): Promise<string>; arrayBuffer?(): Promise<ArrayBuffer> };
 export type Http = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<HttpResponse>;
 
 const INDUSTRY_TAGS: Record<CompanyFilters["industry"], string[]> = {

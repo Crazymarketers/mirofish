@@ -3,6 +3,8 @@ import { revalidatePath } from "next/cache";
 import * as S from "@/modules/sales";
 import * as AI from "@/modules/ai";
 import { can } from "@/modules/identity/permissions";
+import { disconnectUserConnection } from "@/modules/integrations";
+import { withTenant } from "@/shared/db/tenant";
 import { requireActor, requestMeta } from "@/shared/security/request-context";
 
 /**
@@ -31,6 +33,7 @@ export async function draftFollowUp(i: { leadId: string }) { return act(async (a
 export async function summarizeMeeting(i: { leadId: string; notes: string }) { return act(async (a, m) => lean(await AI.summarizeMeeting(a, m, i))); }
 export async function approveFollowUp(i: { suggestionId: string; subject: string; body: string }) { return act((a, m) => AI.approveFollowUp(a, m, i)); }
 export async function approveSummary(i: Parameters<typeof AI.approveSummary>[2]) { return act((a, m) => AI.approveSummary(a, m, i)); }
+export async function approveCallSummary(i: Parameters<typeof AI.approveCallSummary>[2]) { return act((a, m) => AI.approveCallSummary(a, m, i)); }
 export async function rejectSuggestion(i: { suggestionId: string }) { return act((a, m) => AI.rejectSuggestion(a, m, i)); }
 
 export async function revealContact(i: { contactId: string }) { return act((a, m) => S.revealContact(a, m, i)); }
@@ -69,4 +72,55 @@ export async function openSignalSearch(i: { searchId: string }) {
   if (!r.data) return { ok: false as const, error: "That saved search no longer exists." };
   return { ok: true as const, name: r.data.search.name, why: r.data.search.why, rows: r.data.matches.map((c) => ({ id: c.id, name: c.name, industry: c.industry, city: c.city, staff: c.staff,
     why: c.why, people: c.peopleFound, inList: c.inList || c.isLead, isNew: c.isNew })) };
+// Meetings on the rep's own calendar. Free times are read live; booking, moving and cancelling tell the contact.
+export async function freeTimes(i: { leadId: string; durationMin: number; timeZone: string }) {
+  const a = await actor();
+  if (!a) return { ok: false as const, error: "Only salespeople and the owner can do this." };
+  const r = await S.freeTimes(a, i);
+  return r.ok ? { ok: true as const, slots: r.data.slice(0, 60) } : r;
+}
+export async function bookMeeting(i: Parameters<typeof S.bookMeeting>[2]) { return act((a, m) => S.bookMeeting(a, m, i)); }
+export async function moveMeeting(i: Parameters<typeof S.moveMeeting>[2]) { return act((a, m) => S.moveMeeting(a, m, i)); }
+export async function cancelMeeting(i: { meetingId: string }) { return act((a, m) => S.cancelMeeting(a, m, i)); }
+/** Disconnects the signed-in person's own calendar: the sign-in is revoked where the provider allows it, and wiped. */
+export async function disconnectCalendar(i: { providerKey: string }) {
+  return act(async (a) => {
+    if (!["GoogleCalendar", "Microsoft365"].includes(i.providerKey)) return { ok: false, error: "That isn’t a calendar you can disconnect." };
+    await withTenant({ tenantId: a.tenantId!, userId: a.userId, role: a.role as "sales" }, (q) => disconnectUserConnection(q, a, i.providerKey));
+    return { ok: true, message: "Calendar disconnected. Meetings already booked stay on it.", data: undefined };
+  });
+}
+
+// Email sequences. The rep sees the sending limits and the unsubscribe rule and confirms them before anyone is added.
+export async function sequenceReadiness(i: { leadId: string; sequenceId: string }) { return act((a) => S.sequenceReadiness(a, i)); }
+export async function startSequence(i: { leadId: string; sequenceId: string; confirmed: true }) { return act((a, m) => S.startSequence(a, m, i)); }
+export async function startSequenceForList(i: { listId: string; sequenceId: string; confirmed: true }) { return act((a, m) => S.startSequenceForList(a, m, i)); }
+export async function changeSequence(i: { leadId: string; sequenceId: string; change: "pause" | "resume" | "remove" }) { return act((a, m) => S.changeSequence(a, m, i)); }
+export async function listSequenceReadiness(i: { listId: string; sequenceId: string }) { return act((a) => S.listSequenceReadiness(a, i)); }
+
+// Calls and texts. The module checks the opt-out and do-not-contact lists, the Do Not Call registry, calling hours,
+// credits and carrier registration before anything is dialled or sent.
+export async function startCall(i: { leadId: string }) { return act((a, m) => S.startCall(a, m, i)); }
+export async function hangUp(i: { callId: string }) {
+  const r = await act((a, m) => S.hangUp(a, m, i));
+  // A demo call's transcript is ready at once: put it on the timeline and write its summary now rather than on the next scheduled run.
+  if (r.ok) await afterCall();
+  return r;
+}
+export async function callStatus(i: { callId: string }) {
+  const a = await actor();
+  if (!a) return { ok: false as const, error: "Only salespeople and the owner can do this." };
+  const r = await S.callStatus(a, i.callId);
+  return r.ok ? { ok: true as const, call: r.data } : r;
+}
+export async function callTranscript(i: { callId: string }) { return act((a, m) => S.callTranscript(a, m, i)); }
+export async function sendText(i: { leadId: string; body: string }) { return act((a, m) => S.sendText(a, m, i)); }
+
+async function afterCall() {
+  try {
+    const { dispatchEvents } = await import("@/shared/events/consume");
+    await dispatchEvents(50);
+    await AI.runCallSummaries(3);
+    await dispatchEvents(20);
+  } catch (e) { console.warn(JSON.stringify({ level: "warn", msg: "after-call work deferred to the scheduler", error: (e as Error).message.slice(0, 200) })); }
 }

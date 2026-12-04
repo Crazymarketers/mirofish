@@ -3,6 +3,10 @@ import { revalidatePath } from "next/cache";
 import * as C from "@/modules/business/commands";
 import { can, type Actor, type Permission } from "@/modules/identity/permissions";
 import { requireActor, requestMeta } from "@/shared/security/request-context";
+import * as I from "@/modules/integrations";
+import { asOwner } from "./owner";
+import { ZodError } from "zod";
+import { asActor } from "@/shared/security/guard";
 
 /**
  * Server actions for the owner screens. Each one checks the permission on the server for the actor's own
@@ -30,3 +34,76 @@ export async function requestClosing(i: Parameters<typeof C.requestClosing>[2]) 
 export async function changePlan(i: Parameters<typeof C.changePlan>[2]) { return action("billing.manage", C.changePlan, i); }
 export async function startCheckout(i: Parameters<typeof C.startCheckout>[2]) { return action("billing.manage", C.startCheckout, i); }
 export async function confirmCheckout(i: Parameters<typeof C.confirmCheckout>[2]) { return action("billing.manage", C.confirmCheckout, i); }
+
+// The business's own RingCentral (only shown to owners when RingCentral calling is available). Checked and audited in the module.
+async function phoneSetting(fn: (q: import("@/shared/db/client").Queryable, a: Actor) => Promise<void>, message: string): Promise<C.Result> {
+  const actor = await requireActor("business.read_own", { signIn: "/sign-in" });
+  if (!can(actor, "business.settings", { tenantId: actor.tenantId })) return { ok: false, error: "Only the owner can do this." };
+  try { await asActor(actor, (q) => fn(q, actor)); }
+  catch (e) { return { ok: false, error: e instanceof Error && /isn’t available/.test(e.message) ? e.message + "." : "That wasn’t saved. Try again." }; }
+  revalidatePath("/app/settings");
+  return { ok: true, message };
+}
+export async function setUsesRingCentral(i: { on: boolean }) {
+  return phoneSetting((q, a) => I.phoneLine.setBusinessUses(q, a, !!i.on), i.on ? "Your team can now connect their own RingCentral in Your settings." : "RingCentral calling is off. Your team can’t call from ProveAndLaunch.");
+}
+export async function setRecordingAnnouncement(i: { on: boolean }) {
+  return phoneSetting((q, a) => I.phoneLine.setAnnouncementConfirmed(q, a, !!i.on), i.on ? "Thanks. Recordings and transcripts from RingCentral will now show on your leads." : "We’ll stop bringing in RingCentral recordings and transcripts.");
+}
+
+// Company settings → Connections: the business's own email sequence account. The key goes straight to the server,
+// is checked with the service, stored encrypted for this business only, and is never sent back to the browser.
+export async function connectSequencer(i: { providerKey: string; apiKey: string }): Promise<C.Result> {
+  const actor = await requireActor("business.read_own", { signIn: "/sign-in" });
+  if (!can(actor, "integrations.connect", { tenantId: actor.tenantId })) return { ok: false, error: "Only the owner can do this." };
+  if (typeof i?.providerKey !== "string" || typeof i?.apiKey !== "string") return { ok: false, error: "Paste the API key first.", field: "apiKey" };
+  const r = await I.outreach.connectSequencer(actor, { providerKey: i.providerKey, apiKey: i.apiKey });
+  revalidatePath("/app", "layout");
+  return r.ok ? { ok: true, message: r.message } : r;
+}
+export async function disconnectSequencer(i: { providerKey: string }): Promise<C.Result> {
+  const actor = await requireActor("business.read_own", { signIn: "/sign-in" });
+  if (!can(actor, "integrations.connect", { tenantId: actor.tenantId })) return { ok: false, error: "Only the owner can do this." };
+  try { await asOwner(actor, (q) => I.outreach.disconnectSequencer(q, actor, String(i?.providerKey ?? ""))); }
+  catch (e) { return { ok: false, error: e instanceof Error && /isn’t an email sequence/.test(e.message) ? e.message : "That didn’t go through. Nothing was changed. Try again." }; }
+  revalidatePath("/app", "layout");
+  return { ok: true, message: "Disconnected. The key was deleted here. Delete the webhook in your sequence account too." };
+}
+
+// Company settings → Phone: the business's numbers (billed in credits), call recording, and the carrier texting
+// registration. The voice account belongs to ProveAndLaunch; nothing here names the service that carries the calls.
+async function phone<T>(fn: (actor: Actor) => Promise<T>, done: (v: T) => C.Result): Promise<C.Result> {
+  const actor = await requireActor("business.read_own", { signIn: "/sign-in" });
+  if (!can(actor, "business.settings", { tenantId: actor.tenantId })) return { ok: false, error: "Only the owner can do this." };
+  let r: C.Result;
+  try { r = done(await fn(actor)); }
+  catch (e) {
+    if (e instanceof I.TelephonyRefused) return { ok: false, error: /[.!?]$/.test(e.message) ? e.message : `${e.message}.` };
+    if (e instanceof ZodError) { const i = e.issues[0]; return { ok: false, error: i.message === "Required" ? "Fill this in." : i.message, field: String(i.path[0] ?? "") }; }
+    if (e instanceof I.ProviderUnavailable || e instanceof I.ProviderError) return { ok: false, error: "The phone service didn’t answer. Nothing was bought or charged. Try again in a minute." };
+    console.error(`[phone] ${e instanceof Error ? e.message.slice(0, 200) : "unknown error"}`);
+    return { ok: false, error: "That didn’t go through. Nothing was changed. Try again." };
+  }
+  revalidatePath("/app", "layout");
+  return r;
+}
+export async function searchPhoneNumbers(i: { areaCode: string }) {
+  return phone((a) => asOwner(a, (q) => I.calling.searchNumbers(q, a, { areaCode: String(i?.areaCode ?? "").trim() })),
+    (choices) => ({ ok: true, message: choices.length ? `${choices.length} number${choices.length === 1 ? "" : "s"} found` : "No numbers free in that area code. Try a nearby one.", data: { choices } }));
+}
+export async function buyPhoneNumber(i: { e164: string; credits: number }) {
+  return phone((a) => asOwner(a, (q) => I.calling.buyNumber(q, a, { e164: String(i?.e164 ?? ""), credits: Number(i?.credits) })),
+    (n) => ({ ok: true, message: n.status === "active" ? "Number added. Your team can call from it now." : "Number ordered. It’s ready in a few minutes." }));
+}
+export async function releasePhoneNumber(i: { numberId: string; typed: string }) {
+  return phone((a) => asOwner(a, (q) => I.calling.releaseNumber(q, a, { numberId: String(i?.numberId ?? ""), typed: String(i?.typed ?? "") })),
+    () => ({ ok: true, message: "Number released. It no longer costs credits." }));
+}
+export async function setCallRecording(i: { on: boolean }) {
+  return phone((a) => asOwner(a, (q) => I.calling.setRecordCalls(q, a, i?.on === true)),
+    () => ({ ok: true, message: i?.on === true ? "Calls will be recorded, with the disclosure played first." : "Calls won’t be recorded." }));
+}
+export async function saveTextingRegistration(i: Record<string, unknown>) {
+  return phone((a) => asOwner(a, (q) => I.calling.saveRegistration(q, a, i)),
+    () => ({ ok: true, message: "Saved. We’ll submit it to the carriers and tell you when texting is approved." }));
+}

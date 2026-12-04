@@ -40,9 +40,24 @@ export default async function MyDay() {
       <div className="kpis k4">
         <Link className="kpi btnk" href="/sales/pipeline" style={{ textDecoration: "none" }}><span className="eyebrow">Open leads</span><b>{d.open}</b><span className="delta">{d.byStage.find((s) => s.key === "new")!.count} not contacted yet</span></Link>
         <Link className="kpi btnk" href="/sales/pipeline?view=follow" style={{ textDecoration: "none" }}><span className="eyebrow">Follow-ups due</span><b>{d.dueToday.length}</b><span className={"delta" + (overdue ? " down" : "")}>{overdue ? `${overdue} overdue` : "today"}</span></Link>
-        <div className="kpi"><span className="eyebrow">Calls this month</span><b>{d.calls}</b><span className="delta">{d.meetings} meetings booked</span></div>
+        <div className="kpi"><span className="eyebrow">Calls this month</span><b>{d.calls}</b><span className="delta">{d.meetingsBooked} {d.meetingsBooked === 1 ? "meeting" : "meetings"} booked</span></div>
         <div className="kpi"><span className="eyebrow">Won this month</span><b>{money(d.won.valueCents)}</b><span className="delta">{d.won.count} {d.won.count === 1 ? "deal" : "deals"}</span></div>
       </div>
+
+      {(!empty || d.upcomingMeetings.length > 0) && (
+        <section className="panel" aria-labelledby="p-meet">
+          <div className="panel-h"><h2 className="h2" id="p-meet">Upcoming meetings</h2><span className="small muted">{team ? "Everyone on the team, next 7 days" : "Your next 7 days"}</span></div>
+          {d.upcomingMeetings.length ? (
+            <div className="list">{d.upcomingMeetings.map((m) => (
+              <Link key={m.id} className="li btnli" href={`/sales/leads/${m.leadId}`} style={{ textDecoration: "none", color: "#111" }}>
+                <b className="num" style={{ minWidth: 56 }}>{S.meetingTime(m.startsAt, m.timeZone).replace(/^\w+ /, "")}</b>
+                <span className="grow"><b>{m.lead} · {m.company}</b><small>{m.title} · {S.RESPONSE_LABEL[m.response]}</small></span>
+                <span className="tag lime">Meeting</span>
+              </Link>))}
+            </div>
+          ) : <div className="panel empty" style={{ border: 0 }}><b>No meetings in the next 7 days</b><span className="small muted">Open a lead and pick one of your free times. The invitation goes out with a video link.</span></div>}
+        </section>
+      )}
 
       {(hot.length > 0 || drafts.length > 0 || !empty) && (
         <div className="split">

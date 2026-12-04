@@ -118,6 +118,30 @@ Privacy, suppression (Treg also answers 451 for people on its opt-out list; noth
 
 Adapter built, switched off (TREG_ADAPTER=off). Blocked on the vendor review, a live check (needs the owner's OK to spend), and super admin sign-off
 
+Saleshandy
+
+Email sequences (each business's own account; platform account optional)
+
+Enrolment status and event times only; prospects linked by email fingerprint, no message text
+
+Own key: the business's own account and terms. Lending the platform account: not confirmed (public terms updated 2026-05-05 silent on API/resale); get written confirmation first
+
+CAN-SPAM (unsubscribe enforced, address confirmed by rep), SPF/DKIM/DMARC per business domain, sending limits shown, suppression
+
+Adapter built, switched off (SALESHANDY_ADAPTER=off). Checklist: /mnt/project-files/saleshandy/go-live-checklist.md
+
+Telnyx
+
+Calls (browser click-to-call), recordings, transcripts, business numbers, texts (platform account; each business gets its own numbers)
+
+Call and text records per business; recordings, transcripts and text bodies encrypted with a key derived per business; Do Not Call list as fingerprints only
+
+Not confirmed. Platform account, used to carry each business's calls and texts on its own numbers. Confirm the Telnyx terms allow this (resale of voice and messaging to our businesses) and record the 10DLC fees we pass on
+
+TCPA (rep-placed calls only, no autodialer), recording disclosure before every recorded call, national DNC (fresh within 31 days) and suppression list, calling hours 8am to 9pm in the lead's time zone, A2P 10DLC before any text, STOP honoured on every message
+
+Adapter built, switched off (TELNYX_ADAPTER=off). Checklist: /mnt/project-files/telnyx/go-live-checklist.md
+
 RingCentral (or other)
 
 Calls, recording, transcripts
@@ -130,6 +154,30 @@ TCPA, recording consent, DNC
 
 Under consideration
 
+Google Calendar (each person's own)
+
+Free times, booking with a video link, two-way sync
+
+Only meetings we booked (time, title, join link, response); busy times are never stored; refresh token encrypted per person
+
+No caching of calendar data beyond our own meetings; Google API Services User Data Policy, no use for ads or model training
+
+Sensitive-scope verification (calendar.freebusy, calendar.events.owned); invite only contacts not opted out
+
+Built, flagged off (GOOGLE_CALENDAR_ADAPTER)
+
+Microsoft 365 (each person's own)
+
+Free times, booking with a Teams link, two-way sync
+
+Only meetings we booked; busy times never stored; refresh token encrypted per person
+
+No caching beyond our own meetings; Microsoft APIs Terms of Use
+
+Calendars.ReadWrite (delegated); publisher verification recommended; invite only contacts not opted out
+
+Built, flagged off (MICROSOFT_CALENDAR_ADAPTER)
+
 Stripe
 
 Payments
@@ -141,6 +189,18 @@ Yes
 PCI (handled by Stripe)
 
 Planned
+
+RingCentral
+
+Calling for businesses that already use RingCentral. Each salesperson signs in to their own RingCentral (OAuth with PKCE); click-to-call by RingOut; call events by webhook; call log, recordings and RingSense transcripts where the business's plan includes them
+
+Per salesperson: OAuth tokens encrypted per business and per person; their RingCentral numbers; the call-events subscription. Per call: time, length, direction and the lead it matched (by phone number). Recordings stay in RingCentral (only a reference is kept and played back with the rep's own sign-in). Transcript text from RingSense only when licensed. Click-to-call numbers kept only as a keyed fingerprint for 15 minutes
+
+No resale question: it's the business's own RingCentral account and their own call data. RingCentral's API terms and app review still to be read and passed before go-live (production app approval is RingCentral's "graduation")
+
+Recording consent: owner confirms RingCentral's automatic recording announcement is on before any recording or transcript is taken in (consent_source "provider_announcement"). Opt-out list checked before every click-to-call. Calling hours and do-not-call via the shared calling module
+
+Built 2026-12-04, switched off (RINGCENTRAL_ADAPTER). Owner turns it on per business
 
 Meta, Google Ads
 

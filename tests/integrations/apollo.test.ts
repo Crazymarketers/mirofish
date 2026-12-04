@@ -536,7 +536,7 @@ describe("Apollo on the super admin console", () => {
 
   it("runs scheduled work: a sync for each live provider and cache retention, retried later on failure", async () => {
     await db("update integrations.jobs set status = 'done' where status = 'queued'");
-    expect(await runScheduled()).toEqual({ done: 2, failed: 0 });
+    expect(await runScheduled()).toMatchObject({ done: 2, failed: 0 });
     expect(hits("/usage_stats/credit_usage_stats")).toBe(1);
 
     fail("/usage_stats/credit_usage_stats", { status: 401 });
