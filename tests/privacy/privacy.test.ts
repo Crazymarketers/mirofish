@@ -17,7 +17,7 @@ const credits = async (t: string) => (await db<{ b: number }>("select coalesce(s
 const KWAME = "kwame@ironbridge.example"; // a mock person no other test file reveals, so the shared list doesn't leak into them
 
 let a: string, b: string, c: string;
-let admin: Actor, ownerA: Actor, repA: Actor, cmoA: Actor, ownerB: Actor, repB: Actor, repC: Actor;
+let admin: Actor, ownerA: Actor, repA: Actor, mktA: Actor, ownerB: Actor, repB: Actor, repC: Actor;
 
 async function business(label: string) {
   const id = await makeTenant(`${label} ${randomUUID().slice(0, 4)}`);
@@ -57,7 +57,7 @@ beforeAll(async () => {
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
   ownerA = { userId: await makeUser(a, "owner"), tenantId: a, role: "owner" };
   repA = { userId: await makeUser(a, "sales"), tenantId: a, role: "sales" };
-  cmoA = { userId: await makeUser(a, "cmo"), tenantId: a, role: "cmo" };
+  mktA = { userId: await makeUser(a, "marketing_lead"), tenantId: a, role: "marketing_lead" };
   ownerB = { userId: await makeUser(b, "owner"), tenantId: b, role: "owner" };
   repB = { userId: await makeUser(b, "sales"), tenantId: b, role: "sales" };
   repC = { userId: await makeUser(c, "sales"), tenantId: c, role: "sales" };
@@ -80,7 +80,7 @@ describe("who someone is, without keeping who they are", () => {
 
 describe("permissions (server side)", () => {
   it("keeps the shared list and deletion work to the super admin", async () => {
-    for (const who of [ownerA, repA, cmoA]) {
+    for (const who of [ownerA, repA, mktA]) {
       await expect(P.optOutList(who)).rejects.toBeInstanceOf(ForbiddenError);
       await expect(P.deletionRequests(who)).rejects.toBeInstanceOf(ForbiddenError);
       await expect(P.addOptOut(who, meta, { value: "x@y.example", note: "" })).rejects.toBeInstanceOf(ForbiddenError);
@@ -93,9 +93,9 @@ describe("permissions (server side)", () => {
 
   it("lets only the owner pass on a deletion request, and only salespeople and the owner mark an opt-out", async () => {
     await expect(P.requestDeletion(repA, meta, { email: "x@y.example", note: "" })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(P.requestDeletion(cmoA, meta, { email: "x@y.example", note: "" })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(P.requestDeletion(mktA, meta, { email: "x@y.example", note: "" })).rejects.toBeInstanceOf(ForbiddenError);
     await expect(P.myDeletionRequests(repA)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.markOptedOut(cmoA, meta, { leadId: randomUUID() })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.markOptedOut(mktA, meta, { leadId: randomUUID() })).rejects.toBeInstanceOf(ForbiddenError);
     await expect(P.addOptOut(admin, meta, { value: "x@y.example", note: "" })).resolves.toMatchObject({ ok: true });
   });
 });

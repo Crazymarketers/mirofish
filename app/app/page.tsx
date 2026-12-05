@@ -4,6 +4,8 @@ import { dashboard } from "@/modules/business/overview";
 import { dayLong, dayMonth, num, when } from "@/shared/format";
 import { asOwner, ownerPage } from "./owner";
 import { OwnerOnly } from "@/components/business/OwnerOnly";
+import { OwnerLearningCard } from "@/components/learning/OwnerLearningCard";
+import { ownerCard } from "@/modules/learning/view";
 
 export const metadata: Metadata = { title: "Dashboard" };
 const STAGES = ["New", "Contacted", "Meeting", "Proposal", "Won"];
@@ -28,6 +30,8 @@ export default async function Dashboard() {
   ].slice(0, 5);
   const lede = fresh ? "Four things and you’re selling." : todo.length ? `${todo.length} ${todo.length === 1 ? "thing needs" : "things need"} you.` : "Everything is on track.";
   const graceEnds = d.standing.state === "grace" ? d.standing.graceEndsAt : null;
+  // The learning card is a summary; if it can't load, the rest of the dashboard still shows.
+  const learning = await ownerCard(actor).catch((e: Error) => { console.error(JSON.stringify({ level: "error", msg: "owner learning card failed", error: e.message.slice(0, 200) })); return null; });
 
   return (
     <>
@@ -50,6 +54,7 @@ export default async function Dashboard() {
             ))}
           </section>
           <NoDeals />
+          {learning?.ok && <OwnerLearningCard c={learning.data} />}
         </>
       ) : (
         <>
@@ -73,6 +78,7 @@ export default async function Dashboard() {
               <div className="pad stack">{STAGES.map((s) => <div key={s} className="hbar"><span>{s}</span><div className="bar"><span style={{ width: "0%" }} /></div><span className="num">$0</span></div>)}</div>
             </section>
           </div>
+          {learning?.ok && <OwnerLearningCard c={learning.data} />}
           <section className="panel">
             <div className="panel-h"><h2 className="h2">Team activity</h2><Link className="btn ghost sm" href="/app/activity">View activity</Link></div>
             <div className="list">

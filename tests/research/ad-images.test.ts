@@ -5,7 +5,7 @@ import { MAX_IMAGE_BYTES, BUSINESS_IMAGE_QUOTA, readAdImage, sniffImage } from "
 import { ForbiddenError } from "@/modules/identity/errors";
 import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform, withSystem } from "@/shared/db/tenant";
-import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
+import { PLATFORM_ACTOR, acceptDisclaimer, makeTenant, makeUser } from "../helpers/fixtures";
 
 const meta = { ip: "203.0.113.7", userAgent: "vitest" };
 const db = <T = Record<string, unknown>>(sql: string, args: unknown[] = []) => withPlatform(PLATFORM_ACTOR, async (q) => (await q.query(sql, args)).rows as T[]);
@@ -34,9 +34,10 @@ async function business(label: string) {
 beforeAll(async () => {
   const t = await business("Ads Co"), o = await business("Other Co");
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  cmo = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   other = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
+  await acceptDisclaimer(owner, cmo, other);
 });
 afterEach(() => { delete (globalThis as { __adImagesBucket?: unknown }).__adImagesBucket; });
 

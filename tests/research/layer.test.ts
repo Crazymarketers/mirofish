@@ -14,7 +14,7 @@ import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
 import { publish } from "@/shared/events/outbox";
 import { dispatchEvents } from "@/shared/events/consume";
-import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
+import { PLATFORM_ACTOR, acceptDisclaimer, makeTenant, makeUser } from "../helpers/fixtures";
 
 /**
  * The shared research layer: evidence, personas, focus group approval, the run protocol, claim tracing, cost control,
@@ -96,11 +96,12 @@ async function runToEnd(actor: Actor, id: string) {
 beforeAll(async () => {
   t = await business("Layer Co");
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  cmo = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   o = await business("Other Co");
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
+  await acceptDisclaimer(owner, cmo, otherOwner);
 });
 beforeEach(async () => {
   clock = { t: Date.now() };
@@ -142,6 +143,7 @@ describe("1. evidence before each run", () => {
     setEvidenceSourcesForTests(null);
     const biz = await business("History Co");
     const bizOwner: Actor = { userId: await makeUser(biz, "owner"), tenantId: biz, role: "owner" };
+    await acceptDisclaimer(bizOwner);
     await seedSales(biz, bizOwner.userId);
     const id = await prepared(bizOwner);
     const ev = ok(await Research.evidenceFor(bizOwner, id));
@@ -158,6 +160,7 @@ describe("2. evidence-backed personas, stored per business and reused", () => {
   it("drafts personas with role, demographics, income, needs, habits, objections and the evidence behind them", async () => {
     const biz = await business("Persona Co");
     const bizOwner: Actor = { userId: await makeUser(biz, "owner"), tenantId: biz, role: "owner" };
+    await acceptDisclaimer(bizOwner);
     await seedSales(biz, bizOwner.userId);
     const id = await prepared(bizOwner);
     const g = ok(await Research.focusGroupFor(bizOwner, id));
@@ -178,6 +181,7 @@ describe("2. evidence-backed personas, stored per business and reused", () => {
   it("reuses the business's library personas for the same segment instead of drafting duplicates", async () => {
     const biz = await business("Reuse Co");
     const bizOwner: Actor = { userId: await makeUser(biz, "owner"), tenantId: biz, role: "owner" };
+    await acceptDisclaimer(bizOwner);
     const a = ok(await Research.focusGroupFor(bizOwner, await prepared(bizOwner))).personas.map((p) => p.id);
     const b = ok(await Research.focusGroupFor(bizOwner, await prepared(bizOwner))).personas.map((p) => p.id);
     expect(new Set(b)).toEqual(new Set(a));
@@ -231,6 +235,7 @@ describe("3. focus group approval: nothing runs without it", () => {
     const small = await business("Starter Co");
     await db("update identity.tenants set plan_key = 'starter' where id = $1", [small]);
     const smallOwner: Actor = { userId: await makeUser(small, "owner"), tenantId: small, role: "owner" };
+    await acceptDisclaimer(smallOwner);
     const big = await prepared(smallOwner, { ...INPUT, inputs: { ...INPUT.inputs, personaCount: 40 } });
     expect(ok(await Research.focusGroupFor(smallOwner, big)).personas).toHaveLength(20);
     expect(ok(await Research.focusGroupFor(smallOwner, big)).limits.planMax).toBe(20);
@@ -401,12 +406,14 @@ describe("7. cost control", () => {
   it("refuses a run the business can't afford, and rounds beyond the plan", async () => {
     const poor = await business("Poor Co", 1);
     const poorOwner: Actor = { userId: await makeUser(poor, "owner"), tenantId: poor, role: "owner" };
+    await acceptDisclaimer(poorOwner);
     const id = await approved(poorOwner);
     const est = ok(await Research.estimateCost(poorOwner, id));
     expect(err(await Research.run(poorOwner, meta, id, { acceptedEstimateId: est.estimateId }))).toMatch(/enough/);
     const starter = await business("Rounds Co");
     await db("update identity.tenants set plan_key = 'starter' where id = $1", [starter]);
     const sOwner: Actor = { userId: await makeUser(starter, "owner"), tenantId: starter, role: "owner" };
+    await acceptDisclaimer(sOwner);
     const r = await approved(sOwner, { ...INPUT, inputs: { ...INPUT.inputs, rounds: 4 } });
     expect(err(await Research.estimateCost(sOwner, r))).toMatch(/up to 2 discussion rounds/);
   });
@@ -473,6 +480,7 @@ describe("9. Learning feedback into personas", () => {
   it("stores what real customers said and folds it into that segment's personas on the next prepare", async () => {
     const biz = await business("Feedback Co");
     const bizOwner: Actor = { userId: await makeUser(biz, "owner"), tenantId: biz, role: "owner" };
+    await acceptDisclaimer(bizOwner);
     const first = await prepared(bizOwner);
     const ownerPersonas = ok(await Research.focusGroupFor(bizOwner, first)).personas.filter((p) => p.groupName === "Practice owner");
     await withTenant({ tenantId: biz, userId: bizOwner.userId, role: "owner" }, (q) => publish(q, { type: "learning.grounding_updated",

@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assertCan, type Actor, type Permission } from "@/modules/identity/permissions";
+import { onApproved } from "@/modules/marketing";
 import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
 import * as Ledger from "@/modules/billing/ledger";
 import { priceBook } from "@/modules/admin/console";
@@ -13,6 +14,7 @@ import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import { registerConsumer } from "@/shared/events/consume";
+import { assertCurrentConsent, ConsentRequired } from "@/modules/disclaimer";
 import { EngineNotFound, type EngineRef } from "./contract";
 import { engineByKey, engineFor } from "./engine";
 import "./ad-test"; // registers the Ad test profile with the shared layer
@@ -21,7 +23,7 @@ import { gather } from "./evidence";
 import { personaWriter, segmentsFor, spread, withGrounding, type StoredEvidence } from "./personas";
 import { groupsFor, panelProblem, profileFor, protocolFor, type PlanShape } from "./profiles";
 import { checkTranscript, traceClaims } from "./protocol";
-import { compare, predictionOf, type Prediction } from "./validation";
+import { compare, predictionOf } from "./validation";
 import * as R from "./repo";
 import * as L from "./layer-repo";
 import {
@@ -44,6 +46,7 @@ import {
  *   row-level security. Nothing from one business is ever read for another's run.
  * - Engines are only called by the background job, never while a request waits; their answers are checked before
  *   anything is stored, their error text is never shown, and which engine ran is only shown in the super admin console.
+ * - Preparing, creating or running an experiment needs the person's acceptance of the current AI simulation disclaimer (modules/disclaimer).
  */
 export * from "./types";
 export { registerModelProfile, type ModelProfile, type PlanShape, type WorkEstimate } from "./profiles";
@@ -91,7 +94,7 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>, perm: Per
   assertCan(actor, perm, { tenantId: actor.tenantId });
   const tenantId = actor.tenantId!;
   try {
-    return await withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => fn({ q, tenantId, userId: actor.userId, actor }));
+    return await withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" }, (q) => fn({ q, tenantId, userId: actor.userId, actor }));
   } catch (e) {
     if (e instanceof Refusal) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) {
@@ -100,6 +103,8 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>, perm: Per
       return { ok: false, error: msg, field: i?.path.join(".") || undefined };
     }
     if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
+    // field "consent": the screen sends the person to read and accept the AI simulation disclaimer.
+    if (e instanceof ConsentRequired) return { ok: false, error: e.message, field: "consent" };
     throw e;
   }
 }
@@ -116,6 +121,7 @@ const settings = () => asPlatform((q) => researchSettings(q));
 export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof CreateExperimentSchema>): Promise<Result<{ experimentId: string }>> {
   return tx(actor, async (c) => {
     const p = CreateExperimentSchema.parse(input);
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     await writable(c);
     if ((await R.createdSince(c.q, c.tenantId, new Date(Date.now() - 3600_000))) >= HOURLY_LIMIT)
       refuse(`Your business has set up ${HOURLY_LIMIT} experiments in the last hour. Try again later.`);
@@ -165,6 +171,7 @@ export async function prepare(actor: Actor, meta: Meta, experimentId: string): P
     const e = await mustGet(c, experimentId, true);
     if (e.status !== "draft" && !(e.status === "failed" && !e.startedAt) && e.status !== "awaiting_approval")
       refuse(e.status === "preparing" ? "This experiment is already being prepared." : "This experiment has already been run. Copy it to prepare it again.");
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     await writable(c);
     const fee = s.prepareFeeCredits;
     if (fee > 0) {
@@ -444,6 +451,7 @@ export async function run(actor: Actor, meta: Meta, experimentId: string, accept
     const e = await mustGet(c, experimentId, true);
     if (isActive(e.status)) refuse("This experiment is already running.");
     if (e.status === "complete") refuse("This experiment has already finished. Copy it to run it again.");
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     if (e.status === "draft" || e.status === "preparing") refuse("Prepare the experiment and approve its focus group first.");
     const g = await L.focusGroup(c.q, c.tenantId, e.id);
     if (!g || g.status !== "approved") refuse("Nothing runs until the focus group is approved.");
@@ -456,7 +464,7 @@ export async function run(actor: Actor, meta: Meta, experimentId: string, accept
       await L.saveEstimate(c.q, c.tenantId, e.id, est);
       refuse(`The cost has changed. This run will cost up to ${est.credits} credits. Check it and run again.`);
     }
-    // The Marketing department's budget gate plugs in here once that module lands (PR 37): marketing.checkRunBudget(q, actor,
+    // The Marketing department's budget gate plugs in here (the Marketing thread wires it): marketing.checkRunBudget(q, actor,
     // est.credits, { approvalId }); over budget → marketing.submitForApproval and stop; after the hold,
     // marketing.recordResearchSpend (negative credits on refunds). Members may run; only over-budget runs need a lead.
     if ((await Ledger.balance(c.q, c.tenantId)) < est.credits) refuse(`This run needs up to ${est.credits} credits and your business doesn’t have enough. Top up and try again.`);
@@ -509,18 +517,103 @@ export async function buyerProfileFor(q: Queryable, experimentId: string): Promi
   return r.rows[0]?.p ?? null;
 }
 
-/** For other modules: a complete experiment's result as the business sees it, inside the caller's transaction. */
-export async function resultForTenant(q: Queryable, experimentId: string): Promise<BusinessResult | null> {
-  if (!R.isId(experimentId)) return null;
-  const r = await q.query<{ result: ResearchResult | null }>("select result from research.experiments where id = $1 and tenant_id = app.current_tenant() and status = 'complete'", [experimentId]);
-  return r.rows[0]?.result ? businessView(r.rows[0].result) : null;
+// ---------- The hand-off to sales and learning ----------
+
+const NO_BUYERS = "This experiment found no buyers to send to sales.";
+
+/**
+ * "Send buyer profile to sales": the marketing lead (or owner) approves the experiment's buyer profile for sales. Publishes
+ * research.buyer_profile.approved with the profile and playbook seeds; the sales module builds a draft list from it.
+ * Audited, and refused once already sent.
+ */
+export async function sendBuyerProfile(actor: Actor, meta: Meta, experimentId: string): Promise<Result<{ experimentId: string }>> {
+  assertCan(actor, "marketing.approve", { tenantId: actor.tenantId });
+  try {
+    return await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, async (q) => {
+      await sendBuyerProfileIn(q, actor, experimentId, meta);
+      return ok({ experimentId }, "Buyer profile sent to sales. A draft buyer list will be ready to review shortly.");
+    });
+  } catch (e) {
+    if (e instanceof Refusal) return { ok: false, error: e.message };
+    if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
+    throw e;
+  }
 }
 
-/** For the Learning module: the saved prediction of a complete experiment (calibration store), inside the caller's transaction. */
-export async function predictionFor(q: Queryable, experimentId: string): Promise<(Prediction & { predictionId: string }) | null> {
+/**
+ * The same inside the caller's transaction, for the marketing approvals inbox when a lead approves a member's request.
+ * The caller has checked marketing.approve; the experiment must belong to the caller's business (RLS and tenant check).
+ */
+export async function sendBuyerProfileIn(q: Queryable, actor: Actor, experimentId: string, meta: Meta = { ip: "", userAgent: "" }): Promise<void> {
+  assertCan(actor, "marketing.approve", { tenantId: actor.tenantId });
+  const tenantId = actor.tenantId!;
+  const e = (await R.get(q, tenantId, experimentId, true)) ?? refuse(NOT_FOUND);
+  if (e.status !== "complete" || !e.result) refuse("This experiment hasn’t finished yet, so there’s no buyer profile to send.");
+  const p = e.result!.buyerProfile as ResearchResult["buyerProfile"] | null;
+  if (!p || !p.jobTitles?.length) refuse(NO_BUYERS);
+  const sent = (await q.query<{ at: Date | null }>("select sent_to_sales_at at from research.experiments where tenant_id = $1 and id = $2", [tenantId, e.id])).rows[0]?.at;
+  if (sent) refuse("This buyer profile has already been sent to sales.");
+  await assertWritable(q, tenantId, actor.role === "owner" ? "owner" : "team");
+  await q.query("update research.experiments set sent_to_sales_at = now(), sent_to_sales_by = $3 where tenant_id = $1 and id = $2", [tenantId, e.id, actor.userId]);
+  const r = e.result!;
+  await publish(q, { type: "research.buyer_profile.approved", payload: {
+    experimentId: e.id, modelType: e.modelType,
+    profile: { industries: p!.industries, companySize: p!.companySize, locations: p!.locations, jobTitles: p!.jobTitles, signals: p!.signals.map((s) => ({ kind: s.kind, detail: s.detail })) },
+    playbook: {
+      objections: r.objections.slice(0, 8).map((o) => ({ label: o.label, detail: o.detail })),
+      recommendations: r.recommendations.slice(0, 6).map((x) => ({ change: x.change, why: x.why })),
+    },
+  } });
+  await audit(q, { action: "research.buyer_profile_sent", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent,
+    metadata: { modelType: e.modelType, industries: p!.industries.length, titles: p!.jobTitles.length } });
+}
+
+/** Whether the "Send buyer profile to sales" button should show: finished, has buyers, not sent yet. */
+export function hasBuyerProfile(actor: Actor, experimentId: string): Promise<Result<{ sendable: boolean; sent: boolean }>> {
+  return tx(actor, async (c) => {
+    const e = await mustGet(c, experimentId);
+    const sent = !!(await c.q.query<{ at: Date | null }>("select sent_to_sales_at at from research.experiments where tenant_id = $1 and id = $2", [c.tenantId, e.id])).rows[0]?.at;
+    const p = e.result?.buyerProfile as ResearchResult["buyerProfile"] | null | undefined;
+    return ok({ sendable: e.status === "complete" && !!p?.jobTitles?.length && !sent, sent });
+  });
+}
+
+/** What learning compares with reality. Read in the caller's transaction (RLS decides); null unless complete. */
+export type Prediction = {
+  experimentId: string; modelType: ModelType; predictionId: string | null;
+  topObjections: { label: string; rank: number; share: number }[];
+  bestSegments: string[];
+  optionScores: { label: string; score: number }[];
+};
+export async function predictionFor(q: Queryable, experimentId: string): Promise<Prediction | null> {
   if (!R.isId(experimentId)) return null;
-  const p = await L.predictionRow(q, experimentId);
-  return p ? { ...p.prediction, predictionId: p.id } : null;
+  const e = (await q.query<{ model_type: ModelType; result: ResearchResult }>(
+    "select model_type, result from research.experiments where id = $1 and tenant_id = app.current_tenant() and status = 'complete'", [experimentId])).rows[0];
+  if (!e) return null;
+  // The calibration store holds what was predicted when the run finished; older runs (before the store) fall back to the result.
+  const stored = await L.predictionRow(q, experimentId);
+  const p = stored?.prediction ?? predictionOf(e.model_type, e.result);
+  return {
+    experimentId, modelType: e.model_type, predictionId: stored?.id ?? null,
+    topObjections: p.topObjections, bestSegments: p.bestSegments, optionScores: p.optionScores,
+  };
+}
+
+/** The business view of a complete result, for another module in the caller's transaction (ad drafts). */
+export async function resultForTenant(q: Queryable, experimentId: string): Promise<BusinessResult | null> {
+  if (!R.isId(experimentId)) return null;
+  const r = (await q.query<{ result: ResearchResult }>(
+    "select result from research.experiments where id = $1 and tenant_id = app.current_tenant() and status = 'complete'", [experimentId])).rows[0];
+  return r ? businessView(r.result) : null;
+}
+
+/** Platform only: which engine (and pinned commit) ran each experiment, for the console's accuracy per engine. */
+export async function enginesForConsole(q: Queryable, experimentIds: string[]): Promise<Map<string, { engine: string; version: string }>> {
+  const ids = experimentIds.filter(R.isId);
+  if (!ids.length) return new Map();
+  const rows = (await q.query<{ id: string; engine: string | null; version: string | null }>(
+    "select id, engine_key engine, result->'runMetadata'->>'engineCommit' version from research.experiments where id = any($1::uuid[]) and app.is_platform()", [ids])).rows;
+  return new Map(rows.map((r) => [r.id, { engine: r.engine ?? "unknown", version: r.version ?? "unknown" }]));
 }
 
 /** Super admin console only: which engine ran an experiment, with the full run metadata and the credits. */
@@ -759,3 +852,9 @@ export async function runResearchJobs(max = 10): Promise<{ done: number; failed:
   }
   return { done, failed };
 }
+
+// A member's buyer profile reaches sales once a marketing lead (or the owner) approves it in the approvals inbox.
+// Runs inside the decision's transaction, as the person who decided.
+onApproved("buyer_profile", async (q, a, decider) => {
+  if (a.experimentId) await sendBuyerProfileIn(q, decider, a.experimentId);
+});

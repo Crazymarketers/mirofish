@@ -1,7 +1,22 @@
 import { ForbiddenError } from "./errors";
 export { ForbiddenError } from "./errors";
 
-export type Role = "super_admin" | "owner" | "cmo" | "sales";
+/** Roles inside a business. The CMO role was replaced by the Marketing department (migration 0034). */
+export const BUSINESS_ROLES = ["owner", "marketing_lead", "marketing_member", "sales"] as const;
+export type BusinessRole = (typeof BUSINESS_ROLES)[number];
+export type Role = "super_admin" | BusinessRole;
+/** The Marketing department: leads approve what leaves marketing; members submit. */
+export const MARKETING_ROLES = ["marketing_lead", "marketing_member"] as const;
+export type MarketingRole = (typeof MARKETING_ROLES)[number];
+
+export const isMarketing = (role: Role | string | null | undefined): role is MarketingRole => role === "marketing_lead" || role === "marketing_member";
+export const isMarketingLead = (role: Role | string | null | undefined): boolean => role === "marketing_lead";
+
+const LABELS: Record<Role, string> = { super_admin: "Platform staff", owner: "Owner", marketing_lead: "Marketing lead", marketing_member: "Marketing member", sales: "Sales" };
+/** How screens name a role. */
+export function roleLabel(role: Role | string): string {
+  return LABELS[role as Role] ?? "Team member";
+}
 export type Actor = { userId: string; tenantId: string | null; role: Role };
 
 const RULES = {
@@ -11,16 +26,32 @@ const RULES = {
   "plans.manage": ["super_admin"],
   "audit.read_all": ["super_admin"],
   "privacy.manage": ["super_admin"],
-  "business.read_own": ["owner", "cmo", "sales"],
+  "business.read_own": ["owner", "marketing_lead", "marketing_member", "sales"],
   "business.settings": ["owner"],
   "billing.manage": ["owner"],
   "team.manage": ["owner"],
   "audit.read_own": ["owner"],
   "integrations.connect": ["owner"],
   "sales.workspace": ["owner", "sales"],
-  "research.workspace": ["owner", "cmo"],
-  /** Edit and approve a focus group, accept a cost estimate and start a run (shared research layer). */
-  "research.approve": ["owner", "cmo"],
+  // Marketing department. Sales never sees research, campaigns or approvals.
+  "research.workspace": ["owner", "marketing_lead", "marketing_member"],
+  "marketing.workspace": ["owner", "marketing_lead", "marketing_member"],
+  /** Send work that leaves marketing (ad copy, buyer profiles, campaign drafts, paid rounds) for approval. */
+  "marketing.submit": ["marketing_lead", "marketing_member"],
+  /** Approve, reject with a note, or edit and approve. Nobody decides their own submission (modules/marketing). */
+  "marketing.approve": ["owner", "marketing_lead"],
+  /** Edit and approve a research focus group before it runs (shared research layer). Never a marketing member. */
+  "research.approve": ["owner", "marketing_lead"],
+  "marketing.budget.read": ["owner", "marketing_lead", "marketing_member"],
+  "marketing.budget.set": ["owner"],
+  /** Aggregated sales outcomes only, never individual calls, emails, texts or recordings. */
+  "marketing.insight": ["owner", "marketing_lead", "marketing_member"],
+  /** Record a real-world signal on the Learning screen. */
+  "learning.record_signal": ["owner", "marketing_lead"],
+  /** Approved playbooks and buyer lists, shared with sales. */
+  "playbooks.read": ["owner", "marketing_lead", "marketing_member", "sales"],
+  /** Revenue influenced by research, credits spent and return. */
+  "research.owner_summary": ["owner"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof RULES;
@@ -44,8 +75,8 @@ type Assignable = Exclude<Role, never>;
 export type AssignResult = { ok: true } | { ok: false; reason: string };
 
 /**
- * Role rules from the brief: nobody changes their own role, only owners assign CMO or Sales
- * (in their own business), only the super admin assigns owners, and a business keeps one owner.
+ * Role rules from the brief: nobody changes their own role, only owners assign marketing and sales roles
+ * (in their own business, several marketing leads allowed), only the super admin assigns owners, and a business keeps one owner.
  * `ownersLeft` is the number of owners the business has now.
  */
 export function canAssignRole(

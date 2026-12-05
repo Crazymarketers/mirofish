@@ -27,6 +27,7 @@ export async function withdrawInvite(i: Parameters<typeof C.withdrawInvite>[2]) 
 export async function removeMember(i: Parameters<typeof C.removeMember>[2]) { return action("team.manage", C.removeMember, i); }
 export async function restoreMember(i: Parameters<typeof C.restoreMember>[2]) { return action("team.manage", C.restoreMember, i); }
 export async function resetAccess(i: Parameters<typeof C.resetAccess>[2]) { return action("team.manage", C.resetAccess, i); }
+export async function changeRole(i: Parameters<typeof C.changeRole>[2]) { return action("team.manage", C.changeRole, i); }
 export async function saveSettings(i: Parameters<typeof C.saveSettings>[2]) { return action("business.settings", C.saveSettings, i); }
 export async function setRequireMfa(i: Parameters<typeof C.setRequireMfa>[2]) { return action("business.settings", C.setRequireMfa, i); }
 export async function exportData(i: Parameters<typeof C.exportData>[2]) { return action("business.settings", C.exportData, i); }
