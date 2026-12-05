@@ -36,7 +36,7 @@ describe("audit log", () => {
     const marker = "test.rollback_" + Math.floor(Math.random() * 1e9);
     await expect(withTenant(ctxA(), async (q) => {
       await audit(q, { action: marker });
-      await publish(q, { type: "user.role_changed", payload: { userId: "u", from: "sales", to: "cmo" } });
+      await publish(q, { type: "user.role_changed", payload: { userId: "u", from: "sales", to: "marketing_lead" } });
       throw new Error("boom");
     })).rejects.toThrow("boom");
     const n = await withPlatform(PLATFORM_ACTOR, async (q) =>

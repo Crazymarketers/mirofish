@@ -3,6 +3,7 @@ import { z } from "zod";
 import { assertCan, type Actor } from "@/modules/identity/permissions";
 import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
 import { resultForTenant } from "@/modules/research";
+import { registerApprovalSource } from "@/modules/marketing";
 import { withTenant } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
@@ -29,7 +30,7 @@ type Ctx = { q: Queryable; tenantId: string; userId: string; role: Actor["role"]
 async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>): Promise<Result<T>> {
   assertCan(actor, "research.workspace", { tenantId: actor.tenantId });
   try {
-    return await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => fn({ q, tenantId: actor.tenantId!, userId: actor.userId, role: actor.role }));
+    return await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, (q) => fn({ q, tenantId: actor.tenantId!, userId: actor.userId, role: actor.role }));
   } catch (e) {
     if (e instanceof Refusal) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
@@ -103,3 +104,6 @@ async function applyDecision(q: Queryable, e: DeliveredEvent<"marketing.approval
 }
 
 registerConsumer({ name: APPROVALS_CONSUMER, types: ["marketing.approval_decided"], handle: (q, e) => applyDecision(q, e as DeliveredEvent<"marketing.approval_decided">) });
+
+// The approvals inbox reads the current copy of a draft from here (marketing never reads ads tables).
+registerApprovalSource("ads", { load: async (q, id) => { const d = await draftForApproval(q, id); return d ? { headline: d.headline, body: d.body } : null; } });

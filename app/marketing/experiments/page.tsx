@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import * as Research from "@/modules/research";
 import { RESEARCH_MODELS } from "@/modules/research/models";
-import { requireActor } from "@/shared/security/request-context";
+import { researchPage } from "@/app/marketing/page-guard";
 import { Library } from "./Library";
 
 export const metadata: Metadata = { title: "Experiments" };
@@ -11,7 +11,7 @@ const STATUS_FILTERS: [string, string][] = [["", "Any status"], ["complete", "Co
 
 /** The experiment library: search, filter by model and status, compare two or three side by side. */
 export default async function Experiments({ searchParams }: PageProps<"/marketing/experiments">) {
-  const actor = await requireActor("research.workspace");
+  const actor = await researchPage();
   const sp = await searchParams;
   const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string).slice(0, 100) : "");
   const filter = { search: str("q"), model: str("model"), status: str("status") };

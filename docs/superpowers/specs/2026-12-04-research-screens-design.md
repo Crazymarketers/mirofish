@@ -74,7 +74,7 @@ revenue (from `learning.ownerSummary` and `learning.experimentFunnel`, PR 32). L
   that list's playbook; otherwise all approved playbooks. Migration adds `buyer_profile` to `sales.playbooks`, filled when
   the draft is built. No experiment, model or score reaches sales.
 
-## Database (migration 0040, numbered clear of the other research threads)
+## Database (migration 0043, numbered clear of the other research threads)
 
 - `research.engines` (platform): key, enabled, pinned_version, previous_version, disabled_reason, updated_by, updated_at.
 - `research.plan_limits` (platform write, signed-in read): plan_key, max_experiments_month, max_personas, max_rounds,

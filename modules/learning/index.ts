@@ -10,6 +10,7 @@ import type { DeliveredEvent, EventType } from "@/shared/events/contracts";
 import { adStats, MIN_GROUP, statsFor } from "./aggregate";
 import { maybeGround, recalibrate, verdictsFor, type Dimension, type Label } from "./calibrate";
 import { categorise, categoryOfOutcome, CATEGORY_LABEL, type Category } from "./categories";
+import { manualTotals } from "./manual-store";
 
 /**
  * The learning module closes the loop: sales and ad results (events only) → per-experiment numbers → prediction vs reality
@@ -28,7 +29,7 @@ class Refusal extends Error {}
 async function tx<T>(actor: Actor, perm: Permission, fn: (q: Queryable, tenantId: string) => Promise<T>): Promise<Result<T>> {
   assertCan(actor, perm, { tenantId: actor.tenantId });
   try {
-    return ok(await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => fn(q, actor.tenantId!)));
+    return ok(await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, (q) => fn(q, actor.tenantId!)));
   } catch (e) {
     if (e instanceof Refusal) return { ok: false, error: e.message };
     throw e;
@@ -170,9 +171,10 @@ export function signalSources(actor: Actor): Promise<Result<SignalSource[]>> {
     const pick = (...k: string[]) => ({ count: r.filter((x) => k.includes(x.kind)).reduce((n, x) => n + x.n, 0),
       lastSyncedAt: r.filter((x) => k.includes(x.kind) && x.last).map((x) => x.last!).sort((a, b) => +b - +a)[0] ?? null });
     const ads = (await q.query<{ n: number; last: Date | null }>("select count(*)::int n, max(period_end) last from learning.ad_results where tenant_id = $1", [t])).rows[0];
+    const manual = await manualTotals(q, t);
     return [
       { source: "calls", ...pick("call_connected") }, { source: "emails", ...pick("email_sent") }, { source: "replies", ...pick("email_replied") },
-      { source: "deals", ...pick("deal_won", "deal_lost") }, { source: "ad_results", count: ads.n, lastSyncedAt: ads.last }, { source: "manual", count: 0, lastSyncedAt: null },
+      { source: "deals", ...pick("deal_won", "deal_lost") }, { source: "ad_results", count: ads.n, lastSyncedAt: ads.last }, { source: "manual", count: manual.count, lastSyncedAt: manual.last },
     ];
   });
 }

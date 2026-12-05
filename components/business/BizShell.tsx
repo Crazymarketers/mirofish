@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { ToastProvider } from "@/components/ui/Toast";
 
-const NAV: [string, string][] = [["/app", "Dashboard"], ["/app/team", "Team"], ["/app/sales", "Sales"], ["/app/research", "Research"], ["/app/billing", "Billing"], ["/app/settings", "Settings"], ["/app/activity", "Activity"]];
+const NAV: [string, string][] = [["/app", "Dashboard"], ["/app/team", "Team"], ["/app/sales", "Sales"], ["/app/research", "Research"], ["/marketing", "Marketing"], ["/app/billing", "Billing"], ["/app/settings", "Settings"], ["/app/activity", "Activity"]];
 const TITLES: [RegExp, string][] = [[/^\/app$/, "Dashboard"], [/^\/app\/team\/.+/, "Team"], [/^\/app\/team/, "Team"], [/^\/app\/sales/, "Sales"], [/^\/app\/research/, "Research"],
   [/^\/app\/billing\/plan/, "Change plan"], [/^\/app\/billing\/credits/, "Buy credits"], [/^\/app\/billing/, "Billing"], [/^\/app\/settings/, "Settings"], [/^\/app\/activity/, "Activity"]];
 

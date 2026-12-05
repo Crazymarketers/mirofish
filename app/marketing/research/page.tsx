@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import * as Research from "@/modules/research";
 import { RESEARCH_MODELS } from "@/modules/research/models";
-import { requireActor } from "@/shared/security/request-context";
+import { researchPage } from "@/app/marketing/page-guard";
 import { num, when } from "@/shared/format";
 import { statusTag } from "../experiments/status";
 
@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: "Research" };
  * the four model cards (Ad, Idea, Reaction, Market) and the results table. Each card carries the model's one plain question.
  */
 export default async function ResearchHome() {
-  const actor = await requireActor("research.workspace");
+  const actor = await researchPage();
   const lim = await Research.workspaceLimits(actor);
   const lib = await Research.library(actor, {});
   if (!lim.ok || !lib.ok) throw new Error("research read refused"); // the error boundary shows the error state

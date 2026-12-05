@@ -4,6 +4,7 @@ import * as Research from "@/modules/research";
 import * as Sales from "@/modules/sales";
 import * as Ads from "@/modules/ads";
 import * as Learning from "@/modules/learning";
+import * as Marketing from "@/modules/marketing";
 import { setEngineForTests } from "@/modules/research/engine";
 import { mockEngine } from "@/modules/research/adapters/mock";
 import { ForbiddenError } from "@/modules/identity/errors";
@@ -11,7 +12,7 @@ import type { Actor } from "@/modules/identity/permissions";
 import { dispatchEvents } from "@/shared/events/consume";
 import { publish } from "@/shared/events/outbox";
 import { withPlatform, withSystem } from "@/shared/db/tenant";
-import { PLATFORM_ACTOR, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
+import { PLATFORM_ACTOR, acceptDisclaimer, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
 
 /**
  * The research → sales → learning loop, end to end with the mock engine and the demo prospect data:
@@ -30,7 +31,7 @@ const INPUT = {
 };
 
 let t: string, o: string;
-let owner: Actor, cmo: Actor, rep: Actor, rep2: Actor, otherOwner: Actor, otherCmo: Actor, admin: Actor;
+let owner: Actor, mlead: Actor, rep: Actor, rep2: Actor, otherOwner: Actor, otherLead: Actor, admin: Actor;
 let clock: { t: number };
 
 async function business(label: string) {
@@ -42,7 +43,7 @@ async function business(label: string) {
 async function drain() {
   for (let i = 0; i < 20; i++) { const r = await dispatchEvents(500); if (!r.applied && !r.failed) return; }
 }
-async function completedExperiment(actor: Actor = cmo, input: Record<string, unknown> = INPUT) {
+async function completedExperiment(actor: Actor = mlead, input: Record<string, unknown> = INPUT) {
   const id = ok(await Research.createExperiment(actor, meta, input as never)).experimentId;
   ok(await Research.run(actor, meta, id));
   for (let i = 0; i < 10; i++) {
@@ -54,7 +55,7 @@ async function completedExperiment(actor: Actor = cmo, input: Record<string, unk
   await drain();
   return id;
 }
-async function draftFor(experimentId: string, actor: Actor = cmo) {
+async function draftFor(experimentId: string, actor: Actor = mlead) {
   ok(await Research.sendBuyerProfile(actor, meta, experimentId));
   await drain();
   const pending = ok(await Sales.pendingResearchLists(actor));
@@ -93,13 +94,14 @@ beforeAll(async () => {
   await seedPriceBook();
   t = await business("Loop Co");
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  mlead = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   rep2 = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   o = await business("Other Loop Co");
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
-  otherCmo = { userId: await makeUser(o, "cmo"), tenantId: o, role: "cmo" };
+  otherLead = { userId: await makeUser(o, "marketing_lead"), tenantId: o, role: "marketing_lead" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
+  await acceptDisclaimer(owner, mlead, otherOwner, otherLead);
 });
 beforeEach(() => {
   clock = { t: Date.now() };
@@ -109,9 +111,20 @@ beforeEach(() => {
 afterEach(() => { setEngineForTests(null); Research.setJobTimingForTests(null); });
 
 describe("1. research → buyer list and playbook", () => {
+  it("a marketing member can't send a buyer profile directly; it reaches sales once a lead approves their submission", async () => {
+    const member: Actor = { userId: await makeUser(t, "marketing_member"), tenantId: t, role: "marketing_member" };
+    await acceptDisclaimer(member);
+    const id = await completedExperiment(member);
+    await expect(Research.sendBuyerProfile(member, meta, id)).rejects.toBeInstanceOf(ForbiddenError);
+    const { id: approvalId } = ok(await Marketing.submit(member, meta, { kind: "buyer_profile", title: "Dental clinic owners", payload: {}, experimentId: id }));
+    const sent = () => db("select 1 from platform.events_outbox where tenant_id = $1 and type = 'research.buyer_profile.approved' and payload->>'experimentId' = $2", [t, id]);
+    expect(await sent()).toHaveLength(0);
+    ok(await Marketing.decide(mlead, meta, { approvalId, decision: "approve" }));
+    expect(await sent()).toHaveLength(1);
+  });
   it("sending the buyer profile publishes research.buyer_profile.approved with the profile and the experiment id, audited", async () => {
     const id = await completedExperiment();
-    ok(await Research.sendBuyerProfile(cmo, meta, id));
+    ok(await Research.sendBuyerProfile(mlead, meta, id));
     const ev = await db<{ payload: Record<string, unknown> }>("select payload from platform.events_outbox where tenant_id = $1 and type = 'research.buyer_profile.approved' and payload->>'experimentId' = $2", [t, id]);
     expect(ev).toHaveLength(1);
     const p = ev[0].payload as { profile: { industries: string[]; jobTitles: string[]; locations: string[]; signals: unknown[]; companySize: unknown }; playbook: { objections: unknown[] } };
@@ -129,7 +142,7 @@ describe("1. research → buyer list and playbook", () => {
     const l = await draftFor(id);
     expect(l.companies).toBeGreaterThan(0);
     expect(l.people).toBeGreaterThan(0);
-    const d = ok(await Sales.researchListDetail(cmo, l.listId))!;
+    const d = ok(await Sales.researchListDetail(mlead, l.listId))!;
     expect(d.list.status).toBe("draft");
     expect(d.list.experimentId).toBe(id);
     // Names and titles only: no email or phone on a draft.
@@ -151,9 +164,9 @@ describe("1. research → buyer list and playbook", () => {
   it("sending twice while a draft is open is refused; an experiment without a buyer profile can't be sent", async () => {
     const id = await completedExperiment();
     await draftFor(id);
-    expect(err(await Research.sendBuyerProfile(cmo, meta, id))).toMatch(/already/i);
+    expect(err(await Research.sendBuyerProfile(mlead, meta, id))).toMatch(/already/i);
     const fake = randomUUID();
-    expect(err(await Research.sendBuyerProfile(cmo, meta, fake))).toMatch(/doesn’t exist|no buyers/i);
+    expect(err(await Research.sendBuyerProfile(mlead, meta, fake))).toMatch(/doesn’t exist|no buyers/i);
   });
 
   it("a rep never sees a draft list or draft playbook, even through the database", async () => {
@@ -170,11 +183,11 @@ describe("1. research → buyer list and playbook", () => {
   it("the marketing lead edits the playbook, removes a company, approves; then sales sees the list and the playbook", async () => {
     const id = await completedExperiment();
     const l = await draftFor(id);
-    const d = ok(await Sales.researchListDetail(cmo, l.listId))!;
-    ok(await Sales.updatePlaybook(cmo, meta, { playbookId: d.playbook.id, objections: [{ objection: "Price feels high", answer: "It costs less than one missed booking a week." }], messaging: ["Never miss a new patient call again."] }));
+    const d = ok(await Sales.researchListDetail(mlead, l.listId))!;
+    ok(await Sales.updatePlaybook(mlead, meta, { playbookId: d.playbook.id, objections: [{ objection: "Price feels high", answer: "It costs less than one missed booking a week." }], messaging: ["Never miss a new patient call again."] }));
     const drop = d.members[0].companyId;
-    ok(await Sales.removeFromResearchList(cmo, meta, { listId: l.listId, companyId: drop }));
-    ok(await Sales.approveResearchList(cmo, meta, l.listId));
+    ok(await Sales.removeFromResearchList(mlead, meta, { listId: l.listId, companyId: drop }));
+    ok(await Sales.approveResearchList(mlead, meta, l.listId));
     const ev = await db("select 1 from platform.events_outbox where tenant_id = $1 and type = 'prospect_list.approved' and payload->>'listId' = $2", [t, l.listId]);
     expect(ev).toHaveLength(1);
     const audits = await db<{ action: string }>("select action from platform.audit_log where tenant_id = $1 and target_id = $2 order by id", [t, l.listId]);
@@ -191,42 +204,42 @@ describe("1. research → buyer list and playbook", () => {
     expect(JSON.stringify(book)).not.toContain(id);
     expect(JSON.stringify(m)).not.toContain(id);
     // Approved lists can't be edited through the research-list commands.
-    expect(err(await Sales.updatePlaybook(cmo, meta, { playbookId: d.playbook.id, objections: [], messaging: [] }))).toMatch(/approved/i);
+    expect(err(await Sales.updatePlaybook(mlead, meta, { playbookId: d.playbook.id, objections: [], messaging: [] }))).toMatch(/approved/i);
   });
 
   it("only the marketing lead or owner can send or approve; a rep and another business are refused", async () => {
     const id = await completedExperiment();
     await expect(Research.sendBuyerProfile(rep, meta, id)).rejects.toBeInstanceOf(ForbiddenError);
-    expect(err(await Research.sendBuyerProfile(otherCmo, meta, id))).toMatch(/doesn’t exist/);
+    expect(err(await Research.sendBuyerProfile(otherLead, meta, id))).toMatch(/doesn’t exist/);
     const l = await draftFor(id);
     await expect(Sales.approveResearchList(rep, meta, l.listId)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(Sales.researchListDetail(rep, l.listId)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(Sales.pendingResearchLists(rep)).rejects.toBeInstanceOf(ForbiddenError);
-    expect(ok(await Sales.researchListDetail(otherCmo, l.listId))).toBeNull();
-    expect(err(await Sales.approveResearchList(otherCmo, meta, l.listId))).toMatch(/no longer exists/);
-    expect(ok(await Sales.pendingResearchLists(otherCmo)).find((x) => x.listId === l.listId)).toBeUndefined();
+    expect(ok(await Sales.researchListDetail(otherLead, l.listId))).toBeNull();
+    expect(err(await Sales.approveResearchList(otherLead, meta, l.listId))).toMatch(/no longer exists/);
+    expect(ok(await Sales.pendingResearchLists(otherLead)).find((x) => x.listId === l.listId)).toBeUndefined();
   });
 });
 
 describe("2. research → ads (stub)", () => {
   it("the winning option becomes a campaign draft awaiting approval; approval comes from the approvals inbox event; publishing waits", async () => {
     const id = await completedExperiment();
-    const res = ok(await Research.getResults(cmo, id));
+    const res = ok(await Research.getResults(mlead, id));
     const winner = res.scores.filter((s) => s.kind === "option").sort((a, b) => b.score - a.score)[0];
-    const d = ok(await Ads.createDraftFromExperiment(cmo, meta, { experimentId: id, optionLabel: winner.label }));
+    const d = ok(await Ads.createDraftFromExperiment(mlead, meta, { experimentId: id, optionLabel: winner.label }));
     const ev = await db<{ payload: { submittedBy: string; optionLabel: string } }>("select payload from platform.events_outbox where tenant_id = $1 and type = 'ad.draft_created' and payload->>'draftId' = $2", [t, d.draftId]);
-    expect(ev[0].payload).toMatchObject({ submittedBy: cmo.userId, optionLabel: winner.label });
-    expect(err(await Ads.publishDraft(cmo, meta, d.draftId))).toMatch(/Meta and Google/);
-    expect(err(await Ads.createDraftFromExperiment(cmo, meta, { experimentId: id, optionLabel: "Not an option" }))).toMatch(/option/i);
+    expect(ev[0].payload).toMatchObject({ submittedBy: mlead.userId, optionLabel: winner.label });
+    expect(err(await Ads.publishDraft(mlead, meta, d.draftId))).toMatch(/Meta and Google/);
+    expect(err(await Ads.createDraftFromExperiment(mlead, meta, { experimentId: id, optionLabel: "Not an option" }))).toMatch(/option/i);
     // The approvals inbox decides with edited copy.
     await withSystem(t, (q) => publish(q, { type: "marketing.approval_decided", payload: { approvalId: randomUUID(), kind: "ad_copy", sourceRef: { module: "ads", id: d.draftId },
       decision: "edited_approved", experimentId: id, note: null, editedPayload: { headline: "Answer every call", body: "Book more patients without hiring." } } }));
     await drain();
-    const drafts = ok(await Ads.drafts(cmo));
+    const drafts = ok(await Ads.drafts(mlead));
     const mine = drafts.find((x) => x.id === d.draftId)!;
     expect(mine).toMatchObject({ status: "approved", headline: "Answer every call", body: "Book more patients without hiring.", canPublish: false });
     await expect(Ads.drafts(rep)).rejects.toBeInstanceOf(ForbiddenError);
-    expect(ok(await Ads.drafts(otherCmo)).find((x) => x.id === d.draftId)).toBeUndefined();
+    expect(ok(await Ads.drafts(otherLead)).find((x) => x.id === d.draftId)).toBeUndefined();
   });
 });
 
@@ -239,7 +252,7 @@ describe("3–5. sales → learning → research", () => {
     id = await completedExperiment();
     const l = await draftFor(id);
     listId = l.listId;
-    ok(await Sales.approveResearchList(cmo, meta, listId));
+    ok(await Sales.approveResearchList(mlead, meta, listId));
     await drain();
     leads = await leadsFrom(listId, rep, 6);
     expect(leads).toHaveLength(6);
@@ -289,12 +302,12 @@ describe("3–5. sales → learning → research", () => {
   });
 
   it("learning aggregates per experiment: contact rate, positive reply rate, meetings, win rate, revenue, top objections", async () => {
-    const f = ok(await Learning.experimentFunnel(cmo)).find((x) => x.experimentId === id)!;
+    const f = ok(await Learning.experimentFunnel(mlead)).find((x) => x.experimentId === id)!;
     expect(f).toMatchObject({ leads: 12, contacted: 11, meetings: 1, dealsWon: 1, revenueCents: 120000 });
     expect(f.contactRate).toBeCloseTo(11 / 12, 2);
     expect(f.winRate).toBeCloseTo(1 / 11, 2);
     expect(f.positiveReplyRate).toBeGreaterThan(0);
-    const ins = ok(await Learning.insight(cmo, id));
+    const ins = ok(await Learning.insight(mlead, id));
     expect(ins.hidden).toBe(false);
     const tooExp = ins.outcomes.find((x) => x.tag === "too_expensive")!;
     expect(tooExp.share).toBeCloseTo(8 / 11, 2);
@@ -308,7 +321,7 @@ describe("3–5. sales → learning → research", () => {
   });
 
   it("calibration: predicted vs real top objection and best segment, scored after the threshold, with a track record", async () => {
-    const pvr = ok(await Learning.predictionVsReality(cmo, id));
+    const pvr = ok(await Learning.predictionVsReality(mlead, id));
     const obj = pvr.find((x) => x.dimension === "top_objection")!;
     expect(obj.actual).toBe("Price");
     expect(["match", "partial", "miss", "waiting"]).toContain(obj.label);
@@ -319,10 +332,10 @@ describe("3–5. sales → learning → research", () => {
     const more = await extraLeads(id, rep2, 20);
     for (const x of more) ok(await Sales.logActivity(rep2, meta, { leadId: x, kind: "call", outcome: "too_expensive", notes: "Costs too much" }));
     await drain();
-    const after = ok(await Learning.predictionVsReality(cmo, id)).find((x) => x.dimension === "top_objection")!;
+    const after = ok(await Learning.predictionVsReality(mlead, id)).find((x) => x.dimension === "top_objection")!;
     {
       expect(["match", "partial", "miss"]).toContain(after.label);
-      const tr = ok(await Learning.trackRecord(cmo)).find((x) => x.modelType === "buyer_panel")!;
+      const tr = ok(await Learning.trackRecord(mlead)).find((x) => x.modelType === "buyer_panel")!;
       expect(tr.total).toBeGreaterThanOrEqual(1);
       expect(tr.series.length).toBeGreaterThanOrEqual(1);
       const ev = await db("select 1 from platform.events_outbox where tenant_id = $1 and type = 'learning.accuracy_updated' and payload->>'experimentId' = $2", [t, id]);
@@ -337,12 +350,12 @@ describe("3–5. sales → learning → research", () => {
     expect(g[0].payload.phrases.length).toBeGreaterThan(0);
     expect(g[0].payload.phrases.length).toBeLessThanOrEqual(20);
     expect(JSON.stringify(g)).not.toMatch(/555|@/);
-    const changes = ok(await Learning.learnedChanges(cmo, { experimentId: id }));
+    const changes = ok(await Learning.learnedChanges(mlead, { experimentId: id }));
     expect(changes.length).toBeGreaterThan(0);
     // The other business sees none of it.
-    expect(ok(await Learning.experimentFunnel(otherCmo)).find((x) => x.experimentId === id)).toBeUndefined();
-    expect(ok(await Learning.learnedChanges(otherCmo, {}))).toEqual([]);
-    expect(err(await Learning.insight(otherCmo, id))).toMatch(/doesn’t exist/);
+    expect(ok(await Learning.experimentFunnel(otherLead)).find((x) => x.experimentId === id)).toBeUndefined();
+    expect(ok(await Learning.learnedChanges(otherLead, {}))).toEqual([]);
+    expect(err(await Learning.insight(otherLead, id))).toMatch(/doesn’t exist/);
   });
 
   it("dashboards: owner sees revenue influenced and return; loop stages and signal sources; reps get nothing", async () => {
@@ -351,10 +364,10 @@ describe("3–5. sales → learning → research", () => {
     expect(s.experimentsRun).toBeGreaterThanOrEqual(1);
     expect(typeof s.creditsSpent).toBe("number");
     expect(s).toHaveProperty("returnMultiple");
-    await expect(Learning.ownerSummary(cmo)).rejects.toBeInstanceOf(ForbiddenError);
-    const loop = ok(await Learning.loopFor(cmo, id));
+    await expect(Learning.ownerSummary(mlead)).rejects.toBeInstanceOf(ForbiddenError);
+    const loop = ok(await Learning.loopFor(mlead, id));
     expect(loop[0].stages).toMatchObject({ test: "has_data", buyers: "has_data", outreach: "has_data", results: "has_data" });
-    const src = ok(await Learning.signalSources(cmo));
+    const src = ok(await Learning.signalSources(mlead));
     expect(src.find((x) => x.source === "calls")!.count).toBeGreaterThan(0);
     for (const fn of [() => Learning.experimentFunnel(rep), () => Learning.insight(rep, id), () => Learning.predictionVsReality(rep, id), () => Learning.trackRecord(rep),
       () => Learning.learnedChanges(rep, {}), () => Learning.signalSources(rep), () => Learning.loopFor(rep), () => Learning.ownerSummary(rep)])
@@ -362,28 +375,28 @@ describe("3–5. sales → learning → research", () => {
   });
 
   it("a redelivered signal changes nothing", async () => {
-    const before = ok(await Learning.experimentFunnel(cmo)).find((x) => x.experimentId === id)!;
+    const before = ok(await Learning.experimentFunnel(mlead)).find((x) => x.experimentId === id)!;
     await db("update platform.event_cursors set last_id = 0 where consumer like 'learning.%'");
     await drain();
-    const after = ok(await Learning.experimentFunnel(cmo)).find((x) => x.experimentId === id)!;
+    const after = ok(await Learning.experimentFunnel(mlead)).find((x) => x.experimentId === id)!;
     expect(after).toEqual(before);
   });
 
   it("ad results feed learning once ads are live", async () => {
-    const res = ok(await Research.getResults(cmo, id));
+    const res = ok(await Research.getResults(mlead, id));
     const opts = res.scores.filter((s) => s.kind === "option").sort((a, b) => b.score - a.score);
-    const d1 = ok(await Ads.createDraftFromExperiment(cmo, meta, { experimentId: id, optionLabel: opts[0].label }));
-    const d2 = ok(await Ads.createDraftFromExperiment(cmo, meta, { experimentId: id, optionLabel: opts[1].label }));
+    const d1 = ok(await Ads.createDraftFromExperiment(mlead, meta, { experimentId: id, optionLabel: opts[0].label }));
+    const d2 = ok(await Ads.createDraftFromExperiment(mlead, meta, { experimentId: id, optionLabel: opts[1].label }));
     await drain();
     await withSystem(t, async (q) => {
       await publish(q, { type: "ad.results_reported", payload: { campaignId: d1.draftId, experimentId: id, impressions: 2000, clicks: 60, conversions: 4, spendCents: 5000, periodEnd: new Date().toISOString() } });
       await publish(q, { type: "ad.results_reported", payload: { campaignId: d2.draftId, experimentId: id, impressions: 2000, clicks: 20, conversions: 1, spendCents: 5000, periodEnd: new Date().toISOString() } });
     });
     await drain();
-    const ad = ok(await Learning.predictionVsReality(cmo, id)).find((x) => x.dimension === "winning_ad")!;
+    const ad = ok(await Learning.predictionVsReality(mlead, id)).find((x) => x.dimension === "winning_ad")!;
     expect(ad.actual).toBe(opts[0].label);
     expect(ad.label).toBe("match");
-    expect(ok(await Learning.signalSources(cmo)).find((x) => x.source === "ad_results")!.count).toBe(2);
+    expect(ok(await Learning.signalSources(mlead)).find((x) => x.source === "ad_results")!.count).toBe(2);
   });
 
   it("super admin sees accuracy per engine with small groups hidden, and no phrases", async () => {
@@ -397,19 +410,19 @@ describe("3–5. sales → learning → research", () => {
 
 describe("summaries need five", () => {
   it("insight is hidden below five tagged leads", async () => {
-    const id = await completedExperiment(otherCmo);
-    ok(await Research.sendBuyerProfile(otherCmo, meta, id));
+    const id = await completedExperiment(otherLead);
+    ok(await Research.sendBuyerProfile(otherLead, meta, id));
     await drain();
-    const l = ok(await Sales.pendingResearchLists(otherCmo)).find((x) => x.experimentId === id)!;
-    ok(await Sales.approveResearchList(otherCmo, meta, l.listId));
+    const l = ok(await Sales.pendingResearchLists(otherLead)).find((x) => x.experimentId === id)!;
+    ok(await Sales.approveResearchList(otherLead, meta, l.listId));
     const leads = await leadsFrom(l.listId, otherOwner, 2);
     for (const x of leads) ok(await Sales.logActivity(otherOwner, meta, { leadId: x, kind: "call", outcome: "not_now", notes: "Later" }));
     await drain();
-    const ins = ok(await Learning.insight(otherCmo, id));
+    const ins = ok(await Learning.insight(otherLead, id));
     expect(ins.hidden).toBe(true);
     expect(ins.outcomes).toEqual([]);
     expect(ins.topObjections).toEqual([]);
-    const pvr = ok(await Learning.predictionVsReality(otherCmo, id)).find((x) => x.dimension === "top_objection")!;
+    const pvr = ok(await Learning.predictionVsReality(otherLead, id)).find((x) => x.dimension === "top_objection")!;
     expect(pvr.actual).toBeNull();
   });
 });

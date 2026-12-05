@@ -2,7 +2,7 @@
  * Every event ProveAndLaunch emits. Modules talk to each other only through these and through
  * exported functions, never by reading each other's tables. Add new events here first.
  */
-type Role = "owner" | "cmo" | "sales";
+type Role = "owner" | "marketing_lead" | "marketing_member" | "sales";
 
 export type EventPayloads = {
   "business.created": { businessId: string; name: string; planId: string | null };
@@ -135,16 +135,9 @@ export type EventPayloads = {
    * (no emails, phone numbers, links or the lead's or company's name), at most 200 characters, and read only by learning.
    */
   "sales.objection_heard": { experimentId: string; leadId: string; outcome: "interested" | "too_expensive" | "not_now" | "wrong_fit"; phrase: string; segment: string; at: string };
-  /** An ad draft made from a winning option, waiting for the marketing approvals inbox. */
-  "ad.draft_created": { draftId: string; experimentId: string; optionLabel: string; submittedBy: string };
   "ad.copy_approved": { draftId: string; experimentId: string };
   /** Arrives once ads are live (Meta, Google). Learning already counts it. */
   "ad.results_reported": { campaignId: string; experimentId: string; impressions: number; clicks: number; conversions: number; spendCents: number; periodEnd: string };
-  /** The marketing approvals inbox decided. editedPayload carries changed copy on "edited_approved". */
-  "marketing.approval_decided": {
-    approvalId: string; kind: string; sourceRef: { module: string; id: string }; decision: "approved" | "rejected" | "edited_approved";
-    experimentId: string | null; note: string | null; editedPayload: Record<string, unknown> | null;
-  };
   /** A marketing lead recorded a real-world observation by hand (Reaction and Market models). */
   "learning.manual_signal_recorded": { experimentId: string; dimension: string; metric?: string; value?: number; observedAt: string };
   /**
@@ -160,7 +153,16 @@ export type EventPayloads = {
   "privacy.deletion_requested": { requestId: string; dueAt: string; channel: string };
   "privacy.deletion_completed": { requestId: string; businesses: number; people: number; leads: number };
   "privacy.deletion_cancelled": { requestId: string };
+  // Marketing department. Never the submitted content: modules read it through the marketing module.
+  "marketing.approval_submitted": { approvalId: string; kind: ApprovalKind; experimentId: string | null };
+  /** A lead or the owner decided. editedPayload is set when they edited before approving; sourceRef names the draft in another module. */
+  "marketing.approval_decided": { approvalId: string; kind: ApprovalKind; sourceRef: { module: string; id: string } | null;
+    decision: "approved" | "rejected" | "edited_approved"; experimentId: string | null; note: string | null; editedPayload: Record<string, unknown> | null };
+  "marketing.budget_set": { monthlyCredits: number | null };
+  /** The ads module drafted copy and it waits for a marketing lead (marketing files the approval in submittedBy's name). */
+  "ad.draft_created": { draftId: string; experimentId: string; optionLabel: string; submittedBy: string };
 };
+export type ApprovalKind = "ad_copy" | "buyer_profile" | "campaign_draft" | "extra_paid_round" | "over_budget_run";
 
 export type EventType = keyof EventPayloads;
 

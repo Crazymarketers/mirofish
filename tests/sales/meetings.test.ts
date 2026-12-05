@@ -20,7 +20,7 @@ const as = <T>(actor: Actor, fn: Parameters<typeof withTenant<T>>[1]) => withTen
 const ok = <T>(r: S.Result<T>): T => { if (!r.ok) throw new Error(r.error); return r.data; };
 const TZ = "America/Chicago";
 
-let t: string, owner: Actor, rep: Actor, rep2: Actor, cmo: Actor, outsider: Actor;
+let t: string, owner: Actor, rep: Actor, rep2: Actor, mkt: Actor, outsider: Actor;
 
 async function makeLead(tenant: string, ownerId: string, p: { email?: string | null; name?: string } = {}) {
   const tag = randomUUID().slice(0, 8);
@@ -42,7 +42,7 @@ beforeAll(async () => {
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   rep2 = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  mkt = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   const o = await makeTenant(`Elsewhere ${randomUUID().slice(0, 4)}`);
   outsider = { userId: await makeUser(o, "sales"), tenantId: o, role: "sales" };
 });
@@ -100,9 +100,9 @@ describe("booking a meeting from a lead (demo calendar, no keys)", () => {
 describe("meeting permissions and tenant isolation", () => {
   it("refuses roles without the sales workspace, on the server", async () => {
     const lead = await makeLead(t, rep.userId);
-    await expect(S.freeTimes(cmo, { leadId: lead.id, durationMin: 30, timeZone: TZ })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.bookMeeting(cmo, meta, { leadId: lead.id, start: new Date().toISOString(), durationMin: 30, timeZone: TZ, title: "x" })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.myCalendar(cmo)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.freeTimes(mkt, { leadId: lead.id, durationMin: 30, timeZone: TZ })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.bookMeeting(mkt, meta, { leadId: lead.id, start: new Date().toISOString(), durationMin: 30, timeZone: TZ, title: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.myCalendar(mkt)).rejects.toBeInstanceOf(ForbiddenError);
   });
   it("keeps reps to their own leads and meetings, and the owner off a rep's calendar", async () => {
     const lead = await makeLead(t, rep.userId);

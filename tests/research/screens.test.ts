@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as Research from "@/modules/research";
 import * as Console from "@/modules/research/console";
 import * as Sales from "@/modules/sales";
+import * as Disclaimer from "@/modules/disclaimer";
 import { RESEARCH_MODELS } from "@/modules/research/models";
 import { setEngineForTests } from "@/modules/research/engine";
 import { mockEngine } from "@/modules/research/adapters/mock";
@@ -30,7 +31,7 @@ const INPUT = {
 };
 
 let t: string, o: string;
-let owner: Actor, cmo: Actor, rep: Actor, otherCmo: Actor, otherOwner: Actor, admin: Actor;
+let owner: Actor, lead: Actor, member: Actor, rep: Actor, otherLead: Actor, otherOwner: Actor, admin: Actor;
 let clock: { t: number };
 
 async function business(label: string, plan = "growth") {
@@ -44,7 +45,7 @@ async function drain() { for (let i = 0; i < 20; i++) { const r = await dispatch
 async function runAll() {
   for (let i = 0; i < 10; i++) { const r = await Research.runResearchJobs(20); if (!r.done && !r.failed) return; clock.t += 60_000; }
 }
-async function completed(actor: Actor = cmo, input: Record<string, unknown> = INPUT) {
+async function completed(actor: Actor = lead, input: Record<string, unknown> = INPUT) {
   const id = ok(await Research.createExperiment(actor, meta, input as never)).experimentId;
   ok(await Research.run(actor, meta, id));
   await runAll();
@@ -60,12 +61,14 @@ beforeAll(async () => {
   await seedPriceBook();
   t = await business("Screens Co");
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  lead = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
+  member = { userId: await makeUser(t, "marketing_member"), tenantId: t, role: "marketing_member" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   o = await business("Other Screens Co");
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
-  otherCmo = { userId: await makeUser(o, "cmo"), tenantId: o, role: "cmo" };
+  otherLead = { userId: await makeUser(o, "marketing_lead"), tenantId: o, role: "marketing_lead" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
+  for (const a of [owner, lead, member, otherOwner, otherLead]) ok(await Disclaimer.acceptDisclaimer(a, meta, { version: Disclaimer.DISCLAIMER.version, understood: true }));
 });
 beforeEach(async () => {
   clock = { t: Date.now() };
@@ -94,7 +97,7 @@ describe("the research models", () => {
 
 describe("who can reach the research workspace", () => {
   it("owner and CMO can use every workspace function", async () => {
-    for (const a of [owner, cmo]) {
+    for (const a of [owner, lead, member]) {
       const id = await completed(a);
       expect(ok(await Research.library(a, {})).some((e) => e.id === id)).toBe(true);
       expect(ok(await Research.progress(a, id)).resultsReady).toBe(true);
@@ -125,14 +128,14 @@ describe("who can reach the research workspace", () => {
     expect(v.experimentsAllTime).toBeGreaterThan(0);
     // Another business's owner sees only their own counts.
     expect(ok(await Research.ownerOverview(otherOwner)).recent.map((e) => e.id)).not.toEqual(expect.arrayContaining(v.recent.map((e) => e.id).slice(0, 1)));
-    for (const a of [cmo, rep, admin]) await expect(Research.ownerOverview(a)).rejects.toBeInstanceOf(ForbiddenError);
+    for (const a of [lead, rep, admin]) await expect(Research.ownerOverview(a)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });
 
 describe("who can reach the research console", () => {
   it("only the super admin can read or change engines, usage and plan limits", async () => {
     expect((await Console.engines(admin)).length).toBeGreaterThan(0);
-    for (const a of [owner, cmo, rep]) {
+    for (const a of [owner, lead, rep]) {
       const calls: (() => Promise<unknown>)[] = [
         () => Console.engines(a), () => Console.setEngineEnabled(a, meta, { key: "mock", enabled: false, reason: "Testing a pause" }),
         () => Console.rollbackEngine(a, meta, { key: "mock", reason: "Testing a rollback" }), () => Console.usageByBusiness(a, {}),
@@ -147,27 +150,27 @@ describe("who can reach the research console", () => {
 
 describe("tenant isolation", () => {
   it("a CMO in one business never sees another business's experiments, in any screen function", async () => {
-    const theirs = await completed(otherCmo);
-    const mine = await completed(cmo);
-    expect(ok(await Research.library(cmo, {})).map((e) => e.id)).not.toContain(theirs);
-    expect(ok(await Research.library(cmo, { search: "receptionist" })).map((e) => e.id)).not.toContain(theirs);
-    expect(err(await Research.progress(cmo, theirs))).toMatch(/doesn’t exist/);
-    expect(err(await Research.getResults(cmo, theirs))).toMatch(/doesn’t exist/);
-    expect(err(await Research.compare(cmo, [mine, theirs]))).toMatch(/doesn’t exist/);
-    expect(err(await Research.cancel(cmo, meta, theirs))).toMatch(/doesn’t exist/);
+    const theirs = await completed(otherLead);
+    const mine = await completed(lead);
+    expect(ok(await Research.library(lead, {})).map((e) => e.id)).not.toContain(theirs);
+    expect(ok(await Research.library(lead, { search: "receptionist" })).map((e) => e.id)).not.toContain(theirs);
+    expect(err(await Research.progress(lead, theirs))).toMatch(/doesn’t exist/);
+    expect(err(await Research.getResults(lead, theirs))).toMatch(/doesn’t exist/);
+    expect(err(await Research.compare(lead, [mine, theirs]))).toMatch(/doesn’t exist/);
+    expect(err(await Research.cancel(lead, meta, theirs))).toMatch(/doesn’t exist/);
     // And the other way round.
-    expect(ok(await Research.library(otherCmo, {})).map((e) => e.id)).not.toContain(mine);
+    expect(ok(await Research.library(otherLead, {})).map((e) => e.id)).not.toContain(mine);
   });
 
   it("row-level security hides the other business's experiments even to a raw query in a CMO's transaction", async () => {
-    const theirs = await completed(otherCmo);
+    const theirs = await completed(otherLead);
     const { withTenant } = await import("@/shared/db/tenant");
-    const seen = await withTenant({ tenantId: t, userId: cmo.userId, role: "cmo" }, async (q) => (await q.query("select id from research.experiments where id = $1", [theirs])).rowCount);
+    const seen = await withTenant({ tenantId: t, userId: lead.userId, role: "marketing_lead" }, async (q) => (await q.query("select id from research.experiments where id = $1", [theirs])).rowCount);
     expect(seen).toBe(0);
   });
 
   it("usage by business keeps each business's numbers on its own row", async () => {
-    await completed(cmo); await completed(otherCmo);
+    await completed(lead); await completed(otherLead);
     const rows = await Console.usageByBusiness(admin, {});
     const a = rows.find((r) => r.tenantId === t)!, b = rows.find((r) => r.tenantId === o)!;
     expect(a.experiments).toBeGreaterThan(0);
@@ -180,19 +183,19 @@ describe("tenant isolation", () => {
 
 describe("library, compare and progress", () => {
   it("library searches the brief and filters by model and status", async () => {
-    const id = await completed(cmo, { ...INPUT, brief: "A brand new walnut furniture subscription for small offices in Leeds, delivered monthly." });
-    const draft = ok(await Research.createExperiment(cmo, meta, { ...INPUT, modelType: "market_simulation" })).experimentId;
-    expect(ok(await Research.library(cmo, { search: "walnut" })).map((e) => e.id)).toEqual([id]);
-    expect(ok(await Research.library(cmo, { model: "market_simulation" })).map((e) => e.id)).toContain(draft);
-    expect(ok(await Research.library(cmo, { model: "market_simulation" })).map((e) => e.id)).not.toContain(id);
-    expect(ok(await Research.library(cmo, { status: "draft" })).every((e) => e.status === "draft")).toBe(true);
+    const id = await completed(lead, { ...INPUT, brief: "A brand new walnut furniture subscription for small offices in Leeds, delivered monthly." });
+    const draft = ok(await Research.createExperiment(lead, meta, { ...INPUT, modelType: "market_simulation" })).experimentId;
+    expect(ok(await Research.library(lead, { search: "walnut" })).map((e) => e.id)).toEqual([id]);
+    expect(ok(await Research.library(lead, { model: "market_simulation" })).map((e) => e.id)).toContain(draft);
+    expect(ok(await Research.library(lead, { model: "market_simulation" })).map((e) => e.id)).not.toContain(id);
+    expect(ok(await Research.library(lead, { status: "draft" })).every((e) => e.status === "draft")).toBe(true);
     // Search text is a plain filter, not SQL.
-    expect(ok(await Research.library(cmo, { search: "%' or 1=1 --" }))).toEqual([]);
+    expect(ok(await Research.library(lead, { search: "%' or 1=1 --" }))).toEqual([]);
   });
 
   it("compare takes two or three finished experiments and shows the same fields for each, without engine details", async () => {
     const a = await completed(), b = await completed();
-    const rows = ok(await Research.compare(cmo, [a, b]));
+    const rows = ok(await Research.compare(lead, [a, b]));
     expect(rows.map((r) => r.id)).toEqual([a, b]);
     for (const r of rows) {
       expect(r.verdict).toBeTruthy();
@@ -200,23 +203,23 @@ describe("library, compare and progress", () => {
       expect(r).not.toHaveProperty("engine");
     }
     expect(JSON.stringify(rows)).not.toMatch(/mock|engineCommit|llmModel|amountCents/);
-    expect(err(await Research.compare(cmo, [a]))).toMatch(/two or three/);
-    expect(err(await Research.compare(cmo, [a, b, a, b]))).toMatch(/two or three/);
-    const draft = ok(await Research.createExperiment(cmo, meta, INPUT)).experimentId;
-    expect(err(await Research.compare(cmo, [a, draft]))).toMatch(/finished/);
+    expect(err(await Research.compare(lead, [a]))).toMatch(/two or three/);
+    expect(err(await Research.compare(lead, [a, b, a, b]))).toMatch(/two or three/);
+    const draft = ok(await Research.createExperiment(lead, meta, INPUT)).experimentId;
+    expect(err(await Research.compare(lead, [a, draft]))).toMatch(/finished/);
   });
 
   it("progress lists every protocol stage and marks done, current and next", async () => {
-    const id = ok(await Research.createExperiment(cmo, meta, INPUT)).experimentId;
-    ok(await Research.run(cmo, meta, id));
+    const id = ok(await Research.createExperiment(lead, meta, INPUT)).experimentId;
+    ok(await Research.run(lead, meta, id));
     await Research.runResearchJobs(1); // start: building personas
-    const p = ok(await Research.progress(cmo, id));
+    const p = ok(await Research.progress(lead, id));
     expect(p.stages.map((s) => s.label)).toEqual(["Building personas", "Individual evaluation", "Group discussion", "Adversarial review", "Interviews", "Synthesising"]);
     expect(p.stages[0].state).toBe("now");
     expect(p.stages.slice(1).every((s) => s.state === "next")).toBe(true);
     expect(p.resultsReady).toBe(false);
     await runAll();
-    const done = ok(await Research.progress(cmo, id));
+    const done = ok(await Research.progress(lead, id));
     expect(done.stages.every((s) => s.state === "done")).toBe(true);
     expect(done.resultsReady).toBe(true);
   });
@@ -242,7 +245,7 @@ describe("engines", () => {
 
   it("turning an engine off stops new runs of its models with a plain message, and is audited; on again lets them run", async () => {
     ok(await Console.setEngineEnabled(admin, meta, { key: "mock", enabled: false, reason: "Bad results after upgrade" }));
-    const msg = err(await Research.createExperiment(cmo, meta, INPUT));
+    const msg = err(await Research.createExperiment(lead, meta, INPUT));
     expect(msg).toMatch(/paused/i);
     expect(msg.toLowerCase()).not.toContain("mock");
     const audits = await db("select action from platform.audit_log where action = 'research.engine_disabled' order by at desc limit 1");
@@ -252,9 +255,9 @@ describe("engines", () => {
   });
 
   it("a draft made before the pause can't be run while its engine is off", async () => {
-    const id = ok(await Research.createExperiment(cmo, meta, INPUT)).experimentId;
+    const id = ok(await Research.createExperiment(lead, meta, INPUT)).experimentId;
     ok(await Console.setEngineEnabled(admin, meta, { key: "mock", enabled: false, reason: "Bad results after upgrade" }));
-    expect(err(await Research.run(cmo, meta, id))).toMatch(/paused/i);
+    expect(err(await Research.run(lead, meta, id))).toMatch(/paused/i);
   });
 
   it("needs a reason to turn an engine off and refuses unknown engines", async () => {
@@ -277,10 +280,10 @@ describe("engines", () => {
     await asOwner("delete from admin.security_alerts where kind = 'research_failure'");
     setEngineForTests(failing());
     for (let i = 0; i < 2; i++) {
-      const id = ok(await Research.createExperiment(cmo, meta, INPUT)).experimentId;
-      ok(await Research.run(cmo, meta, id));
+      const id = ok(await Research.createExperiment(lead, meta, INPUT)).experimentId;
+      ok(await Research.run(lead, meta, id));
       await runAll();
-      expect(ok(await Research.getStatus(cmo, id)).status).toBe("failed");
+      expect(ok(await Research.getStatus(lead, id)).status).toBe("failed");
     }
     const alerts = await db<{ summary: string; detail: Record<string, unknown> }>("select summary, detail from admin.security_alerts where kind = 'research_failure'");
     expect(alerts.length).toBe(1);
@@ -293,21 +296,21 @@ describe("engines", () => {
 describe("plan limits", () => {
   it("the super admin sets them per plan; experiments per month is enforced and the rest reach the workspace", async () => {
     ok(await Console.setPlanLimits(admin, meta, { planKey: "growth", maxExperimentsMonth: 1000, maxPersonas: 40, maxRounds: 3, maxAdsPerTest: 4 }));
-    const l = ok(await Research.workspaceLimits(cmo));
+    const l = ok(await Research.workspaceLimits(lead));
     expect(l).toMatchObject({ maxPersonas: 40, maxRounds: 3, maxAdsPerTest: 4, maxExperimentsMonth: 1000 });
     const used = l.usedThisMonth;
     ok(await Console.setPlanLimits(admin, meta, { planKey: "growth", maxExperimentsMonth: used, maxPersonas: 40, maxRounds: 3, maxAdsPerTest: 4 }));
-    expect(err(await Research.createExperiment(cmo, meta, INPUT))).toMatch(/this month/);
+    expect(err(await Research.createExperiment(lead, meta, INPUT))).toMatch(/this month/);
     expect((await Console.planLimits(admin)).find((p) => p.planKey === "growth")!.maxExperimentsMonth).toBe(used);
   });
 
   it("personas, rounds and ads per Ad test are checked on the server when an experiment is saved", async () => {
     ok(await Console.setPlanLimits(admin, meta, { planKey: "growth", maxExperimentsMonth: 1000, maxPersonas: 10, maxRounds: 2, maxAdsPerTest: 2 }));
-    expect(err(await Research.createExperiment(cmo, meta, { ...INPUT, inputs: { ...INPUT.inputs, personaCount: 11 } }))).toMatch(/10 personas/);
-    expect(err(await Research.createExperiment(cmo, meta, { ...INPUT, inputs: { ...INPUT.inputs, rounds: 3 } }))).toMatch(/2 discussion rounds/);
-    expect(err(await Research.createExperiment(cmo, meta, { ...INPUT, inputs: { ...INPUT.inputs, options: ["A", "B", "C"] } }))).toMatch(/2 ads/);
+    expect(err(await Research.createExperiment(lead, meta, { ...INPUT, inputs: { ...INPUT.inputs, personaCount: 11 } }))).toMatch(/10 personas/);
+    expect(err(await Research.createExperiment(lead, meta, { ...INPUT, inputs: { ...INPUT.inputs, rounds: 3 } }))).toMatch(/2 discussion rounds/);
+    expect(err(await Research.createExperiment(lead, meta, { ...INPUT, inputs: { ...INPUT.inputs, options: ["A", "B", "C"] } }))).toMatch(/2 ads/);
     // Ads per test applies to the Ad model only.
-    ok(await Research.createExperiment(cmo, meta, { ...INPUT, modelType: "scenario_simulation", inputs: { ...INPUT.inputs, options: ["$49", "$99", "$149"] } }));
+    ok(await Research.createExperiment(lead, meta, { ...INPUT, modelType: "scenario_simulation", inputs: { ...INPUT.inputs, options: ["$49", "$99", "$149"] } }));
   });
 
   it("rejects limits outside sensible bounds", async () => {
@@ -321,11 +324,11 @@ describe("plan limits", () => {
 describe("sales playbook panel", () => {
   it("shows approved playbooks with buyer profile, objections and messaging to sales, never drafts or research data", async () => {
     const id = await completed();
-    ok(await Research.sendBuyerProfile(cmo, meta, id));
+    ok(await Research.sendBuyerProfile(lead, meta, id));
     await drain();
-    const l = ok(await Sales.pendingResearchLists(cmo)).find((p) => p.experimentId === id)!;
+    const l = ok(await Sales.pendingResearchLists(lead)).find((p) => p.experimentId === id)!;
     expect(ok(await Sales.playbookPanel(rep, {})).map((p) => p.listId)).not.toContain(l.listId);
-    ok(await Sales.approveResearchList(cmo, meta, l.listId));
+    ok(await Sales.approveResearchList(lead, meta, l.listId));
     const panel = ok(await Sales.playbookPanel(rep, { listId: l.listId }));
     expect(panel.length).toBe(1);
     expect(panel[0].buyerProfile.jobTitles.length).toBeGreaterThan(0);
@@ -334,11 +337,11 @@ describe("sales playbook panel", () => {
   });
 
   it("other businesses' playbooks never show", async () => {
-    const id = await completed(otherCmo);
-    ok(await Research.sendBuyerProfile(otherCmo, meta, id));
+    const id = await completed(otherLead);
+    ok(await Research.sendBuyerProfile(otherLead, meta, id));
     await drain();
-    const l = ok(await Sales.pendingResearchLists(otherCmo)).find((p) => p.experimentId === id)!;
-    ok(await Sales.approveResearchList(otherCmo, meta, l.listId));
+    const l = ok(await Sales.pendingResearchLists(otherLead)).find((p) => p.experimentId === id)!;
+    ok(await Sales.approveResearchList(otherLead, meta, l.listId));
     expect(ok(await Sales.playbookPanel(rep, {})).map((p) => p.listId)).not.toContain(l.listId);
     expect(ok(await Sales.playbookPanel(rep, { listId: l.listId }))).toEqual([]);
   });

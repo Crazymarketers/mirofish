@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import * as Research from "@/modules/research";
-import { requireActor } from "@/shared/security/request-context";
+import { researchPage } from "@/app/marketing/page-guard";
 import type { ReactNode } from "react";
 import { when } from "@/shared/format";
 
@@ -11,7 +11,7 @@ const CONF: Record<string, string> = { low: "Low", medium: "Medium", high: "High
 
 /** Two or three finished experiments side by side: the same fields for each, so the difference is easy to see. */
 export default async function Compare({ searchParams }: PageProps<"/marketing/experiments/compare">) {
-  const actor = await requireActor("research.workspace");
+  const actor = await researchPage();
   const sp = await searchParams;
   const ids = (typeof sp.ids === "string" ? sp.ids : "").split(",").filter(Boolean).slice(0, 4);
   const r = await Research.compare(actor, ids);
