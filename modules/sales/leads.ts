@@ -34,8 +34,10 @@ export function createLead(actor: Actor, meta: Meta, input: { contactId: string;
     const p = await R.getContact(c.q, c.tenantId, id);
     if (!p) return refuse("That person isn’t in your prospects.");
     if (await R.contactHasLead(c.q, p.id)) refuse("This person is already a lead.");
-    const source = ["search", "ads", "idea", "owner"].includes(input.source ?? "") ? input.source! : "search";
-    const leadId = await R.createLead(c.q, c.tenantId, { contactId: p.id, companyId: p.companyId, ownerId: c.userId, source });
+    // A person from an approved research list carries that experiment, so what happens next can be learned from.
+    const experimentId = await R.experimentForContact(c.q, c.tenantId, p.id, p.companyId);
+    const source = experimentId ? "research" : ["search", "ads", "idea", "owner"].includes(input.source ?? "") ? input.source! : "search";
+    const leadId = await R.createLead(c.q, c.tenantId, { contactId: p.id, companyId: p.companyId, ownerId: c.userId, source, experimentId });
     await publish(c.q, { type: "lead.created", payload: { leadId, source } });
     await log(c, meta, { action: "lead.created", targetType: "lead", targetId: leadId, label: `Added ${p.name} as a lead` });
     return ok({ leadId }, `${p.name} is now one of your leads`);
@@ -75,6 +77,7 @@ async function applyActivity(c: Ctx, input: z.input<typeof Activity>): Promise<s
   await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: a.kind, outcome, notes: a.notes.trim() });
   const next: Stage | undefined = a.kind === "meeting" && forward(l.stage, "meeting") ? "meeting" : a.kind !== "note" && l.stage === "new" ? "contacted" : undefined;
   await R.updateLead(c.q, c.tenantId, l.id, { stage: next, lastOutcome: outcome ?? undefined, nextStep: a.nextStep, nextAt: a.nextAt === undefined ? undefined : a.nextAt ? new Date(a.nextAt) : null });
+  if (next && next !== l.stage) await publish(c.q, { type: "lead.stage_changed", payload: { leadId: l.id, from: l.stage, to: next } });
   if (a.kind === "call") await publish(c.q, { type: "call.logged", payload: { leadId: l.id, outcome: outcome ?? "none" } });
   if (a.kind === "meeting" && a.nextAt) await publish(c.q, { type: "meeting.booked", payload: { leadId: l.id, meetingId: `${l.id}:${a.nextAt}`, at: a.nextAt } });
   if (outcome) await publish(c.q, { type: "outcome.tagged", payload: { leadId: l.id, tag: outcome } });
@@ -99,6 +102,7 @@ export function moveStage(actor: Actor, meta: Meta, input: z.input<typeof Move>)
     const valueCents = m.value !== undefined ? Math.round(m.value * 100) : undefined;
     await R.updateLead(c.q, c.tenantId, l.id, { stage: m.stage, valueCents, lostReason: m.stage === "lost" ? m.lostReason! : null });
     await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: "stage", outcome: null, notes: `${STAGE_LABEL[l.stage]} → ${STAGE_LABEL[m.stage]}${m.lostReason ? `: ${m.lostReason}` : ""}` });
+    if (m.stage !== l.stage) await publish(c.q, { type: "lead.stage_changed", payload: { leadId: l.id, from: l.stage, to: m.stage } });
     if (m.stage === "won") await publish(c.q, { type: "deal.won", payload: { dealId: l.id, value: (valueCents ?? l.valueCents) / 100 } });
     if (m.stage === "lost") await publish(c.q, { type: "deal.lost", payload: { dealId: l.id, reason: m.lostReason! } });
     await log(c, meta, { action: "lead.stage_changed", targetType: "lead", targetId: l.id, label: `Moved ${l.name} to ${STAGE_LABEL[m.stage]}`,
