@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { IdeaTestInputsSchema, isIdeaTestInputs, priceLabel, type IdeaTestInputs } from "./models/idea-test/inputs";
+import { IdeaTestBlockSchema } from "./models/idea-test/result";
 
 /**
  * The research module's shared shapes: the four research models, the run stages, what a business sends in, and the
@@ -11,13 +13,17 @@ import { z } from "zod";
 
 // ---------- Research models ----------
 
-export const MODEL_TYPES = ["buyer_panel", "scenario_simulation", "social_reaction", "market_simulation"] as const;
+/**
+ * idea_test replaced scenario_simulation on 2026-12-04 (the business-facing models are Ad, Idea, Reaction and Market).
+ * Scenario simulation never ran in production, so nothing was migrated.
+ */
+export const MODEL_TYPES = ["buyer_panel", "idea_test", "social_reaction", "market_simulation"] as const;
 export type ModelType = (typeof MODEL_TYPES)[number];
 
 /** What each model is called and does, in the words a business sees. */
 export const MODEL_LABELS: Record<ModelType, { name: string; summary: string }> = {
   buyer_panel: { name: "Buyer panel", summary: "Simulated buyers react to your offer one by one, then discuss it as a group." },
-  scenario_simulation: { name: "Scenario simulation", summary: "Simulated buyers play out a sales or buying situation step by step." },
+  idea_test: { name: "Idea test", summary: "Simulated buyers decide whether to buy a new product or offer, at what price, and whether they'd stay." },
   social_reaction: { name: "Social reaction", summary: "Simulated people react to your message and to each other, as they would online." },
   market_simulation: { name: "Market simulation", summary: "A larger simulated market shows which segments take up your offer, and why." },
 };
@@ -93,19 +99,44 @@ export const InputsSchema = z.object({
 export type Audience = z.output<typeof AudienceSchema>;
 export type Inputs = z.output<typeof InputsSchema>;
 
+/** Inputs as stored: the panel shape, or a model's own shape for models that have one (Idea test). */
+export type ExperimentInputs = Inputs | IdeaTestInputs;
+export type { IdeaTestInputs };
+export { isIdeaTestInputs };
+/** How many personas the run uses, whichever input shape it has. */
+export const panelSize = (i: ExperimentInputs): number => i.personaCount;
+/**
+ * The panel-shaped view of any model's inputs, for the shared layer (evidence, personas, protocol, estimate). An Idea
+ * test's tested prices are its options ("$99 a month"), so option scores and price findings line up across models.
+ */
+export const panelView = (i: ExperimentInputs): Inputs =>
+  isIdeaTestInputs(i)
+    ? { options: i.pricing.pricePoints.map((p) => priceLabel(p, i.pricing.currency, i.pricing.model, i.pricing.unit)), segments: i.segments,
+        questions: i.questions, personaCount: i.personaCount, rounds: i.rounds }
+    : i;
+
 const Domain = z.string().transform((s) => clean(s).toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, ""))
   .pipe(z.string().regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, "Enter competitor websites like example.com").max(120));
 
-export const CreateExperimentSchema = z.object({
-  modelType: z.enum(MODEL_TYPES, { message: "Pick a research model" }),
+const experimentCommon = {
   brief: BriefSchema,
   audience: AudienceSchema,
-  inputs: InputsSchema.default(InputsSchema.parse({})),
   /** Experiments that answer the same question across models share a study, so their findings are compared. */
   studyId: z.string().uuid("That study isn’t recognised").optional(),
   /** Competitor websites to gather news about as evidence. */
   competitors: z.array(Domain).max(5, "Up to 5 competitors").default([]),
+};
+const PANEL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, "idea_test"> => m !== "idea_test");
+const PanelExperiment = z.object({
+  modelType: z.enum(PANEL_MODELS as [Exclude<ModelType, "idea_test">, ...Exclude<ModelType, "idea_test">[]]),
+  inputs: InputsSchema.default(InputsSchema.parse({})),
+  ...experimentCommon,
 }).strict();
+/** brief is the idea itself; audience is the target customer. */
+const IdeaTestExperiment = z.object({ modelType: z.literal("idea_test"), inputs: IdeaTestInputsSchema, ...experimentCommon }).strict();
+
+export const CreateExperimentSchema = z.discriminatedUnion("modelType", [PanelExperiment, IdeaTestExperiment],
+  { error: (i) => (i.code === "invalid_union" ? "Pick a research model" : undefined) });
 
 // ---------- The standard ResearchResult ----------
 
@@ -220,6 +251,12 @@ export const ResearchResultSchema = z.object({
     cost: z.object({ amountCents: z.number().int().min(0), currency: z.string().regex(/^[A-Z]{3}$/) }),
     durationMs: z.number().int().min(0),
   }),
+  /** The Idea test's own section. Required for an Idea test, absent for every other model. */
+  ideaTest: IdeaTestBlockSchema.optional(),
+}).superRefine((r, ctx) => {
+  const idea = r.runMetadata.modelType === "idea_test";
+  if (idea && !r.ideaTest) ctx.addIssue({ code: "custom", path: ["ideaTest"], message: "An Idea test needs its Idea test section" });
+  if (!idea && r.ideaTest) ctx.addIssue({ code: "custom", path: ["ideaTest"], message: "Only an Idea test has an Idea test section" });
 });
 
 export type ResearchResult = z.output<typeof ResearchResultSchema>;
@@ -293,7 +330,8 @@ export type RunPlan = {
   modelType: ModelType;
   brief: string;
   audience: Audience;
-  inputs: Inputs;
+  /** As the business entered them: the panel shape, or the model's own (Idea test). panelView() gives the panel shape. */
+  inputs: ExperimentInputs;
   focusGroup: { groups: { name: string; count: number }[]; personas: PersonaRecord[] };
   evidence: EvidenceBrief[];
   /** What real customers said (from the Learning module), per segment. */

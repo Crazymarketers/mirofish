@@ -1,4 +1,4 @@
-import { MODEL_TYPES, PROTOCOL, type Inputs, type ModelType } from "./types";
+import { MODEL_TYPES, PROTOCOL, type ExperimentInputs, type Inputs, type ModelType } from "./types";
 
 /**
  * What each research model tells the shared layer about itself: how to estimate a run's work before it starts, how big
@@ -12,9 +12,13 @@ import { MODEL_TYPES, PROTOCOL, type Inputs, type ModelType } from "./types";
 export type PlanShape = { personas: number; groups: number; rounds: number; interviews: number; questions: number; options: number; evidence: number };
 export type WorkEstimate = { llmCalls: number; tokens: number };
 export type ModelProfile = {
-  estimate: (inputs: Inputs, plan: PlanShape) => WorkEstimate;
-  /** Focus group size the model accepts. step: the size must be a multiple of it (B2B buying groups of 3, say). */
-  panel: { min: number; max: number; step?: number };
+  /** inputs are as the business entered them (a model with its own inputs, like the Idea test, reads its own shape). */
+  estimate: (inputs: ExperimentInputs, plan: PlanShape) => WorkEstimate;
+  /**
+   * Focus group size the model accepts. step: the size must be a multiple of it (B2B buying groups of 3, say); a model
+   * whose step depends on its inputs (the Idea test: threes for B2B only) gives a function of them.
+   */
+  panel: { min: number; max: number; step?: number | ((inputs: ExperimentInputs) => number) };
   maxRounds: number;
 };
 
@@ -28,7 +32,7 @@ export const SAFETY_MARGIN = 1.25;
  */
 export const TOKENS = { individual: 1800, discussion: 2500, critic: 3000, interview: 1500, synthesis: 8000, evidence: 120 } as const;
 
-export function defaultEstimate(_inputs: Inputs, p: PlanShape): WorkEstimate {
+export function defaultEstimate(_inputs: ExperimentInputs, p: PlanShape): WorkEstimate {
   const options = Math.max(1, p.options);
   const calls = {
     individual: p.personas * options,
@@ -49,7 +53,7 @@ const profiles = new Map<string, ModelProfile>(MODEL_TYPES.map((m) => [m, DEFAUL
 
 export function registerModelProfile(modelType: string, p: ModelProfile): void {
   if (!/^[a-z_]{2,40}$/.test(modelType)) throw new Error("A model type is lowercase, like buyer_panel");
-  if (p.panel.min < 1 || p.panel.max < p.panel.min || (p.panel.step ?? 1) < 1) throw new Error("Panel limits are the wrong way round");
+  if (p.panel.min < 1 || p.panel.max < p.panel.min || (typeof p.panel.step === "number" && p.panel.step < 1)) throw new Error("Panel limits are the wrong way round");
   profiles.set(modelType, p);
 }
 export const profileFor = (m: ModelType | string): ModelProfile => profiles.get(m) ?? DEFAULT_PROFILE;
@@ -64,11 +68,19 @@ export const protocolFor = (inputs: Inputs, personas: number) => ({
   stages: PROTOCOL, rounds: inputs.rounds, interviews: interviewsFor(personas), questions: inputs.questions,
 });
 
+/** The size step for this model and these inputs (1 when there is none). */
+export function stepFor(m: ModelType | string, inputs?: ExperimentInputs): number {
+  const { step } = profileFor(m).panel;
+  const n = typeof step === "function" ? (inputs ? step(inputs) : 1) : (step ?? 1);
+  return Number.isInteger(n) && n >= 1 ? n : 1;
+}
+
 /** Why a focus group of this size can't run with this model, or null when it can. */
-export function panelProblem(m: ModelType | string, size: number): string | null {
+export function panelProblem(m: ModelType | string, size: number, inputs?: ExperimentInputs): string | null {
   const { panel } = profileFor(m);
+  const step = stepFor(m, inputs);
   if (size < panel.min) return `This research needs at least ${panel.min} personas in the focus group.`;
   if (size > panel.max) return `This research takes up to ${panel.max} personas in the focus group.`;
-  if (panel.step && size % panel.step !== 0) return `This research needs the focus group in multiples of ${panel.step}.`;
+  if (step > 1 && size % step !== 0) return `This research needs the focus group in multiples of ${step}.`;
   return null;
 }

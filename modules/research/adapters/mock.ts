@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EngineNotFound, type EngineOptions, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
-import { MODEL_TYPES, MODEL_LABELS, PROTOCOL, type ModelType, type ResearchResultInput, type RunPlan, type Stage, type TranscriptInput } from "../types";
+import { MODEL_TYPES, MODEL_LABELS, PROTOCOL, panelView, type ModelType, type ResearchResultInput, type RunPlan, type Stage, type TranscriptInput } from "../types";
+import { isIdeaTestInputs, priceLabel } from "../models/idea-test/inputs";
+import { demoIdeaTest, type IdeaDemoState } from "../models/idea-test/demo";
 
 /**
  * Demo engine: realistic made-up results in the standard ResearchResult shape, with no network, no LLM and no cost, so
@@ -22,6 +24,8 @@ type State = {
   a: { i: string[]; z: string[]; l: string[]; j: string[] };
   /** Evidence refs the run may cite (up to 6), and persona objections by key (shortened). */
   e: string[];
+  /** Idea test only: what the demo Idea test section needs. */
+  x?: IdeaDemoState;
 };
 
 const encode = (s: State) => "rx_" + Buffer.from(JSON.stringify(s)).toString("base64url");
@@ -151,8 +155,17 @@ function build(s: State, durationMs: number): ResearchResultInput {
   // Stays under the token cap the business accepted, as a real engine must.
   const prompt = Math.floor(s.mt * (0.35 + r.next() * 0.15)), completion = Math.floor(s.mt * (0.1 + r.next() * 0.05));
   const cite = (k: number) => (s.e.length ? [s.e[k % s.e.length]] : []);
+  const ideaTest = s.x ? demoIdeaTest(s.x, r, { personaCount: s.pc, segments: ordered.map((g) => g.segment), topObjection: objections[0]?.label ?? "Price" }) : undefined;
+  if (ideaTest) {
+    // An Idea test scores each tested price by the share who would buy at it.
+    const x = s.x!;
+    scores.splice(0, scores.length, ...ideaTest.pricing.points.map((p) => ({ kind: "option" as const, label: priceLabel(p.price, x.cur, x.pm, x.u), score: Math.round(p.purchaseRate * 100), n: s.pc })));
+  }
   return {
-    verdict: `In this demo ${label}, "${plain(best.label)}" did best with a score of ${best.score} out of 100, mainly with ${plain(titles[0], 40).toLowerCase()}s in ${plain(where[0], 40)}.`,
+    ...(ideaTest ? { ideaTest } : {}),
+    verdict: ideaTest
+      ? `In this demo idea test, ${Math.round(ideaTest.viability.demandShare * 100)}% would buy at the proposed price and ${priceLabel(ideaTest.pricing.recommendedPrice, s.x!.cur, s.x!.pm, s.x!.u)} earned the most.`
+      : `In this demo ${label}, "${plain(best.label)}" did best with a score of ${best.score} out of 100, mainly with ${plain(titles[0], 40).toLowerCase()}s in ${plain(where[0], 40)}.`,
     confidence: {
       level: "low",
       reasons: [
@@ -244,13 +257,19 @@ export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): Res
     async createExperiment(plan: RunPlan) {
       if (!MODEL_TYPES.includes(plan.modelType)) throw new Error("Unknown research model");
       if (!plan.focusGroup.personas.length) throw new Error("No approved personas");
+      const inputs = plan.inputs;
+      if (plan.modelType === "idea_test" && !isIdeaTestInputs(inputs)) throw new Error("An Idea test needs its own inputs");
       // Seeded by the brief plus a random part, so two runs of the same brief differ a little, like real simulations.
       const seed = createHash("sha256").update(plan.brief).update(randomBytes(8)).digest().readUInt32BE(0);
       const a = plan.audience;
       return encode({
-        v: 2, t: plan.tenantId, m: plan.modelType, s: seed, c: now(), o: plan.inputs.options, g: plan.focusGroup.groups.map((g) => g.name).slice(0, 8),
+        v: 2, t: plan.tenantId, m: plan.modelType, s: seed, c: now(), o: panelView(inputs).options, g: plan.focusGroup.groups.map((g) => g.name).slice(0, 8),
         pc: plan.focusGroup.personas.length, r: plan.protocol.rounds, iv: plan.protocol.interviews, mt: Math.max(1000, plan.limits.maxTokens),
         a: { i: a.industries, z: a.companySizes, l: a.locations, j: a.jobTitles }, e: plan.evidence.slice(0, 6).map((x) => x.ref),
+        x: plan.modelType === "idea_test" && isIdeaTestInputs(inputs) ? {
+          mk: inputs.market, cur: inputs.pricing.currency, pm: inputs.pricing.model, u: inputs.pricing.unit, pp: inputs.pricing.proposedPrice,
+          pts: inputs.pricing.pricePoints, h: inputs.horizonMonths, f: inputs.features, alt: inputs.alternatives.map((a) => a.name),
+        } : undefined,
       });
     },
     async run(ref) { decode(ref); },
