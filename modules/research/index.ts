@@ -13,6 +13,7 @@ import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import { registerConsumer } from "@/shared/events/consume";
+import { assertCurrentConsent, ConsentRequired } from "@/modules/disclaimer";
 import { EngineNotFound, type EngineRef } from "./contract";
 import { engineByKey, engineFor } from "./engine";
 import { gather } from "./evidence";
@@ -42,6 +43,7 @@ import {
  *   row-level security. Nothing from one business is ever read for another's run.
  * - Engines are only called by the background job, never while a request waits; their answers are checked before
  *   anything is stored, their error text is never shown, and which engine ran is only shown in the super admin console.
+ * - Preparing, creating or running an experiment needs the person's acceptance of the current AI simulation disclaimer (modules/disclaimer).
  */
 export * from "./types";
 export { registerModelProfile, type ModelProfile, type PlanShape, type WorkEstimate } from "./profiles";
@@ -98,6 +100,8 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>, perm: Per
       return { ok: false, error: msg, field: i?.path.join(".") || undefined };
     }
     if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
+    // field "consent": the screen sends the person to read and accept the AI simulation disclaimer.
+    if (e instanceof ConsentRequired) return { ok: false, error: e.message, field: "consent" };
     throw e;
   }
 }
@@ -114,6 +118,7 @@ const settings = () => asPlatform((q) => researchSettings(q));
 export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof CreateExperimentSchema>): Promise<Result<{ experimentId: string }>> {
   return tx(actor, async (c) => {
     const p = CreateExperimentSchema.parse(input);
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     await writable(c);
     if ((await R.createdSince(c.q, c.tenantId, new Date(Date.now() - 3600_000))) >= HOURLY_LIMIT)
       refuse(`Your business has set up ${HOURLY_LIMIT} experiments in the last hour. Try again later.`);
@@ -136,6 +141,7 @@ export async function prepare(actor: Actor, meta: Meta, experimentId: string): P
     const e = await mustGet(c, experimentId, true);
     if (e.status !== "draft" && !(e.status === "failed" && !e.startedAt) && e.status !== "awaiting_approval")
       refuse(e.status === "preparing" ? "This experiment is already being prepared." : "This experiment has already been run. Copy it to prepare it again.");
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     await writable(c);
     const fee = s.prepareFeeCredits;
     if (fee > 0) {
@@ -414,6 +420,7 @@ export async function run(actor: Actor, meta: Meta, experimentId: string, accept
     const e = await mustGet(c, experimentId, true);
     if (isActive(e.status)) refuse("This experiment is already running.");
     if (e.status === "complete") refuse("This experiment has already finished. Copy it to run it again.");
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     if (e.status === "draft" || e.status === "preparing") refuse("Prepare the experiment and approve its focus group first.");
     const g = await L.focusGroup(c.q, c.tenantId, e.id);
     if (!g || g.status !== "approved") refuse("Nothing runs until the focus group is approved.");

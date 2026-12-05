@@ -88,3 +88,16 @@ Plug-in points for model threads: `registerModelProfile(modelType, { estimate, p
 
 Real HTTP engine adapters, research screens, a live persona writer (the demo writer is deterministic), the Marketing
 department's budget gate in `run`, and mapping `buyerProfile` onto prospect search filters (the sales hand-off).
+
+## AI simulation disclaimer
+
+- `createExperiment`, `prepare` and `run` refuse with `{ ok: false, field: "consent" }` until the signed-in person has accepted the
+  current disclaimer version (per person, per business). Send them to `/app/research/consent?next=<this page>`.
+- Wording and version: `modules/disclaimer/text.ts`. Changing the agreed wording needs a new version and fingerprint
+  (`modules/disclaimer/fingerprint.ts`); a new version asks everyone to accept again.
+- Screens use `components/research/Disclaimer.tsx`: `SimulationNotice` (top of results) and `SimulationFooter` (bottom),
+  `SimulatedLabel kind="persona"` on persona cards and quotes, `SimulatedLabel kind="sales"` on buyer profiles and
+  playbooks sent to sales, `OutcomeCaveat` in desired-outcome mode.
+- Exports: `withDisclaimer(html)` for shared links and HTML-to-PDF, `disclaimerText("short" | "full")` for other PDF
+  renderers. tests/disclaimer/screens.test.tsx fails if a research file named `*export*`, `*pdf*` or `*share*` doesn't
+  import the disclaimer.

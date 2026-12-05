@@ -12,7 +12,7 @@ import type { Actor } from "@/modules/identity/permissions";
 import { dispatchEvents } from "@/shared/events/consume";
 import { publish } from "@/shared/events/outbox";
 import { withPlatform, withSystem } from "@/shared/db/tenant";
-import { PLATFORM_ACTOR, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
+import { PLATFORM_ACTOR, acceptDisclaimer, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
 import { runToComplete } from "../helpers/research";
 
 /**
@@ -85,6 +85,7 @@ beforeAll(async () => {
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
   otherCmo = { userId: await makeUser(o, "cmo"), tenantId: o, role: "cmo" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
+  await acceptDisclaimer(owner, cmo, otherOwner, otherCmo);
   panel = await completed(cmo, "buyer_panel");
   reaction = await completed(cmo, "social_reaction");
   market = await completed(cmo, "market_simulation");
