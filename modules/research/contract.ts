@@ -42,6 +42,9 @@ export type EngineStatus =
 /** The engine has no such experiment for this business. */
 export class EngineNotFound extends Error { constructor() { super("No such experiment on this engine"); } }
 
+/** The engine service is reachable but not set up for this model (for example, no approved memory-graph service). Not retried. */
+export class EngineNotConfigured extends Error { constructor() { super("This research engine isn't set up"); } }
+
 export type EngineOptions = {
   now?: () => number;
   /** HTTP adapters only: the fetch to use (tests pass a fake engine service). */

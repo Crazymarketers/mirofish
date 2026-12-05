@@ -15,7 +15,10 @@ import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import { registerConsumer } from "@/shared/events/consume";
 import { assertCurrentConsent, ConsentRequired } from "@/modules/disclaimer";
-import { EngineNotFound, type EngineRef } from "./contract";
+import { EngineNotConfigured, EngineNotFound, type EngineRef } from "./contract";
+import { loadFigures, priceInUsd } from "./figures";
+import { checkAgainstInputs, traceMarket, withEnteredPrice } from "./checks";
+import { marketContext } from "./reaction-market";
 import { engineByKey, engineFor } from "./engine";
 import "./ad-test"; // registers the Ad test profile with the shared layer
 import { ImageRefused, assetsBelong, purgeExpiredAdImages, storeAdImage, touchAssets } from "./ad-images";
@@ -28,8 +31,8 @@ import { compare, predictionOf } from "./validation";
 import * as R from "./repo";
 import * as L from "./layer-repo";
 import {
-  CreateExperimentSchema, MODEL_LABELS, panelSize, panelView, PersonaFieldsSchema, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
-  type BusinessResult, type ExperimentStatus, type ModelType, type Persona, type PersonaRecord, type ResearchResult, type RunPlan, type Status,
+  CreateExperimentSchema, MODEL_LABELS, panelView, PersonaFieldsSchema, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
+  type BusinessResult, type ExperimentStatus, type MarketInputs, type ModelType, type Persona, type PersonaRecord, type ResearchResult, type RunPlan, type Status,
 } from "./types";
 
 /**
@@ -124,6 +127,12 @@ function auditShape(p: z.output<typeof CreateExperimentSchema>): Record<string, 
   if (p.modelType === "ad_test")
     return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, ads: p.inputs.ads.length,
       images: p.inputs.ads.filter((x) => x.format === "image").length, competitors: p.competitors.length };
+  // Sizes only, never the business's words: seed documents, briefs and market names stay out of the audit log.
+  if (p.modelType === "reaction")
+    return { modelType: p.modelType, announcementType: p.inputs.announcementType, stakeholders: p.inputs.stakeholders.length, seedDocuments: p.inputs.seedDocuments.length,
+      seedCharacters: p.inputs.seedDocuments.reduce((n, d) => n + d.text.length, 0), rounds: p.inputs.rounds, personaCount: p.inputs.personaCount, competitors: p.competitors.length };
+  if (p.modelType === "market")
+    return { modelType: p.modelType, markets: p.inputs.markets.length, horizonMonths: p.inputs.horizonMonths, personaCount: p.inputs.personaCount, competitors: p.competitors.length };
   return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, options: p.inputs.options.length, competitors: p.competitors.length };
 }
 
@@ -689,7 +698,7 @@ async function failRun(tenantId: string, id: string, error: string) {
 async function prep(e: R.Experiment): Promise<Again> {
   if (e.status !== "preparing") return;
   const s = await settings();
-  const found = await withSystem(e.tenantId, (q) => gather({ q, tenantId: e.tenantId, modelType: e.modelType, brief: e.brief, audience: e.audience, inputs: panelView(e.inputs), competitors: e.competitors }));
+  const found = await withSystem(e.tenantId, (q) => gather({ q, tenantId: e.tenantId, modelType: e.modelType, brief: e.brief, audience: e.audience, inputs: e.inputs, competitors: e.competitors }));
   if (found.failed.length) log("research evidence source failed", { experimentId: e.id, sources: found.failed });
   await withSystem(e.tenantId, async (q) => {
     const cur = await R.get(q, e.tenantId, e.id, true);
@@ -699,7 +708,7 @@ async function prep(e: R.Experiment): Promise<Again> {
     const facts = await audienceFacts(q).catch(() => null);
     const grounding = await L.groundingFor(q, e.tenantId, e.modelType);
     const prof = profileFor(e.modelType), cap = capFor(s, (await getTenant(q, e.tenantId))?.planKey ?? null);
-    let n = Math.max(prof.panel.min, Math.min(panelSize(e.inputs), cap.maxPersonas, prof.panel.max));
+    let n = Math.max(prof.panel.min, Math.min(panelView(e.inputs).personaCount, cap.maxPersonas, prof.panel.max));
     const step = stepFor(e.modelType, e.inputs);
     if (step > 1) n = Math.max(step, n - (n % step));
     const members: { personaId: string; groupName: string }[] = [];
@@ -753,10 +762,24 @@ async function start(e: R.Experiment): Promise<Again> {
   if (!ref) {
     const plan = await withSystem(e.tenantId, (q) => planFor(q, e));
     if (!plan.limits.maxTokens) throw new Error("No accepted estimate for this run");
-    ref = await engine.createExperiment(plan);
+    // Market runs take the markets' public figures with them, fetched here in the background, never in a request.
+    if (e.modelType === "market") {
+      const gathered = await withSystem(e.tenantId, (q) => L.evidenceFor(q, e.tenantId, e.id));
+      plan.market = await marketContext(e.inputs as MarketInputs, gathered);
+    }
+    try { ref = await engine.createExperiment(plan); }
+    catch (err) {
+      // Not set up for this model: retrying won't help, and a demo result in its place would mislead. Fail it now.
+      if (err instanceof EngineNotConfigured) { log("research engine is not configured", { experimentId: e.id, engine: engine.key }); return failRun(e.tenantId, e.id, FAILED); }
+      throw err;
+    }
     if (!(await withSystem(e.tenantId, (q) => R.saveEngineRef(q, e.tenantId, e.id, engine.key, ref!)))) return;
   }
-  await engine.run({ tenantId: e.tenantId, experimentId: ref });
+  try { await engine.run({ tenantId: e.tenantId, experimentId: ref }); }
+  catch (err) {
+    if (err instanceof EngineNotConfigured || err instanceof EngineNotFound) { log("research engine refused the start", { experimentId: e.id, engine: engine.key }); return failRun(e.tenantId, e.id, FAILED); }
+    throw err;
+  }
   const begun = await withSystem(e.tenantId, async (q) => {
     if (!(await R.markStarted(q, e.tenantId, e.id, "individual_evaluation", 0))) return false;
     await R.enqueue(q, e.tenantId, { experimentId: e.id, operation: "poll", afterMs: timing.pollMs, maxAttempts: MAX_ATTEMPTS });
@@ -771,6 +794,13 @@ async function complete(e: R.Experiment, engineKey: string, raw: { result: unkno
   if (!v.ok) { log("research engine returned an invalid result", { experimentId: e.id, engine: engineKey, issues: v.issues.map(clean) }); return failRun(e.tenantId, e.id, INCOMPLETE); }
   // The result must say which model produced it; anything else means it isn't this run's.
   if (v.result.runMetadata.modelType !== e.modelType) { log("research engine returned another model's result", { experimentId: e.id, engine: engineKey }); return failRun(e.tenantId, e.id, INCOMPLETE); }
+  // It must answer the question asked: the same markets, stakeholder groups, horizon and kind of announcement.
+  const off = checkAgainstInputs(e.modelType, e.inputs, e.audience, v.result);
+  if (off.length) { log("research engine answered a different question", { experimentId: e.id, engine: engineKey, issues: off }); return failRun(e.tenantId, e.id, INCOMPLETE); }
+  // Market: our own figures (cache only) and our own price conversion, read before the experiment is locked.
+  const mk = e.modelType === "market" ? e.inputs as MarketInputs : null;
+  const figures = mk ? await loadFigures(mk.markets.map((m) => m.countryCode), { cacheOnly: true }) : [];
+  const yearlyUsd = mk ? await priceInUsd(mk.product.price, { cacheOnly: true }) : null;
   const failed = await withSystem(e.tenantId, async (q) => {
     const cur = await R.get(q, e.tenantId, e.id, true);
     if (!cur || isFinal(cur.status)) return false;
@@ -778,7 +808,8 @@ async function complete(e: R.Experiment, engineKey: string, raw: { result: unkno
     const t = checkTranscript(raw?.transcript, { personaKeys: g.snapshot!.personas.map((p) => p.key), rounds: panelView(e.inputs).rounds });
     if (!t.ok) { log("research engine skipped the protocol", { experimentId: e.id, engine: engineKey, issues: t.issues.map(clean) }); return true; }
     const evidence = await L.evidenceFor(q, e.tenantId, e.id);
-    const result = traceClaims(v.result, evidence.map((x) => ({ ref: x.ref, title: x.title, url: x.url, kind: x.kind, publishedAt: x.publishedAt, retrievedAt: x.retrievedAt })));
+    const traced = traceClaims(v.result, evidence.map((x) => ({ ref: x.ref, title: x.title, url: x.url, kind: x.kind, publishedAt: x.publishedAt, retrievedAt: x.retrievedAt })));
+    const result = mk ? traceMarket(withEnteredPrice(traced, mk, yearlyUsd), evidence, figures) : traced;
     await R.finish(q, e.tenantId, e.id, { status: "complete", result });
     await L.saveTranscript(q, e.tenantId, e.id, t.transcript);
     // Calibration: every prediction saved with an id, for scoring against real results later.

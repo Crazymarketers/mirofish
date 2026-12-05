@@ -3,6 +3,9 @@ import type { EngineFactory, ResearchEngine } from "./contract";
 import { mockEngine } from "./adapters/mock";
 import { tinytroupeEngine } from "./adapters/tinytroupe";
 import { concordiaEngine, concordiaConfigured } from "./adapters/concordia";
+import { mirofishEngine } from "./adapters/mirofish";
+import { agentsocietyEngine } from "./adapters/agentsociety";
+import { engineUrlOk } from "./adapters/http";
 
 /** Picks the engine adapter for each research model. Server-side only: which engine ran is never shown to a business. */
 
@@ -14,6 +17,14 @@ export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
   mock: (o) => mockEngine(o),
   concordia: (o) => concordiaEngine(o),
   tinytroupe: (o) => tinytroupeEngine(o),
+  mirofish: (o) => mirofishEngine(o),
+  agentsociety: (o) => agentsocietyEngine(o),
+};
+
+/** Reaction and Market: their engine service, once configured. */
+const SERVICES: Partial<Record<ModelType, { key: string; urlEnv: string; liveEnv?: string }>> = {
+  reaction: { key: "mirofish", urlEnv: "RESEARCH_MIROFISH_URL", liveEnv: "RESEARCH_REACTION_LIVE" },
+  market: { key: "agentsociety", urlEnv: "RESEARCH_AGENTSOCIETY_URL" },
 };
 
 /** The TinyTroupe service is configured: its URL and the shared service token (32+ characters). */
@@ -29,7 +40,12 @@ export function tinytroupeConfigured(env: Record<string, string | undefined> = p
 export function routeFor(modelType: ModelType, env: Record<string, string | undefined> = process.env): string {
   if (modelType === "idea_test" && concordiaConfigured(env)) return "concordia";
   if (modelType === "ad_test" && tinytroupeConfigured(env)) return "tinytroupe";
-  return "mock";
+  // Reaction and Market need their service URL and a service token of 32+ characters; Reaction also needs
+  // RESEARCH_REACTION_LIVE exactly "true" (off until the MiroFish engine's memory graph is in place).
+  const s = SERVICES[modelType];
+  if (!s) return "mock";
+  const configured = engineUrlOk(env[s.urlEnv] ?? "") && (env.ENGINE_SERVICE_TOKEN ?? "").length >= 32;
+  return configured && (!s.liveEnv || env[s.liveEnv] === "true") ? s.key : "mock";
 }
 
 const engines = new Map<string, ResearchEngine>();
