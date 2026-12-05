@@ -62,7 +62,7 @@ services:
 
 secrets:
   ca:
-    file: ${EXTRA_CA_CERT:-/dev/null}
+    file: ${EXTRA_CA_CERT:-./scripts/no-ca.pem}  # keep it inside engines/: newer Docker refuses build secrets outside the project
 
 volumes:
   ollama:

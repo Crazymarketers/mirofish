@@ -50,3 +50,4 @@ engines/**/__pycache__/
 engines/**/.pytest_cache/
 engines/.env
 .superpowers/
+engines/.ca.pem
