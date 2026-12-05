@@ -8,12 +8,14 @@ import { dispatchEvents } from "@/shared/events/consume";
 import "@/modules/sales"; // registers the sales timeline consumer
 import "@/modules/billing/receipts"; // registers the receipt email consumer
 import * as AI from "@/modules/ai"; // registers the call-summary consumer
+import { runResearchJobs } from "@/modules/research";
 
 /**
  * Scheduled background work: live provider key checks and credit sync, due job retries, cache retention, saved signal
  * searches that are due (new matches notify the salesperson who saved them), calendar sync, alerts for
  * deletion requests close to their 30-day deadline, then sending new alerts and incidents to Slack/email, and handing new
- * events to the modules that consume them (sequence activity and calls onto lead timelines), and writing call summaries. Polling for email-sequence activity
+ * events to the modules that consume them (sequence activity and calls onto lead timelines), writing call summaries, and moving
+ * research runs along (start, check progress, store results, stop cancelled runs). Polling for email-sequence activity
  * whose webhooks aren't delivering runs inside runScheduled.
  * Called every few minutes by the Worker's Cron Trigger (worker.ts) with `Authorization: Bearer $JOBS_SECRET`.
  */
@@ -35,7 +37,9 @@ export async function POST(req: Request) {
     // Call summaries queued by the events just applied, then their own events (the summary appears on the lead).
     const summaries = await AI.runCallSummaries(10);
     if (summaries.written) await dispatchEvents(50);
-    return Response.json({ ...jobs, subscriptionsSynced: subs.synced, searchesRefreshed: searches.ran, searchMatches: searches.matches, callSummaries: summaries.written, meetingsSynced: meetings.people, meetingsChanged: meetings.changed, privacyAlerts: privacy.alerts, alertsSent: delivered.sent, alertsFailed: delivered.failed, eventsApplied: events.applied, eventsFailed: events.failed });
+    // Research runs: engines are only ever called from here, never while a person's request waits.
+    const research = await runResearchJobs(20).catch((e: Error) => { console.error(JSON.stringify({ level: "error", msg: "research jobs failed", error: e.message.slice(0, 200) })); return { done: 0, failed: 1 }; });
+    return Response.json({ ...jobs, subscriptionsSynced: subs.synced, searchesRefreshed: searches.ran, searchMatches: searches.matches, callSummaries: summaries.written, researchJobs: research.done, researchJobsFailed: research.failed, meetingsSynced: meetings.people, meetingsChanged: meetings.changed, privacyAlerts: privacy.alerts, alertsSent: delivered.sent, alertsFailed: delivered.failed, eventsApplied: events.applied, eventsFailed: events.failed });
   } catch (e) {
     console.error(JSON.stringify({ level: "error", msg: "scheduled jobs failed", error: (e as Error).message }));
     return new Response("Try again", { status: 500 });
