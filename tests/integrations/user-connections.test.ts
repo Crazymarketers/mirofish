@@ -18,7 +18,7 @@ let refreshes = 0, revoked: string[] = [], seenTokens: string[] = [];
 let refreshFails: false | "auth" | "server" = false;
 let grantScopes = ["RingOut", "CallControl"];
 const db = <T = Record<string, unknown>>(sql: string, args: unknown[] = []) => withPlatform(PLATFORM_ACTOR, async (q) => (await q.query(sql, args)).rows as T[]);
-let a: string, b: string, ownerA: Actor, repA: Actor, rep2A: Actor, cmoA: Actor, repB: Actor;
+let a: string, b: string, ownerA: Actor, repA: Actor, rep2A: Actor, mktA: Actor, repB: Actor;
 const as = <T>(actor: Actor, fn: Parameters<typeof withTenant<T>>[1]) => withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, fn);
 const save = (actor: Actor, token: string, expiresInMs = 3600_000, refreshInMs = 7 * 86400_000) => as(actor, (q) => UC.saveUserConnection(q, actor, {
   providerKey: KEY, accountLabel: "Desk line", accessToken: token, refreshToken: "refresh-" + token, expiresAt: new Date(Date.now() + expiresInMs),
@@ -49,7 +49,7 @@ beforeAll(async () => {
   ownerA = { userId: await makeUser(a, "owner"), tenantId: a, role: "owner" };
   repA = { userId: await makeUser(a, "sales"), tenantId: a, role: "sales" };
   rep2A = { userId: await makeUser(a, "sales"), tenantId: a, role: "sales" };
-  cmoA = { userId: await makeUser(a, "cmo"), tenantId: a, role: "cmo" };
+  mktA = { userId: await makeUser(a, "marketing_lead"), tenantId: a, role: "marketing_lead" };
   repB = { userId: await makeUser(b, "sales"), tenantId: b, role: "sales" };
 });
 afterAll(() => unregisterAdapter(KEY));
@@ -145,8 +145,8 @@ describe("per-person account tokens", () => {
     expect(seenTokens).toEqual(["token-for-call"]);
   });
 
-  it("lets anyone who sells connect their own account, never the CMO, and audits connect and disconnect", async () => {
-    await expect(save(cmoA, "t")).rejects.toBeInstanceOf(ForbiddenError);
+  it("lets anyone who sells connect their own account, never marketing, and audits connect and disconnect", async () => {
+    await expect(save(mktA, "t")).rejects.toBeInstanceOf(ForbiddenError);
     await save(ownerA, "token-owner-own");
     await save(repA, "token-to-drop");
     await as(repA, (q) => UC.disconnectUserConnection(q, repA, KEY));
@@ -217,7 +217,7 @@ describe("connecting an account (OAuth with PKCE)", () => {
     for (const bad of ["https://evil.example", "//evil.example", "/\\evil.example", "javascript:alert(1)", "", null, "/a\r\nSet-Cookie: x"]) expect(OAuth.safeReturnTo(bad)).toBe("/sales");
   });
 
-  it("refuses the CMO and other businesses' contexts", () => {
-    expect(() => start(cmoA)).toThrow(ForbiddenError);
+  it("refuses marketing and other businesses' contexts", () => {
+    expect(() => start(mktA)).toThrow(ForbiddenError);
   });
 });

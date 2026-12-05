@@ -8,6 +8,7 @@ describe("where the home page sends people", () => {
     expect(homeFor("owner")).toBe("/app");
     // /app passes salespeople on to /sales, so business roles never land on the staff-only console.
     expect(homeFor("sales")).toBe("/app");
-    expect(homeFor("cmo")).toBe("/app");
+    expect(homeFor("marketing_lead")).toBe("/marketing");
+    expect(homeFor("marketing_member")).toBe("/marketing");
   });
 });

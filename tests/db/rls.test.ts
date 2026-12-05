@@ -54,6 +54,11 @@ const TENANT_TABLES = [
   "learning.changes",
   "learning.grounding_state",
   "learning.manual_signals",
+  "marketing.approvals",
+  "marketing.approval_events",
+  "marketing.budgets",
+  "marketing.spend",
+  "marketing.notifications",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",
@@ -208,7 +213,7 @@ describe("database roles and RLS coverage", () => {
     try {
       const r = await c.query(`
         select table_schema || '.' || table_name as t from information_schema.tables
-        where table_schema in ('identity','platform','admin','billing','integrations','business','sales','ai','privacy','research','ads','learning') and table_type = 'BASE TABLE'
+        where table_schema in ('identity','platform','admin','billing','integrations','business','sales','ai','privacy','research','ads','learning','marketing') and table_type = 'BASE TABLE'
           and table_schema || '.' || table_name not in ('identity.tenants','admin.plans','admin.incidents','admin.incident_updates','integrations.providers','integrations.provider_keys',
             -- Platform-wide by design; writes are platform-only (checked below in 'platform-only tables').
             'admin.price_book','admin.operation_prices','admin.platform_settings','platform.queues',

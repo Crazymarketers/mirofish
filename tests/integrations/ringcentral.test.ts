@@ -109,7 +109,7 @@ const ledger: CallLedger = {
 const of = (op: string) => seen.filter((s) => s.op === op).map((s) => s.p);
 
 // ---------- Fixtures ----------
-let a: string, b: string, ownerA: Actor, ownerB: Actor, repA: Actor, rep2A: Actor, cmoA: Actor, repB: Actor, admin: Actor;
+let a: string, b: string, ownerA: Actor, ownerB: Actor, repA: Actor, rep2A: Actor, mktA: Actor, repB: Actor, admin: Actor;
 async function makeLead(tenant: string, owner: string, phone: string, name = "Pat Lead") {
   return withPlatform(PLATFORM_ACTOR, async (q) => {
     const co = (await q.query<{ id: string }>("insert into sales.companies(tenant_id, ref, name, industry) values ($1,$2,'Northlake Dental','Dental clinics') returning id", [tenant, "co-" + randomUUID()])).rows[0].id;
@@ -155,7 +155,7 @@ beforeAll(async () => {
   ownerA = { userId: await makeUser(a, "owner"), tenantId: a, role: "owner" };
   repA = { userId: await makeUser(a, "sales"), tenantId: a, role: "sales" };
   rep2A = { userId: await makeUser(a, "sales"), tenantId: a, role: "sales" };
-  cmoA = { userId: await makeUser(a, "cmo"), tenantId: a, role: "cmo" };
+  mktA = { userId: await makeUser(a, "marketing_lead"), tenantId: a, role: "marketing_lead" };
   repB = { userId: await makeUser(b, "sales"), tenantId: b, role: "sales" };
   ownerB = { userId: await makeUser(b, "owner"), tenantId: b, role: "owner" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
@@ -260,7 +260,7 @@ describe("RingCentral for a business's reps", () => {
   it("lets only the owner turn RingCentral on for the business; until then reps can't call from here", async () => {
     expect(await as(repA, (q) => RC.myLine(q))).toEqual({ connected: false, available: false });
     await expect(as(repA, (q) => RC.setBusinessUsesRingCentral(q, repA, true))).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(as(cmoA, (q) => RC.setBusinessUsesRingCentral(q, cmoA, true))).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(as(mktA, (q) => RC.setBusinessUsesRingCentral(q, mktA, true))).rejects.toBeInstanceOf(ForbiddenError);
     await as(ownerA, (q) => RC.setBusinessUsesRingCentral(q, ownerA, true));
     await as(ownerB, (q) => RC.setBusinessUsesRingCentral(q, ownerB, true));
     expect(await as(repA, (q) => RC.myLine(q))).toEqual({ connected: false, available: true });
@@ -331,11 +331,11 @@ describe("RingCentral for a business's reps", () => {
     expect(of("recordExternalCall")).toEqual([expect.objectContaining({ externalId: "s-click", leadId: lead, callId: r.callRef })]);
   });
 
-  it("refuses to call someone on the opt-out list without contacting RingCentral, and the CMO can't call", async () => {
+  it("refuses to call someone on the opt-out list without contacting RingCentral, and marketing can't call", async () => {
     const lead = await makeLead(a, repA.userId, "+15125550766");
     await as(repA, (q) => recordOptOut(q, { phone: "+15125550766", note: "test" }));
     await expect(as(repA, (q) => RC.placeCall(q, repA, { leadId: lead, to: "+15125550766" }))).rejects.toBeInstanceOf(RC.OptedOutError);
-    await expect(as(cmoA, (q) => RC.placeCall(q, cmoA, { leadId: lead, to: "+15125550142" }))).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(as(mktA, (q) => RC.placeCall(q, mktA, { leadId: lead, to: "+15125550142" }))).rejects.toBeInstanceOf(ForbiddenError);
     expect(of("startCall")).toEqual([]);
   });
 

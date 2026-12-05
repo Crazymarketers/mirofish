@@ -14,8 +14,8 @@ const ok = <T>(r: Disclaimer.Result<T>): T => { if (!r.ok) throw new Error(r.err
 const err = <T>(r: Disclaimer.Result<T>) => { if (r.ok) throw new Error("expected a refusal"); return r; };
 const ACCEPT = { version: DISCLAIMER.version, understood: true as const };
 
-let t: string, o: string, owner: Actor, cmo: Actor, rep: Actor, otherOwner: Actor, admin: Actor;
-async function person(tenant: string, role: "owner" | "cmo" | "sales"): Promise<Actor> {
+let t: string, o: string, owner: Actor, mlead: Actor, rep: Actor, otherOwner: Actor, admin: Actor;
+async function person(tenant: string, role: "owner" | "marketing_lead" | "sales"): Promise<Actor> {
   return { userId: await makeUser(tenant, role), tenantId: tenant, role };
 }
 
@@ -23,7 +23,7 @@ beforeAll(async () => {
   t = await makeTenant(`Consent Co ${randomUUID().slice(0, 4)}`);
   o = await makeTenant(`Other Co ${randomUUID().slice(0, 4)}`);
   owner = await person(t, "owner");
-  cmo = await person(t, "cmo");
+  mlead = await person(t, "marketing_lead");
   rep = await person(t, "sales");
   otherOwner = await person(o, "owner");
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
@@ -69,7 +69,7 @@ describe("accepting the disclaimer", () => {
   });
 
   it("accepting twice (a double click) keeps one record and succeeds both times", async () => {
-    const me = await person(t, "cmo");
+    const me = await person(t, "marketing_lead");
     const [a, b] = await Promise.all([Disclaimer.acceptDisclaimer(me, meta, ACCEPT), Disclaimer.acceptDisclaimer(me, meta, ACCEPT)]);
     expect(a.ok && b.ok).toBe(true);
     expect(await db("select 1 from disclaimer.acceptances where user_id = $1", [me.userId])).toHaveLength(1);
@@ -78,7 +78,7 @@ describe("accepting the disclaimer", () => {
 
   it("is per person: the owner accepting doesn't cover the CMO", async () => {
     ok(await Disclaimer.acceptDisclaimer(owner, meta, ACCEPT));
-    expect(ok(await Disclaimer.consentStatus(cmo)).required).toBe(true);
+    expect(ok(await Disclaimer.consentStatus(mlead)).required).toBe(true);
   });
 
   it("asks again when the version changes", async () => {
@@ -108,7 +108,7 @@ describe("who can see and write acceptances", () => {
   });
 
   it("a salesperson can't read acceptances even with raw SQL (row-level security)", async () => {
-    ok(await Disclaimer.acceptDisclaimer(cmo, meta, ACCEPT));
+    ok(await Disclaimer.acceptDisclaimer(mlead, meta, ACCEPT));
     const rows = await withTenant({ tenantId: t, userId: rep.userId, role: "sales" }, (q) => q.query("select * from disclaimer.acceptances"));
     expect(rows.rowCount).toBe(0);
   });
@@ -121,7 +121,7 @@ describe("who can see and write acceptances", () => {
 
   it("nobody can accept on someone else's behalf, even with raw SQL", async () => {
     await expect(withTenant({ tenantId: t, userId: owner.userId, role: "owner" }, (q) =>
-      q.query("insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, 1, $3)", [t, cmo.userId, fingerprint()]))).rejects.toThrow(/row-level security/);
+      q.query("insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, 1, $3)", [t, mlead.userId, fingerprint()]))).rejects.toThrow(/row-level security/);
   });
 
   it("the record can't be changed or deleted by the app", async () => {

@@ -29,7 +29,7 @@ class Refusal extends Error {}
 async function tx<T>(actor: Actor, perm: Permission, fn: (q: Queryable, tenantId: string) => Promise<T>): Promise<Result<T>> {
   assertCan(actor, perm, { tenantId: actor.tenantId });
   try {
-    return ok(await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => fn(q, actor.tenantId!)));
+    return ok(await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, (q) => fn(q, actor.tenantId!)));
   } catch (e) {
     if (e instanceof Refusal) return { ok: false, error: e.message };
     throw e;
