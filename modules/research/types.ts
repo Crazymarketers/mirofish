@@ -15,9 +15,9 @@ import { IdeaTestBlockSchema } from "./models/idea-test/result";
 
 /**
  * idea_test replaced scenario_simulation on 2026-12-04 (the business-facing models are Ad, Idea, Reaction and Market).
- * Scenario simulation never ran in production, so nothing was migrated.
+ * Scenario simulation never ran in production, so nothing was migrated. ad_test added 2026-12-05.
  */
-export const MODEL_TYPES = ["buyer_panel", "idea_test", "reaction", "market"] as const;
+export const MODEL_TYPES = ["buyer_panel", "idea_test", "reaction", "market", "ad_test"] as const;
 export type ModelType = (typeof MODEL_TYPES)[number];
 
 /** What each model is called and does, in the words a business sees. */
@@ -26,6 +26,7 @@ export const MODEL_LABELS: Record<ModelType, { name: string; summary: string }> 
   idea_test: { name: "Idea test", summary: "Simulated buyers decide whether to buy a new product or offer, at what price, and whether they'd stay." },
   reaction: { name: "Reaction", summary: "See how customers, staff, competitors, media and communities react to an announcement, and how opinion shifts over time." },
   market: { name: "Market", summary: "Compare 2 to 10 markets for your product and price, ranked with reasons and an entry plan for each." },
+  ad_test: { name: "Ad test", summary: "Simulated buyers judge your ads one by one, then argue about them in small groups." },
 };
 
 // ---------- Status ----------
@@ -99,6 +100,48 @@ export const InputsSchema = z.object({
 export type Audience = z.output<typeof AudienceSchema>;
 export type Inputs = z.output<typeof InputsSchema>;
 
+// ---------- Ad test inputs ----------
+
+export const AD_GOALS = ["clicks", "sign_ups", "purchases"] as const;
+export type AdGoal = (typeof AD_GOALS)[number];
+export const AD_FORMATS = ["image", "video_script", "text"] as const;
+export const MAX_ADS = 20;
+
+const optText = (max: number, what: string) => z.string().transform(clean).pipe(z.string().max(max, `${what} can be up to ${max} characters`))
+  .transform((s) => s || undefined).optional();
+
+export const AdSchema = z.object({
+  id: z.string().regex(/^[a-z0-9_-]{1,40}$/i, "Ad ids are letters, numbers, - and _"),
+  name: text(1, 80, "The ad name"),
+  format: z.enum(AD_FORMATS, { message: "Pick image, video script or text" }),
+  headline: optText(150, "A headline"),
+  body: optText(1500, "Body copy"),
+  offer: optText(300, "An offer"),
+  cta: optText(60, "A call to action"),
+  script: optText(4000, "A video script"),
+  imageAssetId: z.uuid("Upload the image again").optional(),
+}).strict()
+  .refine((a) => a.format !== "image" || !!a.imageAssetId, { message: "An image ad needs its image", path: ["imageAssetId"] })
+  .refine((a) => a.format !== "video_script" || !!a.script, { message: "A video ad needs its script", path: ["script"] })
+  .refine((a) => !!(a.headline || a.body || a.script || a.imageAssetId), { message: "Each ad needs a headline, body copy, a script or an image" });
+export type Ad = z.output<typeof AdSchema>;
+
+export const AdTestInputsSchema = z.object({
+  goal: z.enum(AD_GOALS, { message: "Pick clicks, sign-ups or purchases" }),
+  ads: z.array(AdSchema).min(2, "Add at least 2 ads").max(MAX_ADS, `Up to ${MAX_ADS} ads per experiment`)
+    .refine((xs) => new Set(xs.map((a) => a.id.toLowerCase())).size === xs.length, "Each ad needs its own id"),
+  brand: optText(1500, "Brand notes"),
+  /** What competitors say in their own ads (context for differentiation). Competitor websites go in competitors. */
+  competitorNotes: list(5, 600, "Competitor notes").default([]),
+  segments: list(6, 120, "Segments").default([]),
+  personaCount: z.number().int().min(10, "At least 10 personas").max(50, "Up to 50 personas").default(20),
+  groupSize: z.number().int().min(4, "Groups of at least 4").max(6, "Groups of up to 6").default(5),
+  rounds: z.number().int().min(1, "At least 1 round").max(3, "Up to 3 rounds").default(2),
+  /** Specific questions the interviews should ask. */
+  questions: list(8, 300, "Questions").default([]),
+}).strict();
+export type AdTestInputs = z.output<typeof AdTestInputsSchema>;
+
 // ---------- Reaction inputs ----------
 
 export const ANNOUNCEMENT_TYPES = ["launch", "price_rise", "pr_campaign", "crisis_statement", "policy", "other"] as const;
@@ -155,11 +198,12 @@ export const MarketInputsSchema = z.object({
 
 export type ReactionInputs = z.output<typeof ReactionInputsSchema>;
 export type MarketInputs = z.output<typeof MarketInputsSchema>;
-/** Inputs as stored: the panel shape, or a model's own shape for models that have one (Idea test, Reaction, Market). */
-export type ExperimentInputs = Inputs | IdeaTestInputs | ReactionInputs | MarketInputs;
+/** Inputs as stored: the panel shape, or a model's own shape for models that have one (Idea test, Reaction, Market, Ad test). */
+export type ExperimentInputs = Inputs | IdeaTestInputs | ReactionInputs | MarketInputs | AdTestInputs;
 export type { IdeaTestInputs };
 export { isIdeaTestInputs };
 export const isReactionInputs = (i: unknown): i is ReactionInputs => !!i && typeof i === "object" && "stakeholders" in i && "announcementType" in i;
+export const isAdTestInputs = (i: unknown): i is AdTestInputs => !!i && typeof i === "object" && "ads" in i && "goal" in i;
 export const isMarketInputs = (i: unknown): i is MarketInputs => !!i && typeof i === "object" && "markets" in i && "product" in i;
 /** Market focus groups: one per market, named by the market (with its country code when two markets share a name). */
 export function marketGroupNames(i: MarketInputs): string[] {
@@ -170,6 +214,7 @@ export function marketGroupNames(i: MarketInputs): string[] {
  * test's tested prices are its options ("$99 a month"), so option scores and price findings line up across models.
  * Reaction's groups are its stakeholder groups; Market has one group per market, a panel per market, and one discussion
  * round per year of the horizon (1, 2 or 3), which fits the plans' round limits (adoption is still per quarter).
+ * An Ad test's ads are its options: only ad names go in, never ad copy.
  */
 export const panelView = (i: ExperimentInputs): Inputs => {
   if (isIdeaTestInputs(i)) {
@@ -177,6 +222,7 @@ export const panelView = (i: ExperimentInputs): Inputs => {
       questions: i.questions, personaCount: i.personaCount, rounds: i.rounds };
   }
   if (isReactionInputs(i)) return { options: [], segments: i.stakeholders.map((g) => g.label), questions: i.questions, personaCount: i.personaCount, rounds: i.rounds };
+  if (isAdTestInputs(i)) return { options: i.ads.map((a) => a.name), segments: i.segments, questions: i.questions, personaCount: i.personaCount, rounds: i.rounds };
   if (isMarketInputs(i)) return { options: [], segments: marketGroupNames(i), questions: [], personaCount: i.personaCount * i.markets.length, rounds: i.horizonMonths / 12 };
   return i;
 };
@@ -194,8 +240,8 @@ const experimentCommon = {
   /** Competitor websites to gather news about as evidence. */
   competitors: z.array(Domain).max(5, "Up to 5 competitors").default([]),
 };
-type OwnInputsModel = "idea_test" | "reaction" | "market";
-const PANEL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, OwnInputsModel> => m !== "idea_test" && m !== "reaction" && m !== "market");
+type OwnInputsModel = "idea_test" | "reaction" | "market" | "ad_test";
+const PANEL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, OwnInputsModel> => m !== "idea_test" && m !== "reaction" && m !== "market" && m !== "ad_test");
 const PanelExperiment = z.object({
   modelType: z.enum(PANEL_MODELS as [Exclude<ModelType, OwnInputsModel>, ...Exclude<ModelType, OwnInputsModel>[]]),
   inputs: InputsSchema.default(InputsSchema.parse({})),
@@ -203,12 +249,13 @@ const PanelExperiment = z.object({
 }).strict();
 /** brief is the idea itself; audience is the target customer. */
 const IdeaTestExperiment = z.object({ modelType: z.literal("idea_test"), inputs: IdeaTestInputsSchema, ...experimentCommon }).strict();
+const AdTestExperiment = z.object({ modelType: z.literal("ad_test"), inputs: AdTestInputsSchema, ...experimentCommon }).strict();
 
 /** brief is the announcement or action. */
 const ReactionExperiment = z.object({ modelType: z.literal("reaction"), inputs: ReactionInputsSchema, ...experimentCommon }).strict();
 const MarketExperiment = z.object({ modelType: z.literal("market"), inputs: MarketInputsSchema, ...experimentCommon }).strict();
 
-export const CreateExperimentSchema = z.discriminatedUnion("modelType", [PanelExperiment, IdeaTestExperiment, ReactionExperiment, MarketExperiment],
+export const CreateExperimentSchema = z.discriminatedUnion("modelType", [PanelExperiment, IdeaTestExperiment, ReactionExperiment, MarketExperiment, AdTestExperiment],
   { error: (i) => (i.code === "invalid_union" ? "Pick a research model" : undefined) });
 
 /** The inputs schema for a model, for reading stored experiments back. */
@@ -253,6 +300,60 @@ const Theme = z.object({
   evidenceIds: Cites,
   basis: Basis,
 });
+
+// ---------- The Ad test block (only on ad_test results) ----------
+
+const Score = z.number().min(0).max(100);
+export const AD_DIMENSIONS = ["attention", "emotion", "trust", "intent", "memorability", "differentiation"] as const;
+export type AdDimension = (typeof AD_DIMENSIONS)[number];
+
+const Rewrite = z.object({
+  ofAdId: Short(40),
+  headline: Short(150).optional(),
+  body: Short(1500).optional(),
+  cta: Short(60).optional(),
+  offer: Short(300).optional(),
+  script: Short(4000).optional(),
+  whatChanged: z.array(Short(200)).min(1).max(5),
+});
+export type AdRewrite = z.output<typeof Rewrite>;
+
+export const AdTestBlockSchema = z.object({
+  goal: z.enum(AD_GOALS),
+  ads: z.array(z.object({
+    rank: z.number().int().min(1),
+    adId: Short(40),
+    name: Short(80),
+    overall: Score,
+    dimensions: z.object({ attention: Score, emotion: Score, trust: Score, intent: Score, memorability: Score, differentiation: Score,
+      /** Share of personas who gave a reason to reject it, 0 to 1. */
+      objectionRate: z.number().min(0).max(1) }),
+    strengths: z.array(Short(200)).max(5),
+    weaknesses: z.array(Short(200)).max(5),
+    topObjections: z.array(Short(200)).max(5),
+    movedInDiscussion: z.enum(["up", "down", "none"]),
+  })).min(2).max(MAX_ADS).refine(ranked, "Ads must be ranked 1, 2, 3..."),
+  segmentDifferences: z.array(z.object({ segment: Short(120), bestAdId: Short(40), worstAdId: Short(40), note: Short(400) })).max(8),
+  rewrites: z.array(Rewrite).max(3),
+  shortlist: z.array(z.object({
+    adId: Short(40).optional(),
+    rewriteOf: Short(40).optional(),
+    why: Short(400),
+    hypothesis: Short(400),
+    successMetric: Short(200),
+  }).refine((x) => !!x.adId !== !!x.rewriteOf, "Each shortlist entry is either an ad or a rewrite")).min(2).max(3),
+}).superRefine((b, ctx) => {
+  const ids = new Set(b.ads.map((a) => a.adId));
+  const rewritten = new Set(b.rewrites.map((r) => r.ofAdId));
+  if (ids.size !== b.ads.length) ctx.addIssue({ code: "custom", message: "Each ad appears once", path: ["ads"] });
+  b.rewrites.forEach((r, i) => { if (!ids.has(r.ofAdId)) ctx.addIssue({ code: "custom", message: "Rewrite of an unknown ad", path: ["rewrites", i] }); });
+  b.segmentDifferences.forEach((s, i) => { if (!ids.has(s.bestAdId) || !ids.has(s.worstAdId)) ctx.addIssue({ code: "custom", message: "Segment note names an unknown ad", path: ["segmentDifferences", i] }); });
+  b.shortlist.forEach((s, i) => {
+    if (s.adId && !ids.has(s.adId)) ctx.addIssue({ code: "custom", message: "Shortlist names an unknown ad", path: ["shortlist", i] });
+    if (s.rewriteOf && !rewritten.has(s.rewriteOf)) ctx.addIssue({ code: "custom", message: "Shortlist names a missing rewrite", path: ["shortlist", i] });
+  });
+});
+export type AdTestBlock = z.output<typeof AdTestBlockSchema>;
 
 const Sentiment = z.number().min(-100).max(100);
 const Pct = z.number().min(0).max(100);
@@ -407,6 +508,8 @@ export const ResearchResultSchema = z.object({
   }),
   /** The Idea test's own section. Required for an Idea test, absent for every other model. */
   ideaTest: IdeaTestBlockSchema.optional(),
+  /** Ad test only: ranked ads, segment differences, rewrites of the top ads and the real-world test shortlist. */
+  adTest: AdTestBlockSchema.optional(),
   /** Reaction only: how each stakeholder group reacts and how opinion moves. */
   reaction: ReactionBlockSchema.optional(),
   /** Market only: the markets ranked, with an entry plan for each. */
@@ -424,6 +527,7 @@ export const ResearchResultSchema = z.object({
   if (m === "reaction" && r.buyerProfile !== null) issue(["buyerProfile"], "A reaction result has no buyer profile");
   if (m !== "reaction" && m !== "market" && r.buyerProfile === null) issue(["buyerProfile"], "This result needs a buyer profile");
   if (r.reaction && r.reaction.timeline.length !== r.runMetadata.rounds + 1) issue(["reaction", "timeline"], "The timeline needs one point per round, plus the first reactions");
+  if ((m === "ad_test") !== !!r.adTest) issue(["adTest"], r.adTest ? "Only an Ad test result has an ad block" : "An Ad test result needs its ad block");
 });
 
 export type ResearchResult = z.output<typeof ResearchResultSchema>;

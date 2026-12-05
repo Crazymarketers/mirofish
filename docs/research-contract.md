@@ -12,6 +12,7 @@ The app side of research: a business runs a brief past one of four research mode
 | `idea_test` | Idea test | Concordia (replaced Scenario simulation, 2026-12-04) |
 | `reaction` | Reaction | MiroFish engine (`mirofish` adapter) |
 | `market` | Market | AgentSociety 2 (`agentsociety` adapter) |
+| `ad_test` | Ad test | TinyTroupe (`modules/research/adapters/tinytroupe.ts`) when `RESEARCH_TINYTROUPE_URL` and `ENGINE_SERVICE_TOKEN` are set, else the mock |
 
 `routeFor()` in `modules/research/engine.ts` picks the engine for a new run. The Idea test goes to Concordia once
 `RESEARCH_CONCORDIA_URL` and `ENGINE_SERVICE_TOKEN` are set. Reaction and Market go to their engine service once
@@ -141,6 +142,31 @@ Design: `docs/superpowers/specs/2026-12-04-research-layer-design.md`. Every mode
 Plug-in points for model threads: `registerModelProfile(modelType, { estimate, panel, maxRounds })`,
 `registerEvidenceSource({ key, gather })`. Learning feeds back through `learning.grounding_updated` (consumer
 `research.grounding`). Tests: `tests/research/layer.test.ts`.
+
+## Ad test (`ad_test`, migration 0041)
+
+Design: `docs/superpowers/specs/2026-12-04-ad-test-design.md`. Plan: `docs/superpowers/plans/2026-12-04-ad-test.md`.
+
+- Inputs (`AdTestInputsSchema`): goal (`clicks | sign_ups | purchases`), 2 to 20 ads (image, video script or text;
+  headline, body, offer, CTA, script, `imageAssetId`), optional brand, up to 5 competitor notes, up to 6 segments, up to
+  8 interview questions, 10 to 50 personas, groups of 4 to 6, 1 to 3 discussion rounds. The shared layer sees the ads
+  as options (`panelView`: names only, never copy).
+- Shared layer plug-in: `registerModelProfile("ad_test", { estimate: estimateAdTest, panel: { min: 10, max: 50 }, maxRounds: 3 })`
+  in `modules/research/ad-test.ts`. The layer prices it, shows "up to N credits", holds and refunds.
+- Images: `uploadAdImage(actor, meta, { bytes })` → `assetId`. PNG, JPEG or WebP by magic bytes, 1.5 MB each, 200 MB
+  per business, encrypted with the business's key, stored in the private R2 bucket (binding `AD_IMAGES`) or, without
+  it, in `research.ad_assets` (local and tests). Deleted 90 days after last use (`purgeAdImages`, on the cron).
+  `createExperiment` refuses an image id that isn't the business's own.
+- Engine: the adapter sends the approved persona records (by key), the evidence (no links), the protocol settings and
+  `limits.max_tokens = plan.limits.maxTokens`, then each image as `PUT /runs/{id}/assets/{n}`. It returns the result and
+  the scenario's transcript, which the layer checks against the protocol.
+- Guard: ad text, brand, competitor notes, questions, persona fields and evidence snippets are neutralised before they
+  leave (`ad-guard.ts`, adapter) and fenced again by the scenario; rewrites that add links, emails, phone numbers, tags
+  or instructions are dropped.
+- Result: the standard ResearchResult plus `adTest` (ranked ads with six dimensions and an objection rate, strengths,
+  weaknesses, top objections and movement in discussion; segment differences; up to 3 rewrites; a shortlist of 2 to 3).
+  Overall scores and ranks are recomputed on our side from the per-dimension scores with `GOAL_WEIGHTS`.
+- Engine side: `engines/tinytroupe/service/scenarios/ad_test` (scenario `ad_test`).
 
 ## Not built yet
 

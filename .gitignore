@@ -44,4 +44,5 @@ next-env.d.ts
 
 !.env.example
 __pycache__/
+engines/**/tinytroupe.*.log
 .pytest_cache/

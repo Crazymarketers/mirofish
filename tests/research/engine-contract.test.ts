@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "node:crypto";
 import { ENGINE_FACTORIES } from "@/modules/research/engine";
 import { EngineNotFound, type EngineOptions, type ResearchEngine } from "@/modules/research/contract";
@@ -11,6 +11,24 @@ import {
 } from "@/modules/research/types";
 import { checkTranscript } from "@/modules/research/protocol";
 import { protocolFor } from "@/modules/research/profiles";
+import { AD_TEST_INPUTS } from "../helpers/research-fixtures";
+import { FAKE_TOKEN, startFakeEngine, type FakeEngine } from "../helpers/fake-engine-service";
+import { setAdImageReaderForTests } from "@/modules/research/adapters/tinytroupe";
+
+// HTTP adapters run against a local stand-in for their engine service (no LLM, no network beyond localhost).
+let fake: FakeEngine;
+beforeAll(async () => {
+  fake = await startFakeEngine();
+  process.env.RESEARCH_TINYTROUPE_URL = fake.url;
+  process.env.ENGINE_SERVICE_TOKEN = FAKE_TOKEN;
+  setAdImageReaderForTests(async () => ({ bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]), mime: "image/png" }));
+});
+afterAll(async () => {
+  setAdImageReaderForTests(null);
+  delete process.env.RESEARCH_TINYTROUPE_URL;
+  delete process.env.ENGINE_SERVICE_TOKEN;
+  await fake.close();
+});
 import { segmentsFor, spread } from "@/modules/research/personas";
 
 /**
@@ -43,7 +61,7 @@ const marketInputs = MarketInputsSchema.parse({
   personaCount: 20, horizonMonths: 12,
 });
 /** A valid input for every model, so each adapter is run through every model it supports. */
-export const SAMPLE_INPUTS: Record<ModelType, ExperimentInputs> = { buyer_panel: inputs, idea_test: ideaInputs("b2b"), reaction: reactionInputs, market: marketInputs };
+export const SAMPLE_INPUTS: Record<ModelType, ExperimentInputs> = { buyer_panel: inputs, idea_test: ideaInputs("b2b"), reaction: reactionInputs, market: marketInputs, ad_test: AD_TEST_INPUTS };
 const GENERIC: readonly ModelType[] = ["buyer_panel"];
 const inputsFor = (model: ModelType, market: "b2b" | "b2c" = "b2b"): ExperimentInputs => (model === "idea_test" ? ideaInputs(market) : SAMPLE_INPUTS[model]);
 
@@ -90,7 +108,8 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
     const c = clock();
     // HTTP adapters talk to an in-memory engine service on the same clock; the mock ignores it.
     const svc = fakeEngineService({ now: c.now });
-    const optionsFor = (k: string): EngineOptions => (k === "mock" ? {} : k === "concordia" ? { fetch: svc.fetch, url: svc.url, token: svc.token } : fakeEngineOptions());
+    // TinyTroupe has its own local fake engine (started above, reached through the environment).
+    const optionsFor = (k: string): EngineOptions => (k === "mock" || k === "tinytroupe" ? {} : k === "concordia" ? { fetch: svc.fetch, url: svc.url, token: svc.token } : fakeEngineOptions());
     const engine = factory({ now: c.now, ...optionsFor(key) });
 
     it("declares at least one research model, all of them real ones", () => {
@@ -144,6 +163,15 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
           for (const m of r.market!.markets) expect(m.reasons.length).toBeGreaterThan(0);
           expect(r.buyerProfile!.locations.length).toBeGreaterThan(0);
         }
+        if (model === "ad_test") {
+          expect(r.scores.map((s) => s.label)).toEqual(expect.arrayContaining(AD_TEST_INPUTS.ads.map((a) => a.name)));
+          expect(r.adTest!.ads.map((a) => a.adId).sort()).toEqual(AD_TEST_INPUTS.ads.map((a) => a.id).sort());
+          expect(r.adTest!.shortlist.length).toBeGreaterThanOrEqual(2);
+          expect(r.adTest!.shortlist.length).toBeLessThanOrEqual(3);
+          expect(r.adTest!.rewrites.length).toBeLessThanOrEqual(3);
+          expect(r.adTest!.goal).toBe("sign_ups");
+          expect(r.buyerProfile!.jobTitles.length).toBeGreaterThan(0);
+        } else expect(r.adTest).toBeUndefined();
         // The run protocol, the same for every engine: all five stages, every persona alone first, the critic, interviews.
         const plan = planFor(tenantId, model);
         const t = checkTranscript(out.transcript, { personaKeys: plan.focusGroup.personas.map((p) => p.key), rounds: plan.protocol.rounds });

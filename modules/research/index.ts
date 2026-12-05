@@ -20,6 +20,8 @@ import { loadFigures, priceInUsd } from "./figures";
 import { checkAgainstInputs, traceMarket, withEnteredPrice } from "./checks";
 import { marketContext } from "./reaction-market";
 import { engineByKey, engineFor } from "./engine";
+import "./ad-test"; // registers the Ad test profile with the shared layer
+import { ImageRefused, assetsBelong, purgeExpiredAdImages, storeAdImage, touchAssets } from "./ad-images";
 import { gather } from "./evidence";
 import { personaWriter, segmentsFor, spread, withGrounding, type StoredEvidence } from "./personas";
 import { groupsFor, panelProblem, profileFor, protocolFor, stepFor, type PlanShape } from "./profiles";
@@ -122,6 +124,9 @@ function auditShape(p: z.output<typeof CreateExperimentSchema>): Record<string, 
   if (p.modelType === "idea_test")
     return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, market: p.inputs.market, pricePoints: p.inputs.pricing.pricePoints.length,
       alternatives: p.inputs.alternatives.length, features: p.inputs.features.length, horizonMonths: p.inputs.horizonMonths, competitors: p.competitors.length };
+  if (p.modelType === "ad_test")
+    return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, ads: p.inputs.ads.length,
+      images: p.inputs.ads.filter((x) => x.format === "image").length, competitors: p.competitors.length };
   // Sizes only, never the business's words: seed documents, briefs and market names stay out of the audit log.
   if (p.modelType === "reaction")
     return { modelType: p.modelType, announcementType: p.inputs.announcementType, stakeholders: p.inputs.stakeholders.length, seedDocuments: p.inputs.seedDocuments.length,
@@ -141,6 +146,11 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     await writable(c);
     if ((await R.createdSince(c.q, c.tenantId, new Date(Date.now() - 3600_000))) >= HOURLY_LIMIT)
       refuse(`Your business has set up ${HOURLY_LIMIT} experiments in the last hour. Try again later.`);
+    if (p.modelType === "ad_test") {
+      const ids = p.inputs.ads.flatMap((a) => (a.imageAssetId ? [a.imageAssetId] : []));
+      if (!(await assetsBelong(c.q, c.tenantId, ids))) refuse("One of the images isn’t available. Upload it again.", "inputs.ads");
+      await touchAssets(c.q, c.tenantId, ids);
+    }
     const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs, studyId: p.studyId, competitors: p.competitors });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
@@ -148,6 +158,27 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: p.modelType } });
     return ok({ experimentId: id }, "Experiment saved");
   });
+}
+
+/**
+ * Uploads one ad image (PNG, JPEG or WebP, up to 1.5 MB) for an Ad test and returns its id, to put on the ad as
+ * imageAssetId. The file type is read from the bytes; the file name is never stored or logged.
+ */
+export function uploadAdImage(actor: Actor, meta: Meta, file: { bytes: Uint8Array }): Promise<Result<{ assetId: string; mime: string; bytes: number }>> {
+  return tx(actor, async (c) => {
+    await writable(c);
+    let a;
+    try { a = await storeAdImage(c.q, { tenantId: c.tenantId, userId: c.userId, bytes: file.bytes }); }
+    catch (e) { if (e instanceof ImageRefused) refuse(e.message, "image"); throw e; }
+    await audit(c.q, { action: "research.ad_asset_uploaded", targetType: "research_ad_asset", targetId: a!.assetId, ip: meta.ip, userAgent: meta.userAgent,
+      metadata: { mime: a!.mime, bytes: a!.bytes } });
+    return ok(a!, "Image uploaded");
+  });
+}
+
+/** Scheduled: clears ad images past their 90-day keep-until date. */
+export function purgeAdImages(): Promise<number> {
+  return asPlatform((q) => purgeExpiredAdImages(q));
 }
 
 /**
