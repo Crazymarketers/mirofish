@@ -9,7 +9,20 @@ import type { IdeaTestInputs } from "@/modules/research/models/idea-test/inputs"
  */
 export const FAKE_URL = "http://engine.test";
 export const FAKE_TOKEN = "t".repeat(40);
-const PHASES = ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"];
+const PHASES = ["individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"];
+
+/** The protocol transcript a real scenario returns: every persona alone, the planned rounds, the critic, one interview. */
+export function fakeTranscript(inputs: Record<string, unknown>) {
+  const keys = ((inputs.personas as { key: string }[] | undefined) ?? []).map((p) => p.key);
+  const rounds = Number(inputs.rounds ?? 2);
+  return { stages: [
+    { stage: "individual_evaluation", entries: keys.map((k) => ({ speaker: k, text: "Probably would buy at the proposed price.", cites: [] })) },
+    { stage: "group_discussion", entries: Array.from({ length: rounds }, (_, r) => keys.slice(0, 3).map((k) => ({ speaker: k, round: r + 1, text: "We'd want proof it books real appointments.", cites: [] }))).flat() },
+    { stage: "adversarial_review", entries: [{ speaker: "critic", text: "What if it doesn't work and you've wasted the money?", cites: [] }, ...keys.slice(0, 1).map((k) => ({ speaker: k, text: "We'd try it for a month first.", cites: [] }))] },
+    { stage: "interviews", entries: [{ speaker: "moderator", text: "What would change your mind?", cites: [] }, ...keys.slice(0, 1).map((k) => ({ speaker: k, text: "A free first month.", cites: [] }))] },
+    { stage: "synthesising", entries: [{ speaker: "moderator", text: "Summary written from the answers above.", cites: [] }] },
+  ] };
+}
 
 type Run = { id: string; tenant: string; scenario: string; inputs: Record<string, unknown>; limits: Record<string, number>; started: number | null; cancelled: boolean };
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -21,7 +34,7 @@ export function fakeEngineService(o: { now: () => number; durationMs?: number; a
   const duration = o.durationMs ?? 120_000;
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const toInputs = (p: Record<string, any>): IdeaTestInputs => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
-    problem: p.problem, market: p.market, features: p.features, segments: p.segments, personaCount: p.persona_count, horizonMonths: p.horizon_months,
+    problem: p.problem, market: p.market, features: p.features, segments: p.segments, personaCount: p.persona_count, horizonMonths: p.horizon_months, rounds: p.rounds, questions: p.questions ?? [],
     pricing: { currency: p.pricing.currency, proposedPrice: p.pricing.proposed_price, model: p.pricing.model, unit: p.pricing.unit ?? undefined, pricePoints: p.pricing.price_points },
     alternatives: p.alternatives.map((a: { name: string; kind: string }) => ({ name: a.name, kind: a.kind })),
   }) as IdeaTestInputs;
@@ -52,7 +65,8 @@ export function fakeEngineService(o: { now: () => number; durationMs?: number; a
     if (frac < 1) return json(200, { run_id: run.id, status: "running", phase: PHASES[Math.min(PHASES.length - 1, Math.floor(frac * PHASES.length))], percent: Math.floor(frac * 100) });
     const end = o.end ?? "succeeded";
     const inputs = toInputs(run.inputs);
-    const result = end === "failed" && !o.partial ? null : (o.answer ?? ((i) => fakeIdeaTestAnswer(i, { partial: end !== "succeeded" })))(inputs, run);
+    const answer = end === "failed" && !o.partial ? null : (o.answer ?? ((i) => fakeIdeaTestAnswer(i, { partial: end !== "succeeded" })))(inputs, run);
+    const result = answer && typeof answer === "object" && !("transcript" in answer) ? { ...answer, transcript: fakeTranscript(run.inputs) } : answer;
     return json(200, {
       run_id: run.id, status: end, result, partial: end !== "succeeded" && !!o.partial, error: end === "failed" ? "boom" : null,
       usage: { prompt_tokens: 120_000, completion_tokens: 30_000, total_tokens: 150_000, llm_calls: 500, estimated: false },

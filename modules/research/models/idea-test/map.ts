@@ -98,7 +98,7 @@ export function contactsIn(texts: string[]): string[] {
 const FENCE = /⟦|⟧|BUSINESS_TEXT/;
 
 export type MapContext = {
-  inputs: Pick<IdeaTestInputs, "market" | "pricing" | "horizonMonths" | "personaCount">;
+  inputs: Pick<IdeaTestInputs, "market" | "pricing" | "horizonMonths" | "personaCount" | "rounds">;
   /** Contacts the business wrote (contactsIn), the only ones allowed back out. */
   allowedContacts: string[];
   usage: { prompt: number; completion: number };
@@ -159,13 +159,17 @@ export function mapIdeaTestAnswer(raw: unknown, ctx: MapContext): ResearchResult
       companySize: { minEmployees: a.buyer_profile.company_size.min_employees, maxEmployees: a.buyer_profile.company_size.max_employees, label: a.buyer_profile.company_size.label },
       locations: a.buyer_profile.locations, jobTitles: a.buyer_profile.job_titles, signals: a.buyer_profile.signals,
     },
-    evidence: [
-      { id: "S1", title: "Idea test simulation", url: null, kind: "simulation" as const },
-      { id: "B1", title: "Your idea, price and alternatives", url: null, kind: "business_data" as const },
+    // Replaced by the research module with the evidence it gathered (traceClaims); nothing here is cited, so every item is
+    // labelled simulated opinion unless the module finds a citation it gathered.
+    evidence: [{ id: "E0", title: "Simulated focus group (opinions, not facts)", url: null, kind: "simulation" as const }],
+    // Comparable with other models' answers (cross-model validation): buying at each tested price, and demand at the proposed price.
+    findings: [
+      ...g.pricing.points.map((p) => ({ dimension: "price_acceptance" as const, subject: label(p.price), value: Math.round(p.purchase_rate * 100) })),
+      { dimension: "purchase_intent" as const, subject: label(i.pricing.proposedPrice), value: Math.round(g.demand.share_after * 100) },
     ],
     runMetadata: {
       modelType: "idea_test" as const, engine: ctx.engineKey, engineCommit: a.meta.upstream_commit, llmModel: a.meta.llm_model,
-      personaCount: a.persona_count, rounds: 1,
+      personaCount: a.persona_count, rounds: i.rounds,
       tokens: { prompt: ctx.usage.prompt, completion: ctx.usage.completion, total: ctx.usage.prompt + ctx.usage.completion },
       cost: { amountCents: ctx.costCents, currency: "USD" }, durationMs: ctx.durationMs,
     },

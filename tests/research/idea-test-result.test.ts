@@ -4,6 +4,7 @@ import { ResearchResultSchema, businessView } from "@/modules/research/types";
 import { mockEngine } from "@/modules/research/adapters/mock";
 import { AudienceSchema, InputsSchema } from "@/modules/research/types";
 import { sampleBlock } from "./fixtures/idea-test";
+import { protocolFor } from "@/modules/research/profiles";
 
 const check = (b: unknown) => IdeaTestBlockSchema.safeParse(b);
 const messages = (b: unknown) => { const r = check(b); return r.success ? [] : r.error.issues.map((i) => i.message); };
@@ -12,9 +13,15 @@ const messages = (b: unknown) => { const r = check(b); return r.success ? [] : r
 async function baseResult() {
   let t = 0; const e = mockEngine({ now: () => t, durationMs: 1 });
   const tenantId = "00000000-0000-4000-8000-000000000001";
-  const id = await e.createExperiment(tenantId, "buyer_panel", "An AI receptionist for dental clinics that books appointments.", AudienceSchema.parse({ description: "Dental clinic owners in Texas" }), InputsSchema.parse({}));
+  const inputs = InputsSchema.parse({});
+  const id = await e.createExperiment({
+    tenantId, modelType: "buyer_panel", brief: "An AI receptionist for dental clinics that books appointments.", audience: AudienceSchema.parse({ description: "Dental clinic owners in Texas" }), inputs,
+    focusGroup: { groups: [{ name: "Owners", count: 5 }], personas: Array.from({ length: 5 }, (_, k) => ({ key: `P0${k + 1}`, segment: "Owners", label: "Owner", role: "Owner",
+      demographics: { ageBand: "40s", location: "Texas", companySize: "11–50", industry: "Dental" }, income: "$90k", needs: [], habits: [], objections: [], evidenceRefs: [] })) },
+    evidence: [], grounding: [], protocol: protocolFor(inputs, 5), limits: { maxTokens: 100_000 },
+  });
   t = 10;
-  return e.getResults({ tenantId, experimentId: id });
+  return (await e.getResults({ tenantId, experimentId: id })).result;
 }
 
 describe("the Idea test results section", () => {

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EngineNotFound, type EngineOptions, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
-import { MODEL_TYPES, MODEL_LABELS, type Audience, type ExperimentInputs, type ModelType, type ResearchResultInput, type Stage } from "../types";
+import { MODEL_TYPES, MODEL_LABELS, PROTOCOL, panelView, type ModelType, type ResearchResultInput, type RunPlan, type Stage, type TranscriptInput } from "../types";
 import { isIdeaTestInputs, priceLabel } from "../models/idea-test/inputs";
 import { demoIdeaTest, type IdeaDemoState } from "../models/idea-test/demo";
 
@@ -15,18 +15,15 @@ import { demoIdeaTest, type IdeaDemoState } from "../models/idea-test/demo";
 
 export const MOCK_DURATION_MS = 120_000;
 
-/** The stages each model goes through. Models skip stages they don't use, as the real engines will. */
-export const MOCK_STAGES: Record<ModelType, readonly Stage[]> = {
-  buyer_panel: ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"],
-  idea_test: ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"],
-  social_reaction: ["building_personas", "individual_evaluation", "group_discussion", "synthesising"],
-  market_simulation: ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "synthesising"],
-};
+/** Every model runs the same protocol (shared research layer). */
+export const MOCK_STAGES: Record<ModelType, readonly Stage[]> = Object.fromEntries(MODEL_TYPES.map((m) => [m, PROTOCOL])) as unknown as Record<ModelType, readonly Stage[]>;
 
 type State = {
-  v: 1; t: string; m: ModelType; s: number; c: number;
-  o: string[]; g: string[]; pc: number; r: number;
+  v: 2; t: string; m: ModelType; s: number; c: number;
+  o: string[]; g: string[]; pc: number; r: number; iv: number; mt: number;
   a: { i: string[]; z: string[]; l: string[]; j: string[] };
+  /** Evidence refs the run may cite (up to 6), and persona objections by key (shortened). */
+  e: string[];
   /** Idea test only: what the demo Idea test section needs. */
   x?: IdeaDemoState;
 };
@@ -36,7 +33,7 @@ function decode(ref: EngineRef): State {
   if (!ref.experimentId.startsWith("rx_")) throw new EngineNotFound();
   let s: State;
   try { s = JSON.parse(Buffer.from(ref.experimentId.slice(3), "base64url").toString("utf8")); } catch { throw new EngineNotFound(); }
-  if (s?.v !== 1 || s.t !== ref.tenantId || !MODEL_TYPES.includes(s.m)) throw new EngineNotFound();
+  if (s?.v !== 2 || s.t !== ref.tenantId || !MODEL_TYPES.includes(s.m)) throw new EngineNotFound();
   return s;
 }
 
@@ -144,18 +141,20 @@ function build(s: State, durationMs: number): ResearchResultInput {
     .map((o) => ({ ...o, frequency: Math.round((personaReactions.filter((p) => p.objections.includes(o.label)).length / personaReactions.length) * 100) / 100 }))
     .filter((o) => o.frequency > 0)
     .sort((a, b) => sev[b.severity] - sev[a.severity] || b.frequency - a.frequency)
-    .map((o, i) => ({ rank: i + 1, label: o.label, detail: o.detail, frequency: o.frequency, severity: o.severity }));
+    .map((o, i) => ({ rank: i + 1, label: o.label, detail: o.detail, frequency: o.frequency, severity: o.severity, evidenceIds: i === 0 && s.e.length ? [s.e[0]] : [] }));
   const themes = r.shuffle(THEMES).slice(0, 4)
     .map((t) => ({ ...t, frequency: Math.round(r.int(25, 90)) / 100 }))
     .sort((a, b) => sev[b.severity] - sev[a.severity] || b.frequency - a.frequency)
-    .map((t, i) => ({ rank: i + 1, label: t.label, detail: t.detail, frequency: t.frequency, severity: t.severity }));
+    .map((t, i) => ({ rank: i + 1, label: t.label, detail: t.detail, frequency: t.frequency, severity: t.severity, evidenceIds: i < 2 && s.e.length ? [s.e[(i + 1) % s.e.length]] : [] }));
 
   const segs = (s.g.length ? s.g : [...titles.slice(0, 2), ...(s.a.z.length ? s.a.z.map((z) => `${z} staff`) : ["Multi-site businesses", "Solo operators"])]).slice(0, 6);
   const ordered = r.shuffle(segs).map((g) => ({ segment: g, score: r.int(30, 88) })).sort((a, b) => b.score - a.score);
   const half = Math.max(1, Math.floor(ordered.length / 2));
   const topObjection = objections[0]?.label.toLowerCase() ?? "price";
 
-  const prompt = s.pc * s.r * r.int(1400, 2200), completion = s.pc * s.r * r.int(350, 650);
+  // Stays under the token cap the business accepted, as a real engine must.
+  const prompt = Math.floor(s.mt * (0.35 + r.next() * 0.15)), completion = Math.floor(s.mt * (0.1 + r.next() * 0.05));
+  const cite = (k: number) => (s.e.length ? [s.e[k % s.e.length]] : []);
   const ideaTest = s.x ? demoIdeaTest(s.x, r, { personaCount: s.pc, segments: ordered.map((g) => g.segment), topObjection: objections[0]?.label ?? "Price" }) : undefined;
   if (ideaTest) {
     // An Idea test scores each tested price by the share who would buy at it.
@@ -173,17 +172,18 @@ function build(s: State, durationMs: number): ResearchResultInput {
         "Demo data from the test engine: made up to build and test screens, not a real simulation.",
         `${s.pc} simulated personas over ${s.r} round${s.r === 1 ? "" : "s"}.`,
       ],
+      evidenceIds: cite(0),
     },
     scores,
     personaReactions,
     themes,
     objections,
     segments: {
-      best: ordered.slice(0, Math.min(2, half)).map((g) => ({ ...g, why: `Felt the problem most and raised fewer concerns about ${topObjection}.` })),
+      best: ordered.slice(0, Math.min(2, half)).map((g, i) => ({ ...g, why: `Felt the problem most and raised fewer concerns about ${topObjection}.`, evidenceIds: i === 0 ? cite(2) : [] })),
       worst: ordered.slice(-Math.min(2, ordered.length - half || 1)).reverse().map((g) => ({ ...g, why: `Raised ${topObjection} most often and wanted proof first.` })),
     },
     recommendations: [
-      { rank: 1, change: `Answer "${objections[0]?.label ?? "price"}" on the first screen, with a number.`, why: "It was the most serious objection and came up early in most conversations.", expectedImpact: "high" as const },
+      { rank: 1, change: `Answer "${objections[0]?.label ?? "price"}" on the first screen, with a number.`, why: "It was the most serious objection and came up early in most conversations.", expectedImpact: "high" as const, evidenceIds: cite(1) },
       { rank: 2, change: "Add one short case study from a business of the same size and type.", why: "Personas who heard proof from a peer moved towards yes in the group round.", expectedImpact: "high" as const },
       { rank: 3, change: "Offer a monthly plan with no long contract for the first three months.", why: "Commitment worries stopped several otherwise positive buyers.", expectedImpact: "medium" as const },
       { rank: 4, change: "Show the setup steps and how long each takes.", why: "Setup time was a quiet worry for managers rather than owners.", expectedImpact: "low" as const },
@@ -223,6 +223,25 @@ function build(s: State, durationMs: number): ResearchResultInput {
   };
 }
 
+/** The protocol as it happened in the demo: every persona alone, then each round, the critic, the interviews, synthesis. */
+function transcript(s: State): TranscriptInput {
+  const r = rng(s.s ^ 0x5bd1e995);
+  const keys = Array.from({ length: s.pc }, (_, i) => `P${String(i + 1).padStart(2, "0")}`);
+  const cite = (k: number) => (s.e.length ? [s.e[k % s.e.length]] : []);
+  return {
+    stages: [
+      { stage: "individual_evaluation", entries: keys.map((k, i) => ({ speaker: k, text: `Demo: first reaction on my own. ${r.pick(FIRST)}`, cites: i % 3 === 0 ? cite(i) : [] })) },
+      { stage: "group_discussion", entries: Array.from({ length: s.r }, (_, round) => keys.slice(0, Math.min(keys.length, 8)).map((k) => ({ speaker: k, round: round + 1, text: `Demo, round ${round + 1}: ${r.pick(QUOTES)}`, cites: [] }))).flat() },
+      { stage: "adversarial_review", entries: [
+        { speaker: "critic", text: "Demo critic: the leading conclusion leans on simulated opinion; which claims have outside evidence behind them?", cites: [] },
+        { speaker: keys[0], text: "Demo: the price concern is backed by the sales history; the rest is our opinion.", cites: cite(0) },
+      ] },
+      { stage: "interviews", entries: keys.slice(0, Math.max(1, s.iv)).map((k) => ({ speaker: k, text: `Demo interview: ${r.pick(QUOTES)}`, cites: [] })) },
+      { stage: "synthesising", entries: [{ speaker: "moderator", text: "Demo: findings combined into the result.", cites: [] }] },
+    ],
+  };
+}
+
 export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): ResearchEngine {
   const now = o.now ?? Date.now;
   const durationMs = o.durationMs ?? MOCK_DURATION_MS;
@@ -235,18 +254,22 @@ export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): Res
   return {
     key: "mock",
     modelTypes: MODEL_TYPES,
-    async createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: ExperimentInputs) {
-      if (!MODEL_TYPES.includes(modelType)) throw new Error("Unknown research model");
-      if (modelType === "idea_test" && !isIdeaTestInputs(inputs)) throw new Error("An Idea test needs its own inputs");
+    async createExperiment(plan: RunPlan) {
+      if (!MODEL_TYPES.includes(plan.modelType)) throw new Error("Unknown research model");
+      if (!plan.focusGroup.personas.length) throw new Error("No approved personas");
+      const inputs = plan.inputs;
+      if (plan.modelType === "idea_test" && !isIdeaTestInputs(inputs)) throw new Error("An Idea test needs its own inputs");
       // Seeded by the brief plus a random part, so two runs of the same brief differ a little, like real simulations.
-      const seed = createHash("sha256").update(brief).update(randomBytes(8)).digest().readUInt32BE(0);
+      const seed = createHash("sha256").update(plan.brief).update(randomBytes(8)).digest().readUInt32BE(0);
+      const a = plan.audience;
       return encode({
-        v: 1, t: tenantId, m: modelType, s: seed, c: now(), o: "options" in inputs ? inputs.options : [], g: inputs.segments, pc: inputs.personaCount, r: "rounds" in inputs ? inputs.rounds : 1,
-        x: modelType === "idea_test" && isIdeaTestInputs(inputs) ? {
+        v: 2, t: plan.tenantId, m: plan.modelType, s: seed, c: now(), o: panelView(inputs).options, g: plan.focusGroup.groups.map((g) => g.name).slice(0, 8),
+        pc: plan.focusGroup.personas.length, r: plan.protocol.rounds, iv: plan.protocol.interviews, mt: Math.max(1000, plan.limits.maxTokens),
+        a: { i: a.industries, z: a.companySizes, l: a.locations, j: a.jobTitles }, e: plan.evidence.slice(0, 6).map((x) => x.ref),
+        x: plan.modelType === "idea_test" && isIdeaTestInputs(inputs) ? {
           mk: inputs.market, cur: inputs.pricing.currency, pm: inputs.pricing.model, u: inputs.pricing.unit, pp: inputs.pricing.proposedPrice,
           pts: inputs.pricing.pricePoints, h: inputs.horizonMonths, f: inputs.features, alt: inputs.alternatives.map((a) => a.name),
         } : undefined,
-        a: { i: audience.industries, z: audience.companySizes, l: audience.locations, j: audience.jobTitles },
       });
     },
     async run(ref) { decode(ref); },
@@ -254,7 +277,7 @@ export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): Res
     async getResults(ref) {
       const s = decode(ref);
       if (status(s).status !== "complete") throw new Error("The run hasn't finished yet");
-      return build(s, durationMs);
+      return { result: build(s, durationMs), transcript: transcript(s) };
     },
     async cancel() { /* nothing is running anywhere: the research module records the cancel */ },
   };

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { IdeaTestInputsSchema, derivePricePoints, PRICING_MODELS } from "@/modules/research/models/idea-test/inputs";
-import { CreateExperimentSchema, MODEL_TYPES, MODEL_LABELS, panelSize } from "@/modules/research/types";
+import { CreateExperimentSchema, MODEL_TYPES, MODEL_LABELS, panelSize, panelView } from "@/modules/research/types";
 
 /** The Idea test's own inputs: the idea's problem, price, alternatives and market, checked before anything is saved. */
 const BASE = {
@@ -18,6 +18,21 @@ describe("Idea test inputs", () => {
     expect(r.horizonMonths).toBe(12);
     expect(r.pricing.pricePoints).toEqual([59, 99, 139, 199]);
     expect(r.features).toEqual([]);
+    expect(r.rounds).toBe(2);
+    expect(r.questions).toEqual([]);
+  });
+
+  it("takes 1 to 3 discussion rounds and up to 8 interview questions", () => {
+    expect(parse({ rounds: 3 }).success).toBe(true);
+    expect(parse({ rounds: 0 }).success).toBe(false);
+    expect(parse({ rounds: 4 }).success).toBe(false);
+    expect(parse({ questions: Array(9).fill("Would you switch?") }).success).toBe(false);
+  });
+
+  it("shows the shared layer its tested prices as the options to compare", () => {
+    const v = panelView(IdeaTestInputsSchema.parse({ ...BASE, segments: ["Small clinics"], questions: ["Who signs off?"], rounds: 3 }));
+    expect(v).toEqual({ options: ["$59 a month", "$99 a month", "$139 a month", "$199 a month"], segments: ["Small clinics"],
+      questions: ["Who signs off?"], personaCount: 24, rounds: 3 });
   });
 
   it("always tests the proposed price, at 0.6×, 1×, 1.4× and 2×, with sensible price endings", () => {

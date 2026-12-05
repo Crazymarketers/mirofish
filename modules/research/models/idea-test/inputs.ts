@@ -75,6 +75,10 @@ export const IdeaTestInputsSchema = z.object({
   features: z.array(text(1, 120, "Each feature")).max(10, "Up to 10 features").default([]),
   segments: z.array(text(1, 120, "Each segment")).max(6, "Up to 6 segments").default([]),
   personaCount: z.number().int().min(PANEL.min, `At least ${PANEL.min} personas`).max(PANEL.max, `Up to ${PANEL.max} personas`).default(PANEL.default),
+  /** Discussion rounds in the shared protocol (each persona speaks once per round). */
+  rounds: z.number().int().min(1, "At least 1 round").max(3, "Up to 3 rounds").default(2),
+  /** Specific questions the interviews should ask, on top of the Idea test's own. */
+  questions: z.array(text(1, 300, "Each question")).max(8, "Up to 8 questions").default([]),
   horizonMonths: z.union(HORIZONS.map((h) => z.literal(h)) as [z.ZodLiteral<3>, z.ZodLiteral<6>, z.ZodLiteral<12>], { message: "Pick 3, 6 or 12 months" }).default(12),
 }).strict().superRefine((v, ctx) => {
   if (v.market === "b2b" && v.personaCount % PANEL.b2bGroup !== 0)

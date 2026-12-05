@@ -125,7 +125,7 @@ export async function removeSuppression(q: Queryable, tenantId: string, id: stri
 
 export type ListRow = { id: string; name: string; why: string; source: string; createdAt: Date; people: number; companies: number; thisWeek: boolean };
 export async function getList(q: Queryable, tenantId: string, id: string): Promise<{ id: string; name: string; why: string; source: string } | null> {
-  return (await q.query<{ id: string; name: string; why: string; source: string }>("select id, name, why, source from sales.lists where tenant_id = $1 and id = $2", [tenantId, id])).rows[0] ?? null;
+  return (await q.query<{ id: string; name: string; why: string; source: string }>("select id, name, why, source from sales.lists where tenant_id = $1 and id = $2 and status = 'approved'", [tenantId, id])).rows[0] ?? null;
 }
 export async function listNameTaken(q: Queryable, tenantId: string, name: string): Promise<boolean> {
   return (await q.query("select 1 from sales.lists where tenant_id = $1 and lower(name) = lower($2)", [tenantId, name.trim()])).rows.length > 0;
@@ -142,7 +142,7 @@ export async function listsWithCounts(q: Queryable, tenantId: string): Promise<L
     select l.id, l.name, l.why, l.source, l.created_at, l.created_at > now() - interval '7 days' this_week,
       (select count(*) from sales.list_members m where m.list_id = l.id and m.contact_id is not null)::int people,
       (select count(distinct m.company_id) from sales.list_members m where m.list_id = l.id)::int companies
-    from sales.lists l where l.tenant_id = $1 order by l.created_at desc`, [tenantId])).rows
+    from sales.lists l where l.tenant_id = $1 and l.status = 'approved' order by l.created_at desc`, [tenantId])).rows
     .map((r) => ({ id: r.id, name: r.name, why: r.why, source: r.source, createdAt: r.created_at, people: r.people, companies: r.companies, thisWeek: r.this_week }));
 }
 export type MemberRow = { companyId: string; company: string; city: string; why: string; contactId: string | null; name: string | null; title: string | null;
@@ -180,9 +180,15 @@ const LEAD_SELECT = `select l.*, ct.name, ct.title, ct.email, ct.phone, ct.phone
 export async function contactHasLead(q: Queryable, contactId: string): Promise<boolean> {
   return (await q.query<{ t: boolean }>("select sales.contact_has_lead($1) t", [contactId])).rows[0].t;
 }
-export async function createLead(q: Queryable, tenantId: string, l: { contactId: string; companyId: string; ownerId: string; source: string }): Promise<string> {
-  return (await q.query<{ id: string }>("insert into sales.leads(tenant_id, contact_id, company_id, owner_id, source) values ($1,$2,$3,$4,$5) returning id",
-    [tenantId, l.contactId, l.companyId, l.ownerId, l.source])).rows[0].id;
+export async function createLead(q: Queryable, tenantId: string, l: { contactId: string; companyId: string; ownerId: string; source: string; experimentId?: string | null }): Promise<string> {
+  return (await q.query<{ id: string }>("insert into sales.leads(tenant_id, contact_id, company_id, owner_id, source, experiment_id) values ($1,$2,$3,$4,$5,$6) returning id",
+    [tenantId, l.contactId, l.companyId, l.ownerId, l.source, l.experimentId ?? null])).rows[0].id;
+}
+/** The research experiment behind a person, if they are on an approved research list (newest list wins). */
+export async function experimentForContact(q: Queryable, tenantId: string, contactId: string, companyId: string): Promise<string | null> {
+  return (await q.query<{ e: string }>(`select l.experiment_id e from sales.list_members m join sales.lists l on l.id = m.list_id
+    where m.tenant_id = $1 and l.status = 'approved' and l.experiment_id is not null and (m.contact_id = $2 or (m.contact_id is null and m.company_id = $3))
+    order by l.approved_at desc nulls last limit 1`, [tenantId, contactId, companyId])).rows[0]?.e ?? null;
 }
 export async function getLead(q: Queryable, tenantId: string, id: string): Promise<LeadRow | null> {
   const r = await q.query<LeadDb>(`${LEAD_SELECT} where l.tenant_id = $1 and l.id = $2`, [tenantId, id]);

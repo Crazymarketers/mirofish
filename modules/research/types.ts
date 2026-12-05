@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { IdeaTestInputsSchema, type IdeaTestInputs } from "./models/idea-test/inputs";
+import { IdeaTestInputsSchema, isIdeaTestInputs, priceLabel, type IdeaTestInputs } from "./models/idea-test/inputs";
 import { IdeaTestBlockSchema } from "./models/idea-test/result";
 
 /**
@@ -35,11 +35,21 @@ export const STAGES = ["building_personas", "individual_evaluation", "group_disc
 export type Stage = (typeof STAGES)[number];
 
 /**
+ * The run protocol, the same for every engine (shared research layer): each persona judges alone first, then the group
+ * discusses over several rounds, a critic challenges the leading conclusion, selected personas are interviewed, and the
+ * engine synthesises the ResearchResult. building_personas is now done by the app while preparing, before approval.
+ */
+export const PROTOCOL = ["individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"] as const;
+export type ProtocolStage = (typeof PROTOCOL)[number];
+
+/**
+ * preparing: gathering evidence and drafting personas. awaiting_approval: the focus group waits for a person's approval;
+ * nothing runs before that.
  * draft: created, not started. queued: waiting for the background job. complete, failed and cancelled are final.
  * draft and cancelled are the only additions to the requested list: an experiment exists before it is run, and a
  * person who stops a run should see "cancelled", not "failed".
  */
-export const STATUSES = ["draft", "queued", ...STAGES, "complete", "failed", "cancelled"] as const;
+export const STATUSES = ["draft", "preparing", "awaiting_approval", "queued", ...STAGES, "complete", "failed", "cancelled"] as const;
 export type Status = (typeof STATUSES)[number];
 export const FINAL: readonly Status[] = ["complete", "failed", "cancelled"];
 export const ACTIVE: readonly Status[] = ["queued", ...STAGES];
@@ -49,7 +59,7 @@ export const isActive = (s: Status) => ACTIVE.includes(s);
 export const statusOrder = (s: Status) => STATUSES.indexOf(s);
 
 export const STATUS_LABELS: Record<Status, string> = {
-  draft: "Not started", queued: "Queued", building_personas: "Building personas", individual_evaluation: "Individual evaluation",
+  draft: "Not started", preparing: "Gathering evidence and building personas", awaiting_approval: "Waiting for focus group approval", queued: "Queued", building_personas: "Building personas", individual_evaluation: "Individual evaluation",
   group_discussion: "Group discussion", adversarial_review: "Adversarial review", interviews: "Interviews", synthesising: "Synthesising",
   complete: "Complete", failed: "Failed", cancelled: "Cancelled",
 };
@@ -89,29 +99,44 @@ export const InputsSchema = z.object({
 export type Audience = z.output<typeof AudienceSchema>;
 export type Inputs = z.output<typeof InputsSchema>;
 
-/** Inputs as stored: the general shape, or a model's own shape for models that have one (Idea test). */
+/** Inputs as stored: the panel shape, or a model's own shape for models that have one (Idea test). */
 export type ExperimentInputs = Inputs | IdeaTestInputs;
 export type { IdeaTestInputs };
+export { isIdeaTestInputs };
 /** How many personas the run uses, whichever input shape it has. */
 export const panelSize = (i: ExperimentInputs): number => i.personaCount;
+/**
+ * The panel-shaped view of any model's inputs, for the shared layer (evidence, personas, protocol, estimate). An Idea
+ * test's tested prices are its options ("$99 a month"), so option scores and price findings line up across models.
+ */
+export const panelView = (i: ExperimentInputs): Inputs =>
+  isIdeaTestInputs(i)
+    ? { options: i.pricing.pricePoints.map((p) => priceLabel(p, i.pricing.currency, i.pricing.model, i.pricing.unit)), segments: i.segments,
+        questions: i.questions, personaCount: i.personaCount, rounds: i.rounds }
+    : i;
 
-const GENERAL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, "idea_test"> => m !== "idea_test");
-export const CreateExperimentSchema = z.discriminatedUnion("modelType", [
-  z.object({
-    modelType: z.enum(GENERAL_MODELS as [Exclude<ModelType, "idea_test">, ...Exclude<ModelType, "idea_test">[]]),
-    brief: BriefSchema,
-    audience: AudienceSchema,
-    inputs: InputsSchema.default(InputsSchema.parse({})),
-  }).strict(),
-  z.object({
-    modelType: z.literal("idea_test"),
-    /** The idea itself. */
-    brief: BriefSchema,
-    /** The target customer. */
-    audience: AudienceSchema,
-    inputs: IdeaTestInputsSchema,
-  }).strict(),
-], { error: (i) => (i.code === "invalid_union" ? "Pick a research model" : undefined) });
+const Domain = z.string().transform((s) => clean(s).toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, ""))
+  .pipe(z.string().regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, "Enter competitor websites like example.com").max(120));
+
+const experimentCommon = {
+  brief: BriefSchema,
+  audience: AudienceSchema,
+  /** Experiments that answer the same question across models share a study, so their findings are compared. */
+  studyId: z.string().uuid("That study isn’t recognised").optional(),
+  /** Competitor websites to gather news about as evidence. */
+  competitors: z.array(Domain).max(5, "Up to 5 competitors").default([]),
+};
+const PANEL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, "idea_test"> => m !== "idea_test");
+const PanelExperiment = z.object({
+  modelType: z.enum(PANEL_MODELS as [Exclude<ModelType, "idea_test">, ...Exclude<ModelType, "idea_test">[]]),
+  inputs: InputsSchema.default(InputsSchema.parse({})),
+  ...experimentCommon,
+}).strict();
+/** brief is the idea itself; audience is the target customer. */
+const IdeaTestExperiment = z.object({ modelType: z.literal("idea_test"), inputs: IdeaTestInputsSchema, ...experimentCommon }).strict();
+
+export const CreateExperimentSchema = z.discriminatedUnion("modelType", [PanelExperiment, IdeaTestExperiment],
+  { error: (i) => (i.code === "invalid_union" ? "Pick a research model" : undefined) });
 
 // ---------- The standard ResearchResult ----------
 
@@ -120,6 +145,12 @@ const Short = (max: number) => z.string().transform(clean).pipe(z.string().min(1
 /** Only plain web links: an engine can't slip a javascript: or data: link onto a page. */
 const WebLink = z.string().max(2000).refine((u) => { try { const x = new URL(u); return x.protocol === "https:" || x.protocol === "http:"; } catch { return false; } },
   "Evidence links must be http or https");
+
+/** Evidence ids an item rests on (E1, E2...). Checked against the evidence the app gathered; unknown ids are dropped. */
+const Cites = z.array(z.string().regex(/^E[0-9]{1,3}$/)).max(10).default([]);
+/** Set by the app after checking citations: an item with no valid citation is labelled simulated opinion. */
+const Basis = z.enum(["evidence", "simulated_opinion"]).optional();
+export const BASIS_LABELS = { evidence: "Backed by evidence", simulated_opinion: "Simulated opinion" } as const;
 
 /** Ranked lists come back best first, numbered 1, 2, 3... with no gaps. */
 const ranked = <T extends { rank: number }>(items: T[]) => items.every((x, i) => x.rank === i + 1);
@@ -141,12 +172,14 @@ const Theme = z.object({
   /** Share of personas who raised it, 0 to 1. */
   frequency: z.number().min(0).max(1),
   severity: Level,
+  evidenceIds: Cites,
+  basis: Basis,
 });
 
 export const ResearchResultSchema = z.object({
   /** One sentence. */
   verdict: Short(300).refine((v) => (v.match(/[.!?](\s|$)/g) ?? []).length <= 1, "The verdict must be one sentence"),
-  confidence: z.object({ level: Level, reasons: z.array(Short(300)).min(1).max(5) }),
+  confidence: z.object({ level: Level, reasons: z.array(Short(300)).min(1).max(5), evidenceIds: Cites, basis: Basis }),
   scores: z.array(z.object({
     kind: z.enum(["option", "segment"]),
     label: Short(300),
@@ -159,14 +192,16 @@ export const ResearchResultSchema = z.object({
   themes: z.array(Theme).max(15).refine(ranked, "Themes must be ranked 1, 2, 3..."),
   objections: z.array(Theme).max(15).refine(ranked, "Objections must be ranked 1, 2, 3..."),
   segments: z.object({
-    best: z.array(z.object({ segment: Short(120), score: z.number().min(0).max(100), why: Short(400) })).min(1).max(5),
-    worst: z.array(z.object({ segment: Short(120), score: z.number().min(0).max(100), why: Short(400) })).min(1).max(5),
+    best: z.array(z.object({ segment: Short(120), score: z.number().min(0).max(100), why: Short(400), evidenceIds: Cites, basis: Basis })).min(1).max(5),
+    worst: z.array(z.object({ segment: Short(120), score: z.number().min(0).max(100), why: Short(400), evidenceIds: Cites, basis: Basis })).min(1).max(5),
   }),
   recommendations: z.array(z.object({
     rank: z.number().int().min(1),
     change: Short(300),
     why: Short(600),
     expectedImpact: Level,
+    evidenceIds: Cites,
+    basis: Basis,
   })).min(1).max(10).refine(ranked, "Recommendations must be ranked 1, 2, 3..."),
   suggestedTests: z.array(z.object({
     name: Short(120),
@@ -189,7 +224,20 @@ export const ResearchResultSchema = z.object({
     title: Short(200),
     url: WebLink.nullable(),
     kind: z.enum(["web", "document", "dataset", "business_data", "simulation"]),
-  })).min(1).max(30),
+    /** Filled in by the app from the evidence it gathered (engines can't set links or dates the app didn't find). */
+    publishedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    retrievedAt: z.string().max(40).nullable().optional(),
+  })).min(1).max(60),
+  /**
+   * Comparable findings for cross-model validation (optional; the app also derives them from segments, scores and
+   * objections). value is 0 to 100.
+   */
+  findings: z.array(z.object({
+    dimension: z.enum(["segment_fit", "option_score", "top_objection", "price_acceptance", "purchase_intent"]),
+    subject: Short(300),
+    value: z.number().min(0).max(100),
+    evidenceIds: Cites,
+  })).max(30).default([]),
   runMetadata: z.object({
     modelType: z.enum(MODEL_TYPES),
     /** Server and super admin only: removed from what a business sees (businessView). */
@@ -230,3 +278,83 @@ export function businessView(r: ResearchResult): BusinessResult {
   const m = r.runMetadata;
   return { ...r, runMetadata: { modelType: m.modelType, personaCount: m.personaCount, rounds: m.rounds, tokens: m.tokens, durationMs: m.durationMs } };
 }
+
+// ---------- The shared research layer: personas, evidence, the run plan and the protocol transcript ----------
+
+const Words = (max: number, len: number) => z.array(Short(len)).max(max);
+const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+/** Where a persona detail comes from: a gathered source, the business's own data, real customer words, or a person. */
+export const PersonaEvidenceSchema = z.object({
+  title: Short(300),
+  url: WebLink.nullable(),
+  publishedAt: Day.nullable(),
+  kind: z.enum(["web", "document", "dataset", "business_data", "customer_words", "added_by_person"]),
+  note: Short(300).optional(),
+});
+export type PersonaEvidence = z.output<typeof PersonaEvidenceSchema>;
+
+/** The fields of a persona a person can edit or add. Same limits for people and for the builder. */
+export const PersonaFieldsSchema = z.object({
+  segment: Short(120),
+  label: Short(120),
+  role: Short(120),
+  demographics: z.object({ ageBand: Short(40), location: Short(80), companySize: Short(40), industry: Short(80) }).strict(),
+  income: Short(80),
+  needs: Words(8, 200),
+  habits: Words(8, 200),
+  objections: Words(8, 200),
+}).strict();
+export type PersonaFields = z.output<typeof PersonaFieldsSchema>;
+export type Persona = PersonaFields & {
+  id: string; evidence: PersonaEvidence[]; origin: "built" | "edited" | "added"; status: "active" | "archived"; groundingVersion: number;
+  createdAt: Date; updatedAt: Date;
+};
+
+/**
+ * One persona as an engine receives it. key (P01, P02...) is the only id an engine sees, and the only speaker id a
+ * transcript may use for a persona; evidenceRefs point at the run's evidence (E1, E2...).
+ */
+export const PersonaRecordSchema = PersonaFieldsSchema.extend({
+  key: z.string().regex(/^P[0-9]{2,3}$/),
+  evidenceRefs: z.array(z.string().regex(/^E[0-9]{1,3}$/)).max(20),
+});
+export type PersonaRecord = z.output<typeof PersonaRecordSchema>;
+
+/** One evidence item as the engine sees it: no links, only what the item says and when. */
+export type EvidenceBrief = { ref: string; title: string; snippet: string; kind: "web" | "document" | "dataset" | "business_data"; publishedAt: string | null };
+
+/** Everything an engine needs to run the protocol for one experiment. The persona list is the approved snapshot. */
+export type RunPlan = {
+  tenantId: string;
+  modelType: ModelType;
+  brief: string;
+  audience: Audience;
+  /** As the business entered them: the panel shape, or the model's own (Idea test). panelView() gives the panel shape. */
+  inputs: ExperimentInputs;
+  focusGroup: { groups: { name: string; count: number }[]; personas: PersonaRecord[] };
+  evidence: EvidenceBrief[];
+  /** What real customers said (from the Learning module), per segment. */
+  grounding: { segment: string; phrases: { text: string; category: string; share: number }[] }[];
+  protocol: { stages: readonly ProtocolStage[]; rounds: number; interviews: number; questions: string[] };
+  /** The engine must stop at this many tokens: it is the estimate the business accepted. */
+  limits: { maxTokens: number };
+};
+
+/**
+ * What happened in each protocol stage, returned with the result. Speakers are persona keys, "critic" (adversarial
+ * review) or "moderator". The app checks it follows the protocol before the result is accepted.
+ */
+export const TranscriptSchema = z.object({
+  stages: z.array(z.object({
+    stage: z.enum(PROTOCOL),
+    entries: z.array(z.object({
+      speaker: z.string().regex(/^(P[0-9]{2,3}|critic|moderator)$/),
+      round: z.number().int().min(1).max(10).optional(),
+      text: Short(2000),
+      cites: z.array(z.string().regex(/^E[0-9]{1,3}$/)).max(10).default([]),
+    })).max(2000),
+  })).min(1).max(10),
+});
+export type Transcript = z.output<typeof TranscriptSchema>;
+export type TranscriptInput = z.input<typeof TranscriptSchema>;

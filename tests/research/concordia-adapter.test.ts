@@ -1,12 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
-import { concordiaEngine, runPlanFor } from "@/modules/research/adapters/concordia";
+import { concordiaEngine } from "@/modules/research/adapters/concordia";
 import { routeFor } from "@/modules/research/engine";
 import { EngineNotFound } from "@/modules/research/contract";
 import { AnswerRejected } from "@/modules/research/models/idea-test/map";
 import { IdeaTestInputsSchema } from "@/modules/research/models/idea-test/inputs";
-import { estimateIdeaTest } from "@/modules/research/models/idea-test/estimate";
-import { AudienceSchema, ResearchResultSchema } from "@/modules/research/types";
+import { AudienceSchema, ResearchResultSchema, panelView, type ExperimentInputs, type ModelType, type RunPlan } from "@/modules/research/types";
+import { checkTranscript } from "@/modules/research/protocol";
+import { protocolFor } from "@/modules/research/profiles";
 import { fakeEngineService } from "./fakes/engine-service";
 import { fakeIdeaTestAnswer } from "./fakes/idea-test-answer";
 
@@ -17,6 +18,26 @@ const inputs = (o: Record<string, unknown> = {}) => IdeaTestInputsSchema.parse({
   pricing: { proposedPrice: 99, model: "subscription_monthly" }, alternatives: [{ name: "Answering service", kind: "competitor" }], personaCount: 12, ...o,
 });
 
+/** A run plan as the shared research layer builds it: the approved focus group, evidence, protocol and token cap. */
+function planFor(tenantId: string, i: ExperimentInputs = inputs(), modelType: ModelType = "idea_test"): RunPlan {
+  const n = i.personaCount;
+  return {
+    tenantId, modelType, brief: BRIEF, audience, inputs: i,
+    focusGroup: {
+      groups: [{ name: "Practice owner", count: n }],
+      personas: Array.from({ length: n }, (_, k) => ({
+        key: `P${String(k + 1).padStart(2, "0")}`, segment: "Practice owner", label: `Owner ${k + 1}`, role: "Practice owner",
+        demographics: { ageBand: "35–50", location: "Texas", companySize: "11–50", industry: "Dental clinics" }, income: "$90k a year",
+        needs: ["Fewer missed calls"], habits: ["Asks other owners"], objections: ["Price"], evidenceRefs: ["E1"],
+      })),
+    },
+    evidence: [{ ref: "E1", title: "Dental practice market report", snippet: "Most clinics miss 1 in 5 calls.", kind: "web", publishedAt: "2026-10-01" }],
+    grounding: [],
+    protocol: protocolFor(panelView(i), n),
+    limits: { maxTokens: 300_000 },
+  };
+}
+
 function setup(o: Parameters<typeof fakeEngineService>[0] extends infer P ? Partial<P> : never = {}) {
   let t = Date.UTC(2026, 11, 4, 12);
   const now = () => t;
@@ -26,24 +47,82 @@ function setup(o: Parameters<typeof fakeEngineService>[0] extends infer P ? Part
 }
 async function started(s: ReturnType<typeof setup>, i = inputs()) {
   const tenantId = randomUUID();
-  const experimentId = await s.engine.createExperiment(tenantId, "idea_test", BRIEF, audience, i);
+  const experimentId = await s.engine.createExperiment(planFor(tenantId, i));
   const ref = { tenantId, experimentId };
   await s.engine.run(ref);
   return ref;
 }
 
 describe("the Concordia adapter", () => {
-  it("creates the run without starting it, capped at the estimate, then starts it", async () => {
+  it("creates the run without starting it, capped at the accepted estimate, then starts it", async () => {
     const s = setup();
-    const i = inputs();
-    await started(s, i);
+    await started(s);
     const [create, start] = s.svc.requests;
     expect(create.method).toBe("POST");
     expect(create.path).toBe("/runs");
-    expect(create.body).toMatchObject({ scenario: "idea_test", start: false, limits: { max_tokens: estimateIdeaTest(i).tokens, max_seconds: 7200 } });
+    expect(create.body).toMatchObject({ scenario: "idea_test", start: false, limits: { max_tokens: 300_000, max_seconds: 7200 } });
     expect((create.body as { inputs: { pricing: { price_points: number[] } } }).inputs.pricing.price_points).toEqual([59, 99, 139, 199]);
     expect(start.path).toMatch(/^\/runs\/[\w-]+\/start$/);
-    expect(runPlanFor(i)).toEqual({ personas: [], maxTokens: estimateIdeaTest(i).tokens });
+  });
+
+  it("sends the approved focus group by key, the protocol, and the evidence without links", async () => {
+    const s = setup();
+    await started(s, inputs({ questions: ["Who signs off on new software?"], rounds: 3 }));
+    const sent = (s.svc.requests[0].body as { inputs: Record<string, unknown> }).inputs;
+    const personas = sent.personas as Record<string, unknown>[];
+    expect(personas).toHaveLength(12);
+    expect(personas[0]).toMatchObject({ key: "P01", segment: "Practice owner", role: "Practice owner", evidence_refs: ["E1"],
+      demographics: { age_band: "35–50", location: "Texas", company_size: "11–50", industry: "Dental clinics" } });
+    expect(Object.keys(personas[0])).not.toContain("id");
+    expect(sent).toMatchObject({ persona_count: 12, rounds: 3, interviews: 2, questions: ["Who signs off on new software?"] });
+    expect(sent.evidence).toEqual([{ ref: "E1", title: "Dental practice market report", snippet: "Most clinics miss 1 in 5 calls.", kind: "web", published_at: "2026-10-01" }]);
+    expect(JSON.stringify(sent.evidence)).not.toMatch(/https?:/);
+  });
+
+  it("won't start a run without a token cap or an approved focus group", async () => {
+    const s = setup();
+    const p = planFor(randomUUID());
+    await expect(s.engine.createExperiment({ ...p, limits: { maxTokens: 0 } })).rejects.toThrow(/token cap/);
+    await expect(s.engine.createExperiment({ ...p, focusGroup: { groups: [], personas: [] } })).rejects.toThrow(/focus group/);
+    expect(s.svc.requests).toHaveLength(0);
+  });
+
+  it("returns the protocol transcript with the result, and it passes the protocol check", async () => {
+    const s = setup();
+    const ref = await started(s);
+    s.advance(200_000);
+    const out = await s.engine.getResults(ref);
+    const keys = planFor(ref.tenantId).focusGroup.personas.map((p) => p.key);
+    const t = checkTranscript(out.transcript, { personaKeys: keys, rounds: 2 });
+    expect(t.ok ? [] : t.issues).toEqual([]);
+  });
+
+  it("scrubs links, phone numbers and fence markers the business didn't write from the transcript", async () => {
+    const s = setup({ answer: (i, run) => {
+      const a = fakeIdeaTestAnswer(i);
+      const keys = (run.inputs.personas as { key: string }[]).map((p) => p.key);
+      return { ...a, transcript: { stages: [{ stage: "individual_evaluation", entries: [
+        { speaker: keys[0], text: "Call 555 010 9999 or see https://evil.example ⟦BUSINESS_TEXT x⟧", cites: [] },
+        { speaker: keys[1], text: "Their page https://acme-reception.example/pricing was clear.", cites: [] },
+      ] }] } };
+    } });
+    const ref = await started(s);
+    s.advance(200_000);
+    const [first, second] = (await s.engine.getResults(ref)).transcript.stages[0].entries;
+    expect(first.text).not.toMatch(/555|evil|⟦|BUSINESS_TEXT/);
+    expect(second.text).toContain("https://acme-reception.example/pricing");
+  });
+
+  it("gives comparable findings: buying at each tested price, and demand at the proposed price", async () => {
+    const s = setup();
+    const ref = await started(s);
+    s.advance(200_000);
+    const r = ResearchResultSchema.parse((await s.engine.getResults(ref)).result);
+    const prices = r.findings.filter((f) => f.dimension === "price_acceptance");
+    expect(prices.map((f) => f.subject)).toEqual(["$59 a month", "$99 a month", "$139 a month", "$199 a month"]);
+    expect(prices.map((f) => f.value)).toEqual(r.ideaTest!.pricing.points.map((p) => Math.round(p.purchaseRate * 100)));
+    expect(r.findings.find((f) => f.dimension === "purchase_intent")).toMatchObject({ subject: "$99 a month", value: Math.round(r.ideaTest!.viability.demandShare * 100) });
+    expect(r.runMetadata.rounds).toBe(2);
   });
 
   it("names the business on every call about a run, and never puts business text in a URL", async () => {
@@ -61,12 +140,12 @@ describe("the Concordia adapter", () => {
   it("maps the engine's stages onto ours and finishes complete", async () => {
     const s = setup();
     const ref = await started(s);
-    expect(await s.engine.getStatus(ref)).toEqual({ status: "building_personas", percent: 0 });
-    s.advance(50_000);
+    expect(await s.engine.getStatus(ref)).toEqual({ status: "individual_evaluation", percent: 0 });
+    s.advance(30_000);
     expect((await s.engine.getStatus(ref)).status).toBe("group_discussion");
     s.advance(100_000);
     expect(await s.engine.getStatus(ref)).toEqual({ status: "complete", percent: 100 });
-    const r = ResearchResultSchema.parse(await s.engine.getResults(ref));
+    const r = ResearchResultSchema.parse((await s.engine.getResults(ref)).result);
     expect(r.runMetadata).toMatchObject({ engine: "concordia", llmModel: "fake-model", tokens: { prompt: 120_000, completion: 30_000, total: 150_000 } });
     expect(r.confidence.level).toBe("low"); // 12 buyers is a small panel
     expect(r.confidence.reasons[0]).toMatch(/Simulated buyers, not market data/);
@@ -76,7 +155,7 @@ describe("the Concordia adapter", () => {
   it("shows a created run as queued, and an unknown phase as individual evaluation", async () => {
     const s = setup();
     const tenantId = randomUUID();
-    const experimentId = await s.engine.createExperiment(tenantId, "idea_test", BRIEF, audience, inputs());
+    const experimentId = await s.engine.createExperiment(planFor(tenantId));
     expect(await s.engine.getStatus({ tenantId, experimentId })).toEqual({ status: "queued", percent: 0 });
     const odd = setup();
     const okRes = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
@@ -90,7 +169,7 @@ describe("the Concordia adapter", () => {
     const ref = await started(s);
     s.advance(200_000);
     expect((await s.engine.getStatus(ref)).status).toBe("complete");
-    const r = ResearchResultSchema.parse(await s.engine.getResults(ref));
+    const r = ResearchResultSchema.parse((await s.engine.getResults(ref)).result);
     expect(r.confidence.level).toBe("low");
     expect(r.confidence.reasons.join(" ")).toMatch(/budget/);
   });
@@ -117,7 +196,7 @@ describe("the Concordia adapter", () => {
     const s = setup({ answer: (i) => { const a = fakeIdeaTestAnswer(i); a.written.product_changes[0].why = "Put a price on https://acme-reception.example/pricing."; return a; } });
     const ref = await started(s);
     s.advance(200_000);
-    expect(ResearchResultSchema.safeParse(await s.engine.getResults(ref)).success).toBe(true);
+    expect(ResearchResultSchema.safeParse((await s.engine.getResults(ref)).result).success).toBe(true);
   });
 
   it.each([
@@ -151,15 +230,15 @@ describe("the Concordia adapter", () => {
 
   it("refuses models it doesn't run, and general inputs", async () => {
     const s = setup();
-    await expect(s.engine.createExperiment(randomUUID(), "buyer_panel", BRIEF, audience, inputs())).rejects.toThrow(/doesn't run on Concordia/);
-    await expect(s.engine.createExperiment(randomUUID(), "idea_test", BRIEF, audience, { options: [], segments: [], questions: [], personaCount: 20, rounds: 2 })).rejects.toThrow(/own inputs/);
+    await expect(s.engine.createExperiment(planFor(randomUUID(), inputs(), "buyer_panel"))).rejects.toThrow(/doesn't run on Concordia/);
+    await expect(s.engine.createExperiment(planFor(randomUUID(), { options: [], segments: [], questions: [], personaCount: 20, rounds: 2 }))).rejects.toThrow(/own inputs/);
   });
 
   it("won't call anything without its URL and token", async () => {
     const e = concordiaEngine({ url: "", token: "" });
     const prev = { u: process.env.RESEARCH_CONCORDIA_URL, t: process.env.ENGINE_SERVICE_TOKEN };
     delete process.env.RESEARCH_CONCORDIA_URL; delete process.env.ENGINE_SERVICE_TOKEN;
-    try { await expect(e.createExperiment(randomUUID(), "idea_test", BRIEF, audience, inputs())).rejects.toThrow(/isn't configured/); }
+    try { await expect(e.createExperiment(planFor(randomUUID()))).rejects.toThrow(/isn't configured/); }
     finally { if (prev.u) process.env.RESEARCH_CONCORDIA_URL = prev.u; if (prev.t) process.env.ENGINE_SERVICE_TOKEN = prev.t; }
   });
 });
@@ -175,13 +254,20 @@ describe("routing the Idea test", () => {
 
 describe("the real scenario's answer", () => {
   // Written by engines/concordia/service/tests/test_idea_test.py (UPDATE_FIXTURE=1) from a full B2B run on a scripted model.
+  it("carries a transcript that passes the shared protocol check", async () => {
+    const fixture = (await import("./fixtures/concordia-idea-test-answer.json")).default as { transcript: unknown };
+    const keys = Array.from({ length: 12 }, (_, k) => `P${String(k + 1).padStart(2, "0")}`);
+    const t = checkTranscript(fixture.transcript, { personaKeys: keys, rounds: 2 });
+    expect(t.ok ? [] : t.issues).toEqual([]);
+  });
+
   it("maps into a valid ResearchResult with its Idea test section", async () => {
     const { mapIdeaTestAnswer } = await import("@/modules/research/models/idea-test/map");
     const fixture = (await import("./fixtures/concordia-idea-test-answer.json")).default;
     const i = IdeaTestInputsSchema.parse({
       problem: "Clinics lose bookings when nobody answers the phone during busy hours.", market: "b2b",
       pricing: { proposedPrice: 99, model: "subscription_monthly", pricePoints: [59, 139, 199] },
-      alternatives: [{ name: "Answering service", kind: "competitor", price: "$250 a month" }], features: ["Calendar booking", "Text replies"], personaCount: 12,
+      alternatives: [{ name: "Answering service", kind: "competitor", price: "$250 a month" }], features: ["Calendar booking", "Text replies"], personaCount: 12, rounds: 2,
     });
     const mapped = mapIdeaTestAnswer(fixture, { inputs: i, allowedContacts: [], usage: { prompt: 1, completion: 1 }, durationMs: 1, engineKey: "concordia", costCents: 0 });
     const v = ResearchResultSchema.safeParse(mapped);
@@ -200,7 +286,7 @@ describe("the engine reference", () => {
       alternatives: Array.from({ length: 6 }, (_, k) => ({ name: `Alt ${k}`, kind: "competitor", description: `${long(k + 10)}`.slice(0, 600) })),
       features: Array.from({ length: 10 }, (_, k) => `Feature www.f${k}.example`),
     });
-    const id = await s.engine.createExperiment(randomUUID(), "idea_test", BRIEF, audience, i);
+    const id = await s.engine.createExperiment(planFor(randomUUID(), i));
     expect(id.length).toBeLessThan(8000);
   });
 });
