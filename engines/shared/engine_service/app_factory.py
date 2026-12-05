@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hmac
 import json
-import secrets
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -17,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .config import Settings
 from .context import Asset, ScenarioSpec
 from .gateway import HOST, GatewayServer, build_gateway_app
+from .hardening import harden_service_process
 from .runs import RunRegistry
 
 SERVICE_VERSION = "1.0.0"
@@ -67,18 +67,17 @@ def create_app(engine_id: str, scenarios: dict[str, ScenarioSpec], pinned_file: 
                gateway_port: int = 8099, clock: Callable[[], float] = time.time,
                stop_grace_seconds: float = 10.0) -> FastAPI:
     settings = settings or Settings.from_env()
+    harden_service_process()
     commit = read_pinned(pinned_file).get("commit", "unknown")
     registry = RunRegistry(engine_id, scenarios, clock, stop_grace_seconds)
     registry.llm_model, registry.embedding_model = settings.llm_model, settings.llm_embedding_model
-    internal_key = "gw-" + secrets.token_urlsafe(32)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        gateway = GatewayServer(build_gateway_app(registry, settings, internal_key), gateway_port)
+        gateway = GatewayServer(build_gateway_app(registry, settings), gateway_port)
         gateway.start()
         registry.gateway_url = f"http://{HOST}:{gateway.port}/v1"
-        registry.gateway_key = internal_key
-        app.state.gateway_url, app.state.gateway_key, app.state.gateway_host = registry.gateway_url, internal_key, HOST
+        app.state.gateway_url, app.state.gateway_host = registry.gateway_url, HOST
         try:
             yield
         finally:

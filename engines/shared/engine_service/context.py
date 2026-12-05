@@ -25,11 +25,16 @@ class ScenarioSpec:
 
 
 def check_result(result: Any) -> dict:
+    """Results must be strict JSON (no NaN, Infinity, datetimes or arrays) so every later read can render them."""
     if not isinstance(result, dict):
         raise TypeError("a scenario result must be a dict")
-    if len(json.dumps(result, default=str).encode()) > MAX_RESULT_BYTES:
+    try:
+        text = json.dumps(result, allow_nan=False)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"a scenario result must be plain JSON: {e}") from None
+    if len(text.encode()) > MAX_RESULT_BYTES:
         raise ValueError("a scenario result must be at most 1 MB as JSON")
-    return result
+    return json.loads(text)
 
 
 @dataclass
@@ -37,7 +42,7 @@ class RunContext:
     run_id: str
     tenant_id: str
     llm_base_url: str  # the service's own metering gateway, never the provider
-    llm_api_key: str = field(repr=False)  # an internal per-process key, never the provider key
+    llm_api_key: str = field(repr=False)  # an internal key for this run only, never the provider key
     llm_model: str
     embedding_model: str
     workdir: Path

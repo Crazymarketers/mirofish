@@ -66,3 +66,49 @@ def env_probe(inputs: SampleInputs, ctx: RunContext) -> dict:
 
 
 SCENARIOS["env_probe"] = ScenarioSpec(run=env_probe, inputs=SampleInputs)
+
+
+def parent_environ(inputs: SampleInputs, ctx: RunContext) -> dict:
+    import os
+    try:
+        data = open(f"/proc/{os.getppid()}/environ", "rb").read()
+    except OSError as e:
+        return {"readable": False, "error": type(e).__name__}
+    return {"readable": True, "has_key": b"sk-real-provider-key" in data, "has_token": b"t" * 40 in data}
+
+
+def garbage_message(inputs: SampleInputs, ctx: RunContext) -> dict:
+    ctx._conn.send_bytes(b"not a pickle at all")
+    time.sleep(1)
+    return {"never": True}
+
+
+def nan_result(inputs: SampleInputs, ctx: RunContext) -> dict:
+    return {"average": float("nan")}
+
+
+def object_result(inputs: SampleInputs, ctx: RunContext) -> dict:
+    import datetime
+    return {"when": datetime.datetime(2026, 1, 1)}
+
+
+def show_key(inputs: SampleInputs, ctx: RunContext) -> dict:
+    return {"key": ctx.llm_api_key}
+
+
+def orphan(inputs: SampleInputs, ctx: RunContext) -> dict:
+    import subprocess
+    p = subprocess.Popen(["sleep", "60"], start_new_session=False)
+    return {"pid": p.pid}
+
+
+def orphan_hang(inputs: SampleInputs, ctx: RunContext) -> dict:
+    import subprocess
+    p = subprocess.Popen(["sleep", "60"])
+    ctx.save_partial({"pid": p.pid})
+    time.sleep(120)
+    return {"never": True}
+
+
+for _fn in (parent_environ, garbage_message, nan_result, object_result, show_key, orphan, orphan_hang):
+    SCENARIOS[_fn.__name__] = ScenarioSpec(run=_fn, inputs=SampleInputs)

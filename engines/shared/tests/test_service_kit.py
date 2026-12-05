@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import time
 
 import httpx
@@ -180,11 +181,12 @@ def test_mock_mode_never_calls_upstream(make_client):
 
 def test_mock_embeddings(make_client):
     c = make_client("mock")
-    base, key = c.app.state.gateway_url, c.app.state.gateway_key
-    no_run = httpx.post(f"{base}/embeddings", json={"model": "e", "input": "a"}, headers={"Authorization": f"Bearer {key}"})
-    assert no_run.status_code == 409  # the gateway only serves the active run
+    base = c.app.state.gateway_url
+    no_run = httpx.post(f"{base}/embeddings", json={"model": "e", "input": "a"}, headers={"Authorization": "Bearer gw-x"})
+    assert no_run.status_code == 401  # the gateway only serves a running run's own key
     rid = start(c, "cooperative").json()["run_id"]
     wait(c, rid, statuses={"running"})
+    key = c.app.state.registry.runs[rid].gateway_key
     r = httpx.post(f"{base}/embeddings", json={"model": "e", "input": ["a", "b"]}, headers={"Authorization": f"Bearer {key}"})
     assert r.status_code == 200 and len(r.json()["data"]) == 2 and len(r.json()["data"][0]["embedding"]) == 1536
     c.post(f"/runs/{rid}/cancel", headers=auth())
@@ -308,3 +310,124 @@ def test_child_process_never_sees_service_secrets(make_client, monkeypatch):
     c = make_client("mock")
     body = wait(c, start(c, "env_probe").json()["run_id"])
     assert body["status"] == "succeeded" and body["result"] == {"seen": []}
+
+
+# ---- final review fixes ------------------------------------------------------------------------
+
+def _drop_to_nobody():
+    import os
+    if os.getuid() == 0:
+        os.setgid(65534)
+        os.setuid(65534)
+
+
+def test_child_cannot_read_parent_environ(pinned):
+    """The service runs as one non-root user; run code must not read the secrets the service started with."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+    tmp_path = Path(tempfile.mkdtemp(prefix="probe-", dir="/tmp"))
+    pinned_copy = tmp_path / "PINNED"
+    pinned_copy.write_text(pinned.read_text())
+    os.chmod(tmp_path, 0o755)
+    os.chmod(pinned_copy, 0o644)
+    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    env.update(ENGINE_SERVICE_TOKEN=TOKEN, LLM_MODE="mock", LLM_API_KEY=REAL_KEY, HOME=str(tmp_path),
+               TMPDIR=str(tmp_path))
+    script = Path(__file__).resolve().parent / "run_parent_probe.py"
+    out = subprocess.run([sys.executable, str(script), str(pinned_copy)], env=env, capture_output=True, text=True,
+                         timeout=60, preexec_fn=_drop_to_nobody, cwd=tmp_path)
+    shutil.rmtree(tmp_path, ignore_errors=True)
+    assert out.returncode == 0, out.stderr[-2000:]
+    body = json.loads(out.stdout.strip().splitlines()[-1])
+    assert body["status"] == "succeeded", body
+    assert body["result"]["readable"] is False or (not body["result"]["has_key"] and not body["result"]["has_token"])
+
+
+def test_service_drops_secrets_from_its_own_environment(make_client, monkeypatch):
+    import os
+    monkeypatch.setenv("LLM_API_KEY", REAL_KEY)
+    monkeypatch.setenv("ENGINE_SERVICE_TOKEN", TOKEN)
+    make_client("mock")
+    assert "LLM_API_KEY" not in os.environ and "ENGINE_SERVICE_TOKEN" not in os.environ
+
+
+def test_garbage_from_child_fails_run_and_frees_slot(make_client):
+    c = make_client("mock")
+    body = wait(c, start(c, "garbage_message").json()["run_id"])
+    assert body["status"] == "failed" and body["error"] == "scenario_failed"
+    assert wait(c, start(c, "echo").json()["run_id"])["status"] == "succeeded"
+
+
+def test_process_start_failure_fails_run_and_frees_slot(make_client, monkeypatch):
+    c = make_client("mock")
+    registry = c.app.state.registry
+    real = registry._mp
+
+    class Broken:
+        Pipe = staticmethod(real.Pipe)
+        Event = staticmethod(real.Event)
+
+        @staticmethod
+        def Process(*a, **k):
+            raise OSError("EMFILE")
+
+    monkeypatch.setattr(registry, "_mp", Broken)
+    body = wait(c, start(c, "echo").json()["run_id"])
+    assert body["status"] == "failed" and body["error"] == "scenario_failed"
+    monkeypatch.setattr(registry, "_mp", real)
+    assert wait(c, start(c, "echo").json()["run_id"])["status"] == "succeeded"
+
+
+def test_nan_result_fails_cleanly_and_stays_readable(make_client):
+    c = make_client("mock")
+    rid = start(c, "nan_result").json()["run_id"]
+    body = wait(c, rid)
+    assert body["status"] == "failed" and body["error"] == "scenario_failed"
+    assert c.get(f"/runs/{rid}", headers=auth()).status_code == 200
+
+
+def test_non_json_result_fails_cleanly(make_client):
+    c = make_client("mock")
+    rid = start(c, "object_result").json()["run_id"]
+    assert wait(c, rid)["status"] == "failed"
+
+
+def test_each_run_gets_its_own_gateway_key(make_client):
+    c = make_client("mock")
+    first = wait(c, start(c, "show_key").json()["run_id"])
+    old_key = first["result"]["key"]
+    rid = start(c, "cooperative").json()["run_id"]
+    wait(c, rid, statuses={"running"})
+    r = httpx.post(f"{c.app.state.gateway_url}/chat/completions", json={"model": "m", "messages": []},
+                   headers={"Authorization": f"Bearer {old_key}"})
+    assert r.status_code == 401
+    c.post(f"/runs/{rid}/cancel", headers=auth())
+    assert wait(c, rid)["usage"]["llm_calls"] == 0
+
+
+def _alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/status").read_text()
+    except FileNotFoundError:
+        return False
+    return "\nState:\tZ" not in state
+
+
+def test_leftover_processes_are_killed_after_success(make_client):
+    c = make_client("mock")
+    body = wait(c, start(c, "orphan").json()["run_id"])
+    assert body["status"] == "succeeded"
+    time.sleep(0.3)
+    assert not _alive(body["result"]["pid"])
+
+
+def test_leftover_processes_are_killed_on_stop(make_client):
+    c = make_client("mock", grace=0.5)
+    rid = start(c, "orphan_hang", limits={"max_seconds": 1}).json()["run_id"]
+    body = wait(c, rid, timeout=12)
+    assert body["status"] == "stopped" and body["result"]["pid"]
+    time.sleep(0.3)
+    assert not _alive(body["result"]["pid"])

@@ -1,8 +1,12 @@
 """Run registry: one active run per service, each run in its own child process, results kept 24 hours."""
 from __future__ import annotations
 
+import hmac
 import multiprocessing as mp
+import os
+import secrets
 import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -13,6 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 from .context import Asset, RunContext, ScenarioSpec, check_result
+from .hardening import scrub_environ
 from .usage_log import emit
 
 CREATED_TTL = 3600
@@ -56,18 +61,14 @@ class Run:
     stop_reason: str | None = None  # "cancel" | "timeout" | "budget"
     stop_event: object = None
     last_partial: dict | None = None
-
-
-# Secrets the engine code must never see. The real LLM key stays with the gateway in the parent process.
-SCRUBBED_ENV = ("LLM_API_KEY", "ENGINE_SERVICE_TOKEN", "OPENAI_API_KEY", "AZURE_OPENAI_KEY", "AZURE_OPENAI_API_KEY",
-                "ANTHROPIC_API_KEY")
+    gateway_key: str = field(default_factory=lambda: "gw-" + secrets.token_urlsafe(32), repr=False)
+    proc: object = None
 
 
 def _child_main(spec: ScenarioSpec, inputs: dict, ctx: RunContext) -> None:
-    import os
-
-    for name in SCRUBBED_ENV:
-        os.environ.pop(name, None)
+    # Own process group, so the parent can kill everything the engine starts (Ray workers, subprocesses).
+    os.setsid()
+    scrub_environ()
     conn = ctx._conn
     try:
         model = spec.inputs.model_validate(inputs)
@@ -115,6 +116,16 @@ class RunRegistry:
         with self.lock:
             return next((r for r in self.runs.values() if r.status in ACTIVE), None)
 
+    def run_for_key(self, key: str) -> Run | None:
+        """The running run that owns this gateway key. A finished run's key is refused."""
+        if not key:
+            return None
+        with self.lock:
+            for run in self.runs.values():
+                if run.status == "running" and hmac.compare_digest(key.encode(), run.gateway_key.encode()):
+                    return run
+        return None
+
     def create(self, tenant_id: str, scenario: str, inputs: dict, max_tokens: int, max_seconds: int) -> Run:
         self.sweep()
         rid = str(uuid.uuid4())
@@ -144,8 +155,10 @@ class RunRegistry:
             u.llm_calls += 1
             u.estimated = u.estimated or estimated
             over = u.total_tokens >= run.max_tokens
+            late = run.status in FINAL  # a call in flight when the run ended; still counted, flagged in the log
         emit("llm.usage", engine=self.engine_id, run_id=run.run_id, tenant_id=run.tenant_id, model=model,
-             prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion, estimated=estimated)
+             prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion, estimated=estimated,
+             **({"late": True} if late else {}))
         if over:
             self.request_stop(run, "budget")
 
@@ -177,15 +190,43 @@ class RunRegistry:
         return 202
 
     def _supervise(self, run: Run) -> None:
+        got_result, got_error = None, None
+        try:
+            got_result, got_error = self._watch(run)
+        except BaseException as e:  # never leave a run "running" forever: that would block the service
+            got_error = f"supervisor_error: {type(e).__name__}: {e}"
+        finally:
+            try:
+                self._kill(run.proc)
+            finally:
+                self._finish(run, got_result, got_error)
+
+    @staticmethod
+    def _kill(proc) -> None:
+        if proc is None or proc.pid is None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # the child leads its own group; this also gets its children
+        except (ProcessLookupError, PermissionError):
+            pass
+        if proc.is_alive():
+            proc.kill()
+        proc.join(2)
+
+    def _watch(self, run: Run):
         parent, child = self._mp.Pipe(duplex=False)
         spec = self.scenarios[run.scenario]
         ctx = RunContext(run_id=run.run_id, tenant_id=run.tenant_id, llm_base_url=self.gateway_url,
-                         llm_api_key=self.gateway_key, llm_model=self.llm_model, embedding_model=self.embedding_model,
+                         llm_api_key=run.gateway_key, llm_model=self.llm_model, embedding_model=self.embedding_model,
                          workdir=run.workdir, assets=[run.assets[n] for n in sorted(run.assets)],
                          _conn=child, _stop=run.stop_event)
-        proc = self._mp.Process(target=_child_main, args=(spec, run.inputs, ctx), daemon=True)
-        proc.start()
-        child.close()
+        proc = None
+        try:
+            proc = self._mp.Process(target=_child_main, args=(spec, run.inputs, ctx), daemon=True)
+            proc.start()
+            run.proc = proc
+        finally:
+            child.close()
         got_result, got_error, kill_at = None, None, None
         deadline = run.started_mono + run.max_seconds
 
@@ -202,31 +243,32 @@ class RunRegistry:
                 elif kind == "error":
                     got_error = value
 
-        while True:
-            try:
-                if parent.poll(0.05):
-                    handle(parent.recv())
-                    if got_result is not None or got_error is not None:
-                        break
-                    continue
-            except (EOFError, OSError):
-                break
-            now = time.monotonic()
-            if now > deadline and run.stop_reason is None:
-                self.request_stop(run, "timeout")
-            if run.stop_reason is not None and kill_at is None:
-                kill_at = now + self.grace
-            if kill_at is not None and now > kill_at:
-                break
-            if not proc.is_alive() and not parent.poll(0):
-                break
-        if proc.is_alive():
-            proc.join(0.5)
-        if proc.is_alive():
-            proc.kill()
-            proc.join(2)
-        parent.close()
-        self._finish(run, got_result, got_error)
+        try:
+            while True:
+                try:
+                    if parent.poll(0.05):
+                        handle(parent.recv())
+                        if got_result is not None or got_error is not None:
+                            break
+                except (EOFError, OSError):
+                    break
+                except Exception as e:  # a message we cannot read: treat the run as failed
+                    got_error = f"bad_message: {type(e).__name__}"
+                    break
+                now = time.monotonic()
+                if now > deadline and run.stop_reason is None:
+                    self.request_stop(run, "timeout")
+                if run.stop_reason is not None and kill_at is None:
+                    kill_at = now + self.grace
+                if kill_at is not None and now > kill_at:
+                    break
+                if not proc.is_alive() and not parent.poll(0):
+                    break
+            if proc.is_alive():
+                proc.join(0.5)
+        finally:
+            parent.close()
+        return got_result, got_error
 
     def _finish(self, run: Run, result: dict | None, error: str | None) -> None:
         with self.lock:
@@ -241,6 +283,7 @@ class RunRegistry:
                 run.result = run.last_partial
                 run.partial = run.result is not None
             run.finished_at = self.clock()
+            run.proc = None
             duration_ms = int((time.monotonic() - (run.started_mono or time.monotonic())) * 1000)
             usage = run.usage.as_dict()
         if error is not None:

@@ -1,12 +1,12 @@
 """Loopback, OpenAI-compatible metering gateway.
 
 Engines are pointed here instead of at the provider. It holds the real key, forwards calls (or answers as the
-mock model), counts tokens against the active run and refuses calls once the run's token budget is spent.
-It listens on 127.0.0.1 only and accepts only the per-process internal key.
+mock model), counts tokens against the run that owns the calling key and refuses calls once that run has
+ended or its token budget is spent. It listens on 127.0.0.1 only. Each run gets its own internal key, so a
+process left over from one run can never spend another run's (or another tenant's) budget.
 """
 from __future__ import annotations
 
-import hmac
 import json
 import socket
 import threading
@@ -31,17 +31,14 @@ def _err(status: int, code: str) -> JSONResponse:
     return JSONResponse({"error": {"message": code, "type": code, "code": code}}, status_code=status)
 
 
-def build_gateway_app(registry: RunRegistry, settings: Settings, internal_key: str) -> FastAPI:
+def build_gateway_app(registry: RunRegistry, settings: Settings) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
-    def authorised(request: Request) -> bool:
+    def caller(request: Request):
+        """The running run whose key the caller presents, or None (wrong key, or that run has ended)."""
         header = request.headers.get("authorization", "")
         token = header[7:] if header.lower().startswith("bearer ") else request.headers.get("api-key", "")
-        return hmac.compare_digest(token.encode(), internal_key.encode())
-
-    def active_run():
-        run = registry.active()
-        return run if run is not None and run.status == "running" else None
+        return registry.run_for_key(token)
 
     async def forward(path: str, body: dict) -> httpx.Response:
         async with httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT) as client:
@@ -50,18 +47,16 @@ def build_gateway_app(registry: RunRegistry, settings: Settings, internal_key: s
 
     @app.get("/v1/models")
     async def models(request: Request):
-        if not authorised(request):
+        if caller(request) is None:
             return _err(401, "unauthorized")
         return {"object": "list", "data": [{"id": settings.llm_model, "object": "model"},
                                            {"id": settings.llm_embedding_model, "object": "model"}]}
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
-        if not authorised(request):
-            return _err(401, "unauthorized")
-        run = active_run()
+        run = caller(request)
         if run is None:
-            return _err(409, "no_active_run")
+            return _err(401, "unauthorized")
         if not registry.budget_left(run):
             return _err(429, "budget_exhausted")
         body = await request.json()
@@ -102,11 +97,9 @@ def build_gateway_app(registry: RunRegistry, settings: Settings, internal_key: s
 
     @app.post("/v1/embeddings")
     async def embeddings(request: Request):
-        if not authorised(request):
-            return _err(401, "unauthorized")
-        run = active_run()
+        run = caller(request)
         if run is None:
-            return _err(409, "no_active_run")
+            return _err(401, "unauthorized")
         if not registry.budget_left(run):
             return _err(429, "budget_exhausted")
         body = await request.json()
