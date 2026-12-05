@@ -107,5 +107,5 @@ export function fakeEngine(o: FakeEngineOptions = {}) {
 
 export const fakeEngineOptions = (o: FakeEngineOptions = {}) => {
   const f = fakeEngine(o);
-  return { baseUrl: FAKE_URL, token: FAKE_TOKEN, fetch: f.fetch, fake: f };
+  return { url: FAKE_URL, token: FAKE_TOKEN, fetch: f.fetch, fake: f };
 };

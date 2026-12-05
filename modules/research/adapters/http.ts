@@ -55,7 +55,7 @@ export class EngineHttpError extends Error { constructor(public status: number) 
 export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): ResearchEngine {
   const f = o.fetch ?? fetch;
   const conf = () => {
-    const baseUrl = (o.baseUrl ?? process.env[cfg.urlEnv] ?? "").replace(/\/+$/, "");
+    const baseUrl = (o.url ?? process.env[cfg.urlEnv] ?? "").replace(/\/+$/, "");
     const token = o.token ?? process.env.ENGINE_SERVICE_TOKEN ?? "";
     if (!engineUrlOk(baseUrl) || token.length < 32) throw new Error(`Research engine "${cfg.key}" is not configured`);
     return { baseUrl, token };

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AudienceFacts } from "@/modules/sales";
 import { keywords } from "./evidence";
-import type { Audience, ExperimentInputs, Inputs, MarketInputs, ModelType, PersonaEvidence, PersonaFields, ReactionInputs } from "./types";
+import type { Audience, ExperimentInputs, Inputs, MarketInputs, PersonaEvidence, PersonaFields } from "./types";
 
 /**
  * The persona builder. Personas are evidence-backed: every need and objection comes from the audience a person defined,
@@ -114,15 +114,9 @@ export function marketGroups(inputs: MarketInputs): { name: string; market: Mark
   return inputs.markets.map((m) => ({ name: n(m) > 1 ? `${m.name} (${m.countryCode})` : m.name, market: m }));
 }
 
-/**
- * The groups a focus group is split into. Reaction: the stakeholder groups. Market: one per market. Otherwise the
- * person's segments, else the job titles, else one group.
- */
-export function segmentsFor(audience: Audience, inputs: ExperimentInputs, modelType?: ModelType): string[] {
-  if (modelType === "reaction" || (!modelType && "stakeholders" in inputs)) return (inputs as ReactionInputs).stakeholders.map((g) => g.label);
-  if (modelType === "market" || (!modelType && "markets" in inputs)) return marketGroups(inputs as MarketInputs).map((g) => g.name);
-  const x = inputs as Inputs;
-  const s = x.segments.length ? x.segments : audience.jobTitles.slice(0, 4);
+/** The groups a focus group is split into: the panel view's segments (Reaction: stakeholder groups; Market: one per market), else the job titles, else one group. */
+export function segmentsFor(audience: Audience, inputs: Inputs): string[] {
+  const s = inputs.segments.length ? inputs.segments : audience.jobTitles.slice(0, 4);
   return s.length ? s : ["Buyers"];
 }
 

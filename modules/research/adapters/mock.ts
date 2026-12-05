@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { EngineNotFound, type EngineOptions, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
 import {
-  DIMENSIONS, MODEL_TYPES, MODEL_LABELS, PROTOCOL,
-  type Inputs, type MarketInputs, type ModelType, type ReactionInputs, type ResearchResultInput, type RunPlan, type Stage, type TranscriptInput,
+  DIMENSIONS, MODEL_TYPES, MODEL_LABELS, PROTOCOL, panelView,
+  type MarketInputs, type ModelType, type ReactionInputs, type ResearchResultInput, type RunPlan, type Stage, type TranscriptInput,
 } from "../types";
+import { isIdeaTestInputs, priceLabel } from "../models/idea-test/inputs";
+import { demoIdeaTest, type IdeaDemoState } from "../models/idea-test/demo";
 
 /**
  * Demo engine: realistic made-up results in the standard ResearchResult shape, with no network, no LLM and no cost, so
@@ -25,8 +27,10 @@ type State = {
   a: { i: string[]; z: string[]; l: string[]; j: string[] };
   /** Evidence refs the run may cite (up to 6), and persona objections by key (shortened). */
   e: string[];
+  /** Idea test only: what the demo Idea test section needs. */
+  x?: IdeaDemoState;
   /** Reaction: announcement type, groups (kind, label), competitor names. Seed documents are never carried here. */
-  x?: { at: string; st: { k: string; l: string }[]; cp: string[] };
+  rx?: { at: string; st: { k: string; l: string }[]; cp: string[] };
   /** Market: product price and who it sells to, horizon, markets (name, kind, country). */
   y?: { pr: { amount: number; currency: string; period: string }; b2b: boolean; h: number; mk: { n: string; k: string; c: string }[] };
 };
@@ -110,7 +114,7 @@ function companySize(sizes: string[]) {
 
 function build(s: State, durationMs: number): ResearchResultInput {
   const r = buildCommon(s, durationMs);
-  if (s.m === "reaction" && s.x) return withReaction(r, s);
+  if (s.m === "reaction" && s.rx) return withReaction(r, s);
   if (s.m === "market" && s.y) return withMarket(r, s);
   return r;
 }
@@ -136,7 +140,7 @@ const NARRATIVES = [
 /** Reaction demo: groups, a timeline per round, narratives and messaging, all clearly demo data. */
 function withReaction(base: ResearchResultInput, s: State): ResearchResultInput {
   const r = rng(s.s ^ 0x5eed);
-  const x = s.x!;
+  const x = s.rx!;
   const groups = x.st.map((g) => {
     const start = r.int(-30, 30), end = Math.max(-100, Math.min(100, start + r.int(-40, 25)));
     const neg = Math.round(Math.min(0.9, Math.max(0.05, (50 - end) / 150)) * 100) / 100;
@@ -290,8 +294,17 @@ function buildCommon(s: State, durationMs: number): ResearchResultInput {
   // Stays under the token cap the business accepted, as a real engine must.
   const prompt = Math.floor(s.mt * (0.35 + r.next() * 0.15)), completion = Math.floor(s.mt * (0.1 + r.next() * 0.05));
   const cite = (k: number) => (s.e.length ? [s.e[k % s.e.length]] : []);
+  const ideaTest = s.x ? demoIdeaTest(s.x, r, { personaCount: s.pc, segments: ordered.map((g) => g.segment), topObjection: objections[0]?.label ?? "Price" }) : undefined;
+  if (ideaTest) {
+    // An Idea test scores each tested price by the share who would buy at it.
+    const x = s.x!;
+    scores.splice(0, scores.length, ...ideaTest.pricing.points.map((p) => ({ kind: "option" as const, label: priceLabel(p.price, x.cur, x.pm, x.u), score: Math.round(p.purchaseRate * 100), n: s.pc })));
+  }
   return {
-    verdict: `In this demo ${label}, "${plain(best.label)}" did best with a score of ${best.score} out of 100, mainly with ${plain(titles[0], 40).toLowerCase()}s in ${plain(where[0], 40)}.`,
+    ...(ideaTest ? { ideaTest } : {}),
+    verdict: ideaTest
+      ? `In this demo idea test, ${Math.round(ideaTest.viability.demandShare * 100)}% would buy at the proposed price and ${priceLabel(ideaTest.pricing.recommendedPrice, s.x!.cur, s.x!.pm, s.x!.u)} earned the most.`
+      : `In this demo ${label}, "${plain(best.label)}" did best with a score of ${best.score} out of 100, mainly with ${plain(titles[0], 40).toLowerCase()}s in ${plain(where[0], 40)}.`,
     confidence: {
       level: "low",
       reasons: [
@@ -383,21 +396,26 @@ export function mockEngine(o: EngineOptions & { durationMs?: number } = {}): Res
     async createExperiment(plan: RunPlan) {
       if (!MODEL_TYPES.includes(plan.modelType)) throw new Error("Unknown research model");
       if (!plan.focusGroup.personas.length) throw new Error("No approved personas");
+      const inputs = plan.inputs;
+      if (plan.modelType === "idea_test" && !isIdeaTestInputs(inputs)) throw new Error("An Idea test needs its own inputs");
       // Seeded by the brief plus a random part, so two runs of the same brief differ a little, like real simulations.
       const seed = createHash("sha256").update(plan.brief).update(randomBytes(8)).digest().readUInt32BE(0);
       const a = plan.audience;
-      const generic = plan.modelType !== "reaction" && plan.modelType !== "market" ? (plan.inputs as Inputs) : null;
       const st: State = {
-        v: 2, t: plan.tenantId, m: plan.modelType, s: seed, c: now(), o: generic?.options ?? [], g: plan.focusGroup.groups.map((g) => g.name).slice(0, 8),
+        v: 2, t: plan.tenantId, m: plan.modelType, s: seed, c: now(), o: panelView(inputs).options, g: plan.focusGroup.groups.map((g) => g.name).slice(0, 8),
         pc: plan.focusGroup.personas.length, r: plan.protocol.rounds, iv: plan.protocol.interviews, mt: Math.max(1000, plan.limits.maxTokens),
         a: { i: a.industries, z: a.companySizes, l: a.locations, j: a.jobTitles }, e: plan.evidence.slice(0, 6).map((x) => x.ref),
+        x: plan.modelType === "idea_test" && isIdeaTestInputs(inputs) ? {
+          mk: inputs.market, cur: inputs.pricing.currency, pm: inputs.pricing.model, u: inputs.pricing.unit, pp: inputs.pricing.proposedPrice,
+          pts: inputs.pricing.pricePoints, h: inputs.horizonMonths, f: inputs.features, alt: inputs.alternatives.map((a) => a.name),
+        } : undefined,
       };
       if (plan.modelType === "reaction") {
-        const x = plan.inputs as ReactionInputs;
-        st.x = { at: x.announcementType, st: x.stakeholders.map((g) => ({ k: g.kind, l: g.label })), cp: x.competitors.map((c) => c.name) };
+        const x = inputs as ReactionInputs;
+        st.rx = { at: x.announcementType, st: x.stakeholders.map((g) => ({ k: g.kind, l: g.label })), cp: x.competitors.map((c) => c.name) };
       }
       if (plan.modelType === "market") {
-        const y = plan.inputs as MarketInputs;
+        const y = inputs as MarketInputs;
         st.y = { pr: y.product.price, b2b: y.product.sells === "b2b", h: y.horizonMonths, mk: y.markets.map((m) => ({ n: m.name, k: m.kind, c: m.countryCode })) };
       }
       return encode(st);

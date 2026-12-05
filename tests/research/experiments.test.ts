@@ -173,6 +173,56 @@ describe("creating an experiment", () => {
   });
 });
 
+describe("an Idea test through the module", () => {
+  const IDEA = {
+    modelType: "idea_test" as const,
+    brief: "An AI receptionist that answers missed calls for dental clinics and books appointments into their calendar.",
+    audience: { description: "Owners and office managers of independent dental clinics", industries: ["Dental clinics"], jobTitles: ["Practice owner", "Office manager"] },
+    inputs: {
+      problem: "Clinics lose bookings when nobody answers the phone during busy hours.", market: "b2b",
+      pricing: { currency: "USD", proposedPrice: 149, model: "subscription_monthly" },
+      alternatives: [{ name: "Answering service", kind: "competitor", price: "$250 a month" }], personaCount: 12,
+    },
+  };
+
+  // Its own business, so these don't count towards the main test business's hourly limit.
+  let ideaOwner: Actor, ideaTenant: string;
+  beforeAll(async () => {
+    ideaTenant = await business("Idea Co");
+    ideaOwner = { userId: await makeUser(ideaTenant, "owner"), tenantId: ideaTenant, role: "owner" };
+    await accept(ideaOwner);
+  });
+  beforeEach(() => Research.setJobTenantsForTests([ideaTenant]));
+
+  it("goes through the shared layer: prepared, focus group in threes, estimated, run, with its transcript and price findings", async () => {
+    const id = await created(ideaOwner, IDEA);
+    const audit = await db<{ metadata: Record<string, unknown> }>("select metadata from platform.audit_log where target_id = $1 and action = 'research.experiment_created'", [id]);
+    expect(audit[0].metadata).toEqual({ modelType: "idea_test", personaCount: 12, rounds: 2, market: "b2b", pricePoints: 4, alternatives: 2, features: 0, horizonMonths: 12, competitors: 0 });
+    expect(JSON.stringify(audit[0].metadata)).not.toMatch(/149|Answering|receptionist|bookings/);
+    ok(await Research.prepare(ideaOwner, meta, id));
+    await Research.runResearchJobs(5);
+    const group = ok(await Research.focusGroupFor(ideaOwner, id));
+    expect(group.personas.length % 3).toBe(0);
+    expect(group.limits).toMatchObject({ min: 10, step: 3, maxRounds: 3 });
+    ok(await Research.approveFocusGroup(ideaOwner, meta, id));
+    ok(await Research.run(ideaOwner, meta, id, await accepted(ideaOwner, id)));
+    clock.t += 3_600_000;
+    await finishAll();
+    const r = ok(await Research.getResults(ideaOwner, id));
+    expect(r.runMetadata.modelType).toBe("idea_test");
+    expect(r.ideaTest?.pricing.points.map((p) => p.price)).toEqual([89, 149, 209, 299]);
+    expect(r.ideaTest?.buyingGroup?.accounts).toBe(group.personas.length / 3);
+    expect(r.scores.map((x) => x.label)).toEqual(["$89 a month", "$149 a month", "$209 a month", "$299 a month"]);
+    const saved = await db("select count(*)::int n from research.transcripts where experiment_id = $1", [id]);
+    expect(saved).toEqual([{ n: 1 }]);
+  });
+
+  it("refuses an Idea test without its own inputs, or a B2B panel that isn't in threes", async () => {
+    expect(err(await Research.createExperiment(ideaOwner, meta, { ...IDEA, inputs: { options: ["a", "b"] } } as never))).toMatch(/.+/);
+    expect(err(await Research.createExperiment(ideaOwner, meta, { ...IDEA, inputs: { ...IDEA.inputs, personaCount: 13 } } as never))).toMatch(/multiple of 3/);
+  });
+});
+
 describe("permissions (checked on the server)", () => {
   it("a salesperson can't create, run, read, cancel or list research", async () => {
     const id = await created();

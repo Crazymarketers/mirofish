@@ -1,6 +1,7 @@
 import type { ModelType } from "./types";
 import type { EngineFactory, ResearchEngine } from "./contract";
 import { mockEngine } from "./adapters/mock";
+import { concordiaEngine, concordiaConfigured } from "./adapters/concordia";
 import { mirofishEngine } from "./adapters/mirofish";
 import { agentsocietyEngine } from "./adapters/agentsociety";
 import { engineUrlOk } from "./adapters/http";
@@ -13,27 +14,30 @@ import { engineUrlOk } from "./adapters/http";
  */
 export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
   mock: (o) => mockEngine(o),
+  concordia: (o) => concordiaEngine(o),
   mirofish: (o) => mirofishEngine(o),
   agentsociety: (o) => agentsocietyEngine(o),
 };
 
-/** Which engine service runs each research model, once it is configured. Until then, the demo engine. */
+/** Reaction and Market: their engine service, once configured. */
 const SERVICES: Partial<Record<ModelType, { key: string; urlEnv: string; liveEnv?: string }>> = {
   reaction: { key: "mirofish", urlEnv: "RESEARCH_MIROFISH_URL", liveEnv: "RESEARCH_REACTION_LIVE" },
   market: { key: "agentsociety", urlEnv: "RESEARCH_AGENTSOCIETY_URL" },
 };
 
 /**
- * The engine key a new run of this model goes to. A service is used only when its URL and the service token are set,
- * and, for Reaction, only once RESEARCH_REACTION_LIVE is exactly "true" (it stays off until the memory-graph service the
- * MiroFish engine uses has passed review). A run keeps the engine it started on: it never falls back to demo data.
+ * Which engine runs each research model. A model moves to its engine only once that engine's service is configured
+ * (URL and token in the environment); until then it stays on the demo engine. Read at call time, so config changes
+ * need no code change.
  */
-export function routeFor(modelType: ModelType): string {
+export function routeFor(modelType: ModelType, env: Record<string, string | undefined> = process.env): string {
+  if (modelType === "idea_test" && concordiaConfigured(env)) return "concordia";
+  // Reaction and Market need their service URL and a service token of 32+ characters; Reaction also needs
+  // RESEARCH_REACTION_LIVE exactly "true" (off until the MiroFish engine's memory graph is in place).
   const s = SERVICES[modelType];
   if (!s) return "mock";
-  const configured = engineUrlOk(process.env[s.urlEnv] ?? "") && (process.env.ENGINE_SERVICE_TOKEN ?? "").length >= 32;
-  if (!configured || (s.liveEnv && process.env[s.liveEnv] !== "true")) return "mock";
-  return s.key;
+  const configured = engineUrlOk(env[s.urlEnv] ?? "") && (env.ENGINE_SERVICE_TOKEN ?? "").length >= 32;
+  return configured && (!s.liveEnv || env[s.liveEnv] === "true") ? s.key : "mock";
 }
 
 const engines = new Map<string, ResearchEngine>();

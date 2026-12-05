@@ -9,16 +9,17 @@ The app side of research: a business runs a brief past one of four research mode
 | `modelType` | Shown to a business as | Engine (server and super admin only) |
 | --- | --- | --- |
 | `buyer_panel` | Buyer panel | TinyTroupe, once its service is live |
-| `scenario_simulation` | Scenario simulation | Concordia |
+| `idea_test` | Idea test | Concordia (replaced Scenario simulation, 2026-12-04) |
 | `reaction` | Reaction | MiroFish engine (`mirofish` adapter) |
 | `market` | Market | AgentSociety 2 (`agentsociety` adapter) |
 
-`routeFor()` in `modules/research/engine.ts` picks the engine for a new run. Reaction and Market go to their engine
-service once `RESEARCH_MIROFISH_URL` / `RESEARCH_AGENTSOCIETY_URL` and `ENGINE_SERVICE_TOKEN` (32+ characters) are set;
-Reaction also needs `RESEARCH_REACTION_LIVE=true`, which stays off until the MiroFish engine's memory graph (self-hosted
-Graphiti and Neo4j, decided 2026-12-05) is in place. Everything else uses the mock engine. A run keeps the engine it
-started on; an engine that answers `503 not_configured` fails the run straight away, never falling back to demo data.
-Engine names never reach a business:
+`routeFor()` in `modules/research/engine.ts` picks the engine for a new run. The Idea test goes to Concordia once
+`RESEARCH_CONCORDIA_URL` and `ENGINE_SERVICE_TOKEN` are set. Reaction and Market go to their engine service once
+`RESEARCH_MIROFISH_URL` / `RESEARCH_AGENTSOCIETY_URL` and `ENGINE_SERVICE_TOKEN` (32+ characters) are set; Reaction also
+needs `RESEARCH_REACTION_LIVE=true`, which stays off until the MiroFish engine's memory graph (self-hosted Graphiti and
+Neo4j, decided 2026-12-05) is in place. Everything else uses the mock engine. A run keeps the engine it started on; an
+engine that answers `503 not_configured` fails the run straight away, never falling back to demo data. Engine names
+never reach a business:
 `getResults` returns `businessView()`, which drops `engine`, `engineCommit`, `llmModel` and `cost` from the run metadata.
 
 ## What screens call (`modules/research/index.ts`)
@@ -56,6 +57,23 @@ grounding, protocol and, for Market, market; `limits.max_tokens` is the accepted
 `GET /runs/{id}` with `X-Tenant-Id` (getStatus, getResults; `phase` maps onto our stages), `POST /runs/{id}/cancel`. A
 scenario returns `{ research: <ResearchResult without runMetadata>, transcript, meta: { model_type, engine_commit, llm_model,
 persona_count, rounds, duration_ms } }`; the adapter builds `runMetadata` from that and the service's token usage.
+
+## The Idea test (`modules/research/models/idea-test`)
+
+Design: `docs/superpowers/specs/2026-12-04-idea-test-design.md`. Its own inputs (`IdeaTestInputsSchema`: problem, B2B or
+B2C, proposed price and pricing model, 3 to 6 price points or 0.6×/1×/1.4×/2× derived, alternatives with "doing nothing"
+always added, features, segments, 10 to 60 personas in threes for B2B, 3/6/12-month horizon) and its own results section
+(`ResearchResult.ideaTest`: viability, pricing, best customers, barriers, switching, features, retention, sceptic
+challenge, B2B buying group, product changes, validation scenarios, predictions for the learning loop). Migration
+`0039_research_idea_test.sql` swaps `scenario_simulation` for `idea_test` in the model type check.
+
+It plugs into the shared research layer like any model: `panelView()` shows the layer its tested prices as options
+("$99 a month") plus its segments, questions and 1 to 3 discussion rounds; `models/idea-test/profile.ts` registers
+`IDEA_TEST_PROFILE` (estimate from the plan shape, 10 to 60 personas, a panel step of 3 for B2B only, so the layer's
+`panel.step` may be a function of the inputs). Adapter: `adapters/concordia.ts` sends the approved focus group by key,
+the evidence without links, the protocol and the accepted token cap, and returns the scenario's protocol transcript
+(links and phone numbers the business didn't write are scrubbed from it) with `price_acceptance` findings per tested
+price and `purchase_intent` at the proposed price. Scenario: `engines/concordia/service/scenarios/idea_test.py`.
 
 ## The standard ResearchResult (`modules/research/types.ts`)
 

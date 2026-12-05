@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { IdeaTestInputsSchema, isIdeaTestInputs, priceLabel, type IdeaTestInputs } from "./models/idea-test/inputs";
+import { IdeaTestBlockSchema } from "./models/idea-test/result";
 
 /**
  * The research module's shared shapes: the four research models, the run stages, what a business sends in, and the
@@ -11,13 +13,17 @@ import { z } from "zod";
 
 // ---------- Research models ----------
 
-export const MODEL_TYPES = ["buyer_panel", "scenario_simulation", "reaction", "market"] as const;
+/**
+ * idea_test replaced scenario_simulation on 2026-12-04 (the business-facing models are Ad, Idea, Reaction and Market).
+ * Scenario simulation never ran in production, so nothing was migrated.
+ */
+export const MODEL_TYPES = ["buyer_panel", "idea_test", "reaction", "market"] as const;
 export type ModelType = (typeof MODEL_TYPES)[number];
 
 /** What each model is called and does, in the words a business sees. */
 export const MODEL_LABELS: Record<ModelType, { name: string; summary: string }> = {
   buyer_panel: { name: "Buyer panel", summary: "Simulated buyers react to your offer one by one, then discuss it as a group." },
-  scenario_simulation: { name: "Scenario simulation", summary: "Simulated buyers play out a sales or buying situation step by step." },
+  idea_test: { name: "Idea test", summary: "Simulated buyers decide whether to buy a new product or offer, at what price, and whether they'd stay." },
   reaction: { name: "Reaction", summary: "See how customers, staff, competitors, media and communities react to an announcement, and how opinion shifts over time." },
   market: { name: "Market", summary: "Compare 2 to 10 markets for your product and price, ranked with reasons and an entry plan for each." },
 };
@@ -149,14 +155,38 @@ export const MarketInputsSchema = z.object({
 
 export type ReactionInputs = z.output<typeof ReactionInputsSchema>;
 export type MarketInputs = z.output<typeof MarketInputsSchema>;
-/** What a model was given. Reaction and Market have their own inputs; the others share the generic ones. */
-export type ExperimentInputs = Inputs | ReactionInputs | MarketInputs;
-
+/** Inputs as stored: the panel shape, or a model's own shape for models that have one (Idea test, Reaction, Market). */
+export type ExperimentInputs = Inputs | IdeaTestInputs | ReactionInputs | MarketInputs;
+export type { IdeaTestInputs };
+export { isIdeaTestInputs };
+export const isReactionInputs = (i: unknown): i is ReactionInputs => !!i && typeof i === "object" && "stakeholders" in i && "announcementType" in i;
+export const isMarketInputs = (i: unknown): i is MarketInputs => !!i && typeof i === "object" && "markets" in i && "product" in i;
+/** Market focus groups: one per market, named by the market (with its country code when two markets share a name). */
+export function marketGroupNames(i: MarketInputs): string[] {
+  return i.markets.map((m) => (i.markets.filter((x) => x.name.toLowerCase() === m.name.toLowerCase()).length > 1 ? `${m.name} (${m.countryCode})` : m.name));
+}
+/**
+ * The panel-shaped view of any model's inputs, for the shared layer (evidence, personas, protocol, estimate). An Idea
+ * test's tested prices are its options ("$99 a month"), so option scores and price findings line up across models.
+ * Reaction's groups are its stakeholder groups; Market has one group per market, a panel per market, and one discussion
+ * round per year of the horizon (1, 2 or 3), which fits the plans' round limits (adoption is still per quarter).
+ */
+export const panelView = (i: ExperimentInputs): Inputs => {
+  if (isIdeaTestInputs(i)) {
+    return { options: i.pricing.pricePoints.map((p) => priceLabel(p, i.pricing.currency, i.pricing.model, i.pricing.unit)), segments: i.segments,
+      questions: i.questions, personaCount: i.personaCount, rounds: i.rounds };
+  }
+  if (isReactionInputs(i)) return { options: [], segments: i.stakeholders.map((g) => g.label), questions: i.questions, personaCount: i.personaCount, rounds: i.rounds };
+  if (isMarketInputs(i)) return { options: [], segments: marketGroupNames(i), questions: [], personaCount: i.personaCount * i.markets.length, rounds: i.horizonMonths / 12 };
+  return i;
+};
+/** How many personas the run uses, whichever input shape it has. */
+export const panelSize = (i: ExperimentInputs): number => panelView(i).personaCount;
 
 const Domain = z.string().transform((s) => clean(s).toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, ""))
   .pipe(z.string().regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, "Enter competitor websites like example.com").max(120));
 
-const common = {
+const experimentCommon = {
   brief: BriefSchema,
   audience: AudienceSchema,
   /** Experiments that answer the same question across models share a study, so their findings are compared. */
@@ -164,25 +194,26 @@ const common = {
   /** Competitor websites to gather news about as evidence. */
   competitors: z.array(Domain).max(5, "Up to 5 competitors").default([]),
 };
-export const CreateExperimentSchema = z.discriminatedUnion("modelType", [
-  z.object({ modelType: z.literal("buyer_panel"), ...common, inputs: InputsSchema.default(InputsSchema.parse({})) }).strict(),
-  z.object({ modelType: z.literal("scenario_simulation"), ...common, inputs: InputsSchema.default(InputsSchema.parse({})) }).strict(),
-  z.object({ modelType: z.literal("reaction"), ...common, inputs: ReactionInputsSchema }).strict(),
-  z.object({ modelType: z.literal("market"), ...common, inputs: MarketInputsSchema }).strict(),
-], { message: "Pick a research model" });
+type OwnInputsModel = "idea_test" | "reaction" | "market";
+const PANEL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, OwnInputsModel> => m !== "idea_test" && m !== "reaction" && m !== "market");
+const PanelExperiment = z.object({
+  modelType: z.enum(PANEL_MODELS as [Exclude<ModelType, OwnInputsModel>, ...Exclude<ModelType, OwnInputsModel>[]]),
+  inputs: InputsSchema.default(InputsSchema.parse({})),
+  ...experimentCommon,
+}).strict();
+/** brief is the idea itself; audience is the target customer. */
+const IdeaTestExperiment = z.object({ modelType: z.literal("idea_test"), inputs: IdeaTestInputsSchema, ...experimentCommon }).strict();
+
+/** brief is the announcement or action. */
+const ReactionExperiment = z.object({ modelType: z.literal("reaction"), inputs: ReactionInputsSchema, ...experimentCommon }).strict();
+const MarketExperiment = z.object({ modelType: z.literal("market"), inputs: MarketInputsSchema, ...experimentCommon }).strict();
+
+export const CreateExperimentSchema = z.discriminatedUnion("modelType", [PanelExperiment, IdeaTestExperiment, ReactionExperiment, MarketExperiment],
+  { error: (i) => (i.code === "invalid_union" ? "Pick a research model" : undefined) });
 
 /** The inputs schema for a model, for reading stored experiments back. */
 export function inputsSchemaFor(m: ModelType) {
-  return m === "reaction" ? ReactionInputsSchema : m === "market" ? MarketInputsSchema : InputsSchema;
-}
-/**
- * Panel size, rounds and questions as the run sees them, whatever the model. Market has a panel per market and one
- * discussion round per year of the horizon (1, 2 or 3), which fits the plans' round limits; adoption is still per quarter.
- */
-export function runShape(m: ModelType, i: ExperimentInputs): { personaCount: number; rounds: number; questions: string[] } {
-  if (m === "market") { const x = i as MarketInputs; return { personaCount: x.personaCount * x.markets.length, rounds: x.horizonMonths / 12, questions: [] }; }
-  const x = i as Inputs | ReactionInputs;
-  return { personaCount: x.personaCount, rounds: x.rounds, questions: x.questions };
+  return m === "reaction" ? ReactionInputsSchema : m === "market" ? MarketInputsSchema : m === "idea_test" ? IdeaTestInputsSchema : InputsSchema;
 }
 
 // ---------- The standard ResearchResult ----------
@@ -299,7 +330,7 @@ export const MarketBlockSchema = z.object({
   crossMarketNotes: z.array(Short(400)).max(3),
 }).strict();
 
-const ResultBaseSchema = z.object({
+export const ResearchResultSchema = z.object({
   /** One sentence. */
   verdict: Short(300).refine((v) => (v.match(/[.!?](\s|$)/g) ?? []).length <= 1, "The verdict must be one sentence"),
   confidence: z.object({ level: Level, reasons: z.array(Short(300)).min(1).max(5), evidenceIds: Cites, basis: Basis }),
@@ -374,22 +405,22 @@ const ResultBaseSchema = z.object({
     cost: z.object({ amountCents: z.number().int().min(0), currency: z.string().regex(/^[A-Z]{3}$/) }),
     durationMs: z.number().int().min(0),
   }),
+  /** The Idea test's own section. Required for an Idea test, absent for every other model. */
+  ideaTest: IdeaTestBlockSchema.optional(),
   /** Reaction only: how each stakeholder group reacts and how opinion moves. */
   reaction: ReactionBlockSchema.optional(),
   /** Market only: the markets ranked, with an entry plan for each. */
   market: MarketBlockSchema.optional(),
-});
-
-/**
- * Market citations are checked against the gathered evidence after the run (traceMarket), like every other citation
- * (traceClaims), so here only the shape is checked.
- */
-export const ResearchResultSchema = ResultBaseSchema.superRefine((r, ctx) => {
+}).superRefine((r, ctx) => {
   const m = r.runMetadata.modelType;
   const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  const idea = m === "idea_test";
+  if (idea && !r.ideaTest) issue(["ideaTest"], "An Idea test needs its Idea test section");
+  if (!idea && r.ideaTest) issue(["ideaTest"], "Only an Idea test has an Idea test section");
   if ((m === "reaction") !== !!r.reaction) issue(["reaction"], m === "reaction" ? "A reaction result needs its reaction section" : "Only a reaction result has a reaction section");
   if ((m === "market") !== !!r.market) issue(["market"], m === "market" ? "A market result needs its market section" : "Only a market result has a market section");
   // Reaction finds no buyers; Market has none for consumer products or when no job titles were given. Nothing is invented.
+  // Market citations are checked against the gathered evidence after the run (traceMarket), like every other citation.
   if (m === "reaction" && r.buyerProfile !== null) issue(["buyerProfile"], "A reaction result has no buyer profile");
   if (m !== "reaction" && m !== "market" && r.buyerProfile === null) issue(["buyerProfile"], "This result needs a buyer profile");
   if (r.reaction && r.reaction.timeline.length !== r.runMetadata.rounds + 1) issue(["reaction", "timeline"], "The timeline needs one point per round, plus the first reactions");
@@ -466,6 +497,7 @@ export type RunPlan = {
   modelType: ModelType;
   brief: string;
   audience: Audience;
+  /** As the business entered them: the panel shape, or the model's own (Idea test). panelView() gives the panel shape. */
   inputs: ExperimentInputs;
   focusGroup: { groups: { name: string; count: number }[]; personas: PersonaRecord[] };
   evidence: EvidenceBrief[];

@@ -1,4 +1,4 @@
-import { AudienceSchema, runShape, type Audience, type ExperimentInputs, type MarketContext, type ModelType, type RunPlan } from "@/modules/research/types";
+import { AudienceSchema, panelView, type Audience, type ExperimentInputs, type MarketContext, type ModelType, type RunPlan } from "@/modules/research/types";
 import { protocolFor } from "@/modules/research/profiles";
 import { segmentsFor, spread } from "@/modules/research/personas";
 
@@ -7,8 +7,8 @@ export function testPlan(o: {
   tenantId: string; modelType: ModelType; inputs: ExperimentInputs; brief?: string; audience?: Audience; personas?: number; maxTokens?: number; market?: MarketContext;
 }): RunPlan {
   const audience = o.audience ?? AudienceSchema.parse({ description: "Owners of small service businesses", jobTitles: ["Owner"], industries: ["Professional services"] });
-  const n = o.personas ?? runShape(o.modelType, o.inputs).personaCount;
-  const groups = spread(n, segmentsFor(audience, o.inputs, o.modelType));
+  const n = o.personas ?? panelView(o.inputs).personaCount;
+  const groups = spread(n, segmentsFor(audience, panelView(o.inputs)));
   const groupOf = (i: number) => { let k = i; for (const g of groups) { if (k < g.count) return g.name; k -= g.count; } return groups[0].name; };
   return {
     tenantId: o.tenantId, modelType: o.modelType, brief: o.brief ?? "We are raising the price of our monthly plan for every client from next quarter.", audience, inputs: o.inputs,
@@ -22,7 +22,7 @@ export function testPlan(o: {
     },
     evidence: [{ ref: "E1", title: "World Bank, World Development Indicators: Kenya", snippet: "Internet users: 40 % of population (2023)", kind: "dataset", publishedAt: null }],
     grounding: [],
-    protocol: protocolFor(o.inputs, n, o.modelType),
+    protocol: protocolFor(panelView(o.inputs), n),
     limits: { maxTokens: o.maxTokens ?? 400_000 },
     ...(o.market ? { market: o.market } : {}),
   };

@@ -214,7 +214,7 @@ describe("engine service edge cases", () => {
   });
 
   it("only talks to an engine service over https, except on this machine or a private service name", () => {
-    const make = (baseUrl: string) => mirofishEngine({ baseUrl, token: FAKE_TOKEN, fetch: async () => new Response("{}") });
+    const make = (url: string) => mirofishEngine({ url, token: FAKE_TOKEN, fetch: async () => new Response("{}") });
     const tenantId = randomUUID();
     return Promise.all([
       expect(make("http://engines.example.com").createExperiment(planFor(tenantId, "reaction"))).rejects.toThrow(/not configured/),

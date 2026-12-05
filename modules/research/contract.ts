@@ -45,11 +45,12 @@ export class EngineNotFound extends Error { constructor() { super("No such exper
 /** The engine service is reachable but not set up for this model (for example, no approved memory-graph service). Not retried. */
 export class EngineNotConfigured extends Error { constructor() { super("This research engine isn't set up"); } }
 
-/** now: a clock for tests. baseUrl, token and fetch: how an HTTP adapter reaches its engine service (defaults from env). */
 export type EngineOptions = {
   now?: () => number;
-  baseUrl?: string;
+  /** HTTP adapters only: the fetch to use (tests pass a fake engine service). */
+  fetch?: typeof fetch;
+  /** HTTP adapters only: the engine service's URL and token, instead of the environment (tests). */
+  url?: string;
   token?: string;
-  fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 };
 export type EngineFactory = (o?: EngineOptions) => ResearchEngine;

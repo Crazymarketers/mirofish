@@ -22,15 +22,15 @@ import { marketContext } from "./reaction-market";
 import { engineByKey, engineFor } from "./engine";
 import { gather } from "./evidence";
 import { personaWriter, segmentsFor, spread, withGrounding, type StoredEvidence } from "./personas";
-import { groupsFor, panelProblem, profileFor, protocolFor, type PlanShape } from "./profiles";
+import { groupsFor, panelProblem, profileFor, protocolFor, stepFor, type PlanShape } from "./profiles";
+import "./models/idea-test/profile"; // registers the Idea test profile with the shared layer
 import { checkTranscript, traceClaims } from "./protocol";
 import { compare, predictionOf } from "./validation";
 import * as R from "./repo";
 import * as L from "./layer-repo";
 import {
-  CreateExperimentSchema, MODEL_LABELS, PersonaFieldsSchema, STATUS_LABELS, businessView, isActive, isFinal, runShape, statusOrder, validateResult,
-  type BusinessResult, type ExperimentInputs, type ExperimentStatus, type Inputs, type MarketInputs, type ModelType, type Persona, type PersonaRecord,
-  type ReactionInputs, type ResearchResult, type RunPlan, type Status,
+  CreateExperimentSchema, MODEL_LABELS, panelView, PersonaFieldsSchema, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
+  type BusinessResult, type ExperimentStatus, type MarketInputs, type ModelType, type Persona, type PersonaRecord, type ResearchResult, type RunPlan, type Status,
 } from "./types";
 
 /**
@@ -117,22 +117,21 @@ const writable = (c: Ctx) => assertWritable(c.q, c.tenantId, c.actor.role === "o
 const asPlatform = <T>(fn: (q: Queryable) => Promise<T>) => withPlatform({ userId: SYSTEM_USER_ID }, fn);
 const settings = () => asPlatform((q) => researchSettings(q));
 
-// ---------- Experiments ----------
-
-/** Sizes only, never the business's words: seed documents, briefs and market names stay out of the audit log. */
-function auditShape(m: ModelType, i: ExperimentInputs): Record<string, number | string> {
-  if (m === "reaction") {
-    const x = i as ReactionInputs;
-    return { announcementType: x.announcementType, stakeholders: x.stakeholders.length, seedDocuments: x.seedDocuments.length,
-      seedCharacters: x.seedDocuments.reduce((n, d) => n + d.text.length, 0), rounds: x.rounds, personaCount: x.personaCount };
-  }
-  if (m === "market") {
-    const x = i as MarketInputs;
-    return { markets: x.markets.length, horizonMonths: x.horizonMonths, personaCount: x.personaCount };
-  }
-  const x = i as Inputs;
-  return { personaCount: x.personaCount, rounds: x.rounds, options: x.options.length };
+/** Counts only: what was set up, never the business's words or prices. */
+function auditShape(p: z.output<typeof CreateExperimentSchema>): Record<string, string | number> {
+  if (p.modelType === "idea_test")
+    return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, market: p.inputs.market, pricePoints: p.inputs.pricing.pricePoints.length,
+      alternatives: p.inputs.alternatives.length, features: p.inputs.features.length, horizonMonths: p.inputs.horizonMonths, competitors: p.competitors.length };
+  // Sizes only, never the business's words: seed documents, briefs and market names stay out of the audit log.
+  if (p.modelType === "reaction")
+    return { modelType: p.modelType, announcementType: p.inputs.announcementType, stakeholders: p.inputs.stakeholders.length, seedDocuments: p.inputs.seedDocuments.length,
+      seedCharacters: p.inputs.seedDocuments.reduce((n, d) => n + d.text.length, 0), rounds: p.inputs.rounds, personaCount: p.inputs.personaCount, competitors: p.competitors.length };
+  if (p.modelType === "market")
+    return { modelType: p.modelType, markets: p.inputs.markets.length, horizonMonths: p.inputs.horizonMonths, personaCount: p.inputs.personaCount, competitors: p.competitors.length };
+  return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, options: p.inputs.options.length, competitors: p.competitors.length };
 }
+
+// ---------- Experiments ----------
 
 /** Saves a new experiment as a draft. Nothing is gathered or run until prepare(). Returns our experiment id. */
 export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof CreateExperimentSchema>): Promise<Result<{ experimentId: string }>> {
@@ -145,7 +144,7 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs, studyId: p.studyId, competitors: p.competitors });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
-      metadata: { modelType: p.modelType, ...auditShape(p.modelType, p.inputs), competitors: p.competitors.length } });
+      metadata: auditShape(p) });
     await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: p.modelType } });
     return ok({ experimentId: id }, "Experiment saved");
   });
@@ -256,7 +255,7 @@ async function viewOf(c: Ctx, e: R.Experiment, g: L.FocusGroupRow, s: ResearchSe
   const prof = profileFor(e.modelType), cap = await planCap(c, s);
   return {
     experimentId: e.id, status: g.status, approvedAt: g.approvedAt, groups: [...groups].map(([name, count]) => ({ name, count })), personas,
-    limits: { min: prof.panel.min, max: Math.min(prof.panel.max, cap.maxPersonas), step: prof.panel.step ?? null, planMax: cap.maxPersonas, maxRounds: Math.min(prof.maxRounds, cap.maxRounds) },
+    limits: { min: prof.panel.min, max: Math.min(prof.panel.max, cap.maxPersonas), step: stepFor(e.modelType, e.inputs) > 1 ? stepFor(e.modelType, e.inputs) : null, planMax: cap.maxPersonas, maxRounds: Math.min(prof.maxRounds, cap.maxRounds) },
   };
 }
 
@@ -358,7 +357,7 @@ export async function approveFocusGroup(actor: Actor, meta: Meta, experimentId: 
     const g = (await L.focusGroup(c.q, c.tenantId, e.id, true)) ?? refuse("This experiment doesn’t have a focus group yet. Prepare it first.");
     if (g.status === "approved") refuse("This focus group is already approved.");
     const size = g.members.length;
-    const problem = panelProblem(e.modelType, size);
+    const problem = panelProblem(e.modelType, size, e.inputs);
     if (problem) refuse(problem);
     const cap = await planCap(c, s);
     if (size > cap.maxPersonas) refuse(`Your plan allows up to ${cap.maxPersonas} personas in a focus group. Remove some, or upgrade your plan.`);
@@ -394,13 +393,13 @@ async function computeEstimate(c: { q: Queryable; tenantId: string }, e: R.Exper
   const personas = snap.personas.length;
   const cap = await planCap(c, s);
   const prof = profileFor(e.modelType);
-  const run = runShape(e.modelType, e.inputs);
-  const rounds = run.rounds;
+  const pv = panelView(e.inputs);
+  const rounds = pv.rounds;
   if (rounds > Math.min(cap.maxRounds, prof.maxRounds)) refuse(`Your plan allows up to ${Math.min(cap.maxRounds, prof.maxRounds)} discussion rounds. Lower the rounds, or upgrade your plan.`);
   const evidence = (await L.evidenceFor(c.q, c.tenantId, e.id)).length;
-  const proto = protocolFor(e.inputs, personas, e.modelType);
-  const shape: PlanShape = { personas, groups: Math.max(snap.groups.length, groupsFor(personas)), rounds, interviews: proto.interviews, questions: run.questions.length,
-    options: "options" in e.inputs ? e.inputs.options.length : 0, evidence };
+  const proto = protocolFor(pv, personas);
+  const shape: PlanShape = { personas, groups: Math.max(snap.groups.length, groupsFor(personas)), rounds, interviews: proto.interviews, questions: pv.questions.length,
+    options: pv.options.length, evidence };
   const w = prof.estimate(e.inputs, shape);
   const price = await tokenPrice(c.q);
   const credits = Math.max(1, Math.ceil((w.tokens / 1000) * price.credits));
@@ -678,10 +677,11 @@ async function prep(e: R.Experiment): Promise<Again> {
     const facts = await audienceFacts(q).catch(() => null);
     const grounding = await L.groundingFor(q, e.tenantId, e.modelType);
     const prof = profileFor(e.modelType), cap = capFor(s, (await getTenant(q, e.tenantId))?.planKey ?? null);
-    let n = Math.max(prof.panel.min, Math.min(runShape(e.modelType, e.inputs).personaCount, cap.maxPersonas, prof.panel.max));
-    if (prof.panel.step) n = Math.max(prof.panel.step, n - (n % prof.panel.step));
+    let n = Math.max(prof.panel.min, Math.min(panelView(e.inputs).personaCount, cap.maxPersonas, prof.panel.max));
+    const step = stepFor(e.modelType, e.inputs);
+    if (step > 1) n = Math.max(step, n - (n % step));
     const members: { personaId: string; groupName: string }[] = [];
-    for (const grp of spread(n, segmentsFor(e.audience, e.inputs, e.modelType))) {
+    for (const grp of spread(n, segmentsFor(e.audience, panelView(e.inputs)))) {
       const said = grounding.find((x) => x.segment.toLowerCase() === grp.name.toLowerCase());
       const reuse = (await L.activePersonas(q, e.tenantId, grp.name)).slice(0, grp.count);
       const refreshed: string[] = [];
@@ -694,7 +694,7 @@ async function prep(e: R.Experiment): Promise<Again> {
       }
       if (refreshed.length) await publish(q, { type: "research.personas_refreshed", payload: { segment: grp.name, personaIds: refreshed, groundingVersion: said!.version } });
       for (let i = reuse.length; i < grp.count; i++) {
-        const d = await personaWriter().write({ tenantId: e.tenantId, brief: e.brief, audience: e.audience, inputs: e.inputs, segment: grp.name, index: i, facts, evidence,
+        const d = await personaWriter().write({ tenantId: e.tenantId, brief: e.brief, audience: e.audience, inputs: panelView(e.inputs), segment: grp.name, index: i, facts, evidence,
           grounding: said?.phrases ?? [] });
         const fields = PersonaFieldsSchema.parse({ segment: d.segment, label: d.label, role: d.role, demographics: d.demographics, income: d.income, needs: d.needs, habits: d.habits, objections: d.objections });
         const id = await L.insertPersona(q, e.tenantId, { ...fields, evidence: d.evidence, origin: "built", groundingVersion: said?.version ?? 0, createdBy: null });
@@ -719,7 +719,7 @@ async function planFor(q: Queryable, e: R.Experiment): Promise<RunPlan> {
     focusGroup: { groups: snap.groups, personas: snap.personas.map((p) => { const { personaId, ...rest } = p; void personaId; return rest; }) },
     evidence: evidence.map((x) => ({ ref: x.ref, title: x.title, snippet: x.snippet, kind: x.kind, publishedAt: x.publishedAt })),
     grounding: grounding.filter((x) => names.has(x.segment.toLowerCase())).map((x) => ({ segment: x.segment, phrases: x.phrases })),
-    protocol: protocolFor(e.inputs, snap.personas.length, e.modelType),
+    protocol: protocolFor(panelView(e.inputs), snap.personas.length),
     limits: { maxTokens: e.estimate?.tokens ?? 0 },
   };
 }
@@ -774,7 +774,7 @@ async function complete(e: R.Experiment, engineKey: string, raw: { result: unkno
     const cur = await R.get(q, e.tenantId, e.id, true);
     if (!cur || isFinal(cur.status)) return false;
     const g = (await L.focusGroup(q, e.tenantId, e.id))!;
-    const t = checkTranscript(raw?.transcript, { personaKeys: g.snapshot!.personas.map((p) => p.key), rounds: runShape(e.modelType, e.inputs).rounds });
+    const t = checkTranscript(raw?.transcript, { personaKeys: g.snapshot!.personas.map((p) => p.key), rounds: panelView(e.inputs).rounds });
     if (!t.ok) { log("research engine skipped the protocol", { experimentId: e.id, engine: engineKey, issues: t.issues.map(clean) }); return true; }
     const evidence = await L.evidenceFor(q, e.tenantId, e.id);
     const traced = traceClaims(v.result, evidence.map((x) => ({ ref: x.ref, title: x.title, url: x.url, kind: x.kind, publishedAt: x.publishedAt, retrievedAt: x.retrievedAt })));
