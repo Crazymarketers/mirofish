@@ -24,6 +24,11 @@ const MATRIX: Record<Permission, Array<Actor["role"]>> = {
   "integrations.connect": ["owner"],
   "sales.workspace": ["owner", "sales"],
   "research.workspace": ["owner", "cmo"],
+  "marketing.approve": ["owner", "cmo"],
+  "marketing.insight": ["owner", "cmo"],
+  "playbooks.read": ["owner", "cmo", "sales"],
+  "research.owner_summary": ["owner"],
+  "learning.record_signal": ["owner", "cmo"],
 };
 
 describe("permission matrix", () => {

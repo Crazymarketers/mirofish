@@ -108,6 +108,8 @@ Integrations: `integration.connected`, `integration.disconnected`, `integration.
 
 Phase 3: `prospect_list.created`, `lead.created`, `call.logged`, `email.replied`, `meeting.booked`, `outcome.tagged`, `deal.won`, `deal.lost`.
 
+Research → sales → learning loop (design: `docs/superpowers/specs/2026-12-04-research-sales-learning-loop.md`): `research.buyer_profile.approved` (targeting criteria and playbook seeds, never personal data), `prospect_list.drafted`, `prospect_list.approved`, `lead.stage_changed`, `sales.lead_signal` (ids and numbers, carries the experiment id), `sales.objection_heard` (the only free text: cleaned by sales, read only by learning), `ad.draft_created`, `ad.copy_approved`, `ad.results_reported`, `marketing.approval_decided`, `learning.manual_signal_recorded`, `learning.grounding_updated` (stays in the business), `learning.accuracy_updated`, `research.prediction_recorded`, `research.personas_refreshed`.
+
 Privacy (Integration Rulebook 2, never personal data in a payload): `privacy.opted_out`, `privacy.opt_out_removed`, `privacy.deletion_requested`, `privacy.deletion_completed`, `privacy.deletion_cancelled`.
 
 Later (research and ads): `idea.tested`, `ad.copy.drafted`, `ad.approved`, `ad.results.synced`.
