@@ -92,10 +92,10 @@ Run inside each engine's own image, before wrapping, with no LLM key (mock model
 | MiroFish engine | `cd backend && pytest tests` | 129 passed |
 | AgentSociety | `python examples/offline/replay_round_trip.py` | passed |
 | AgentSociety | `pytest tests -m "not network"` | 823 passed, 20 failed. All 20 need files outside `packages/agentsociety2` (the repo's VS Code `extension/` folder, git metadata), which we don't copy |
-| TinyTroupe | `pytest tests/unit -m "not slow"` against the mock model | see `docs/engine-licenses.md` / the PR notes |
+| TinyTroupe | `pytest tests/unit -m "not slow"` against the mock model (one attempt per call) | 367 passed, 116 failed, 2 skipped. The 116 check what a real model says (agent actions, JSON plans, styles, reports); the mock answers "OK", so they fail. No import or install errors |
 
 Service tests (mock mode, inside each service image): TinyTroupe 3, Concordia 4, MiroFish engine 6,
-AgentSociety 4, all passing. Shared kit: 31 passing. Smoke test: all four healthy (MiroFish engine `degraded`
+AgentSociety 4, all passing. Shared kit: 40 passing. Smoke test: all four healthy (MiroFish engine `degraded`
 because no Zep key), one mock run each reached a final state, token usage logged for every call.
 
 A real-model run hasn't been done yet: it needs an LLM key (with the owner's OK) or a network where the
