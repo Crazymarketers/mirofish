@@ -96,7 +96,7 @@ export async function validateNewPassword(
     if (await check(password)) errors.push("This password has appeared in a data breach. Choose another.");
   } catch (e) {
     // Fail open so an outage doesn't block sign-up; the gap is logged for monitoring.
-    console.warn("[passwords] breach check unavailable:", (e as Error).message);
+    console.warn(JSON.stringify({ level: "warn", msg: "breach check unavailable", error: (e as Error).message.slice(0, 120) }));
   }
   return errors;
 }

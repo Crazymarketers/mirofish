@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { requireActor } from "@/shared/security/request-context";
 import { withPlatform } from "@/shared/db/tenant";
-import { businesses, costByProvider, monthRange, priceBook, totals } from "@/modules/admin/console";
-import { monthLong } from "@/shared/format";
+import { billingSide, businesses, costByProvider, monthRange, priceBook, totals } from "@/modules/admin/console";
+import { dayMonth, monthLong } from "@/shared/format";
 import { RevenueView, type Period } from "./RevenueView";
 
 export const metadata: Metadata = { title: "Revenue & margin" };
@@ -19,11 +19,16 @@ export default async function Revenue() {
       const list = await businesses(q, { from, to });
       const t = totals(list, pb.unit);
       const prov = await costByProvider(q, from, to);
+      const bill = await billingSide(q, from, to, pb.unit);
       out.push({
         label, unit: pb.unit, totals: t, paying: list.filter((b) => b.revenue).length,
         rows: list.map((b) => ({ id: b.id, name: b.name, plan: b.plan, fee: b.used ? b.fee : 0, used: b.used, revenue: b.revenue, cost: b.cost, kept: b.kept, margin: b.margin })),
         providers: prov.map((p) => ({ name: p.name, cost: p.cost })),
         pillars: ["Sales data", "Voice", "AI"].map((pl) => ({ pillar: pl, cost: prov.filter((p) => p.pillar === pl).reduce((a, p) => a + p.cost, 0) })),
+        usage: bill.usage.map((u) => ({ op: u.op, label: u.label, units: u.units, unitName: u.unitName, credits: u.credits, value: u.value })),
+        collected: bill.collected,
+        problems: bill.problems.map((x) => ({ id: x.tenantId, name: x.name, state: x.state === "read_only" ? "Read-only" : "In grace",
+          detail: x.state === "read_only" ? x.graceEndsAt ? `since ${dayMonth(x.graceEndsAt)}` : "Stripe stopped retrying" : `read-only from ${dayMonth(x.graceEndsAt!)}`, amount: x.amount })),
       });
     }
     return out;

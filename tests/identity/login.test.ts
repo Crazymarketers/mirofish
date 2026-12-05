@@ -80,11 +80,13 @@ describe("signIn", () => {
     expect(ok.status).toBe("ok");
   });
 
-  it("locks after 5 failures for one email", async () => {
+  it("locks an email after 5 failures from one address, but not for the real person elsewhere", async () => {
     const t = await makeTenant();
     const u = await user("sales", t);
-    for (let i = 0; i < 5; i++) await signIn({ email: u.email, password: "wrong password " + i, ip: ip(), ua });
-    expect(await signIn({ email: u.email, password: PW, ip: ip(), ua })).toMatchObject({ status: "locked" });
+    const attacker = ip();
+    for (let i = 0; i < 5; i++) await signIn({ email: u.email, password: "wrong password " + i, ip: attacker, ua });
+    expect(await signIn({ email: u.email, password: PW, ip: attacker, ua })).toMatchObject({ status: "locked" });
+    expect(await signIn({ email: u.email, password: PW, ip: "203.0.113.7", ua })).toMatchObject({ status: "ok" });
   });
 
   it("refuses a user whose business is suspended", async () => {

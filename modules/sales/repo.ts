@@ -12,16 +12,33 @@ type CompanyDb = { id: string; ref: string; name: string; industry: string; city
 const toCompany = (r: CompanyDb): CompanyRow => ({ id: r.id, ref: r.ref, name: r.name, industry: r.industry, city: r.city, staff: r.staff, sizeBand: r.size_band, website: r.website,
   founded: r.founded, revenueBand: r.revenue_band, locations: r.locations, signals: r.signals ?? [], peopleFound: r.people_found, refreshedAt: r.refreshed_at, peopleCheckedAt: r.people_checked_at });
 
-/** Stores a company with where it came from and when (Rulebook 2). */
-export async function upsertCompany(q: Queryable, tenantId: string, h: CompanyHit & Partial<Provenance>): Promise<CompanyRow> {
+/**
+ * Stores the companies a search found, each with where it came from and when (Rulebook 2), in one query.
+ * One round trip however many come back, because every query crosses the network to the database.
+ * Rows come back in the order they were given; a ref repeated in one batch is stored once.
+ */
+export async function upsertCompanies(q: Queryable, tenantId: string, hits: (CompanyHit & Partial<Provenance>)[]): Promise<CompanyRow[]> {
+  const byRef = new Map(hits.map((h) => [h.ref, h]));
+  if (!byRef.size) return [];
+  const now = new Date().toISOString();
+  const rows = [...byRef.values()].map((h) => ({ ref: h.ref, name: h.name.slice(0, 300), industry: h.industry, city: h.city.slice(0, 120), staff: h.staff, size_band: h.sizeBand,
+    website: h.website, founded: h.founded, revenue_band: h.revenueBand, locations: h.locations, signals: h.signals.slice(0, 10), people_found: h.peopleFound,
+    source: h.source ?? "demo", retrieved_at: h.retrievedAt ?? now }));
   const r = await q.query<CompanyDb>(`insert into sales.companies(tenant_id, ref, name, industry, city, staff, size_band, website, founded, revenue_band, locations, signals, people_found, refreshed_at, source, retrieved_at)
-    values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13, now(), $14, $15)
-    on conflict (tenant_id, ref) do update set name = excluded.name, industry = excluded.industry, city = excluded.city, staff = excluded.staff, size_band = excluded.size_band,
-      website = excluded.website, founded = excluded.founded, revenue_band = excluded.revenue_band, locations = excluded.locations, signals = excluded.signals,
+    select $1, x.ref, x.name, x.industry, x.city, x.staff, x.size_band, x.website, x.founded, x.revenue_band, x.locations, coalesce(x.signals, '[]'::jsonb), x.people_found, now(), x.source, x.retrieved_at
+    from jsonb_to_recordset($2::jsonb) as x(ref text, name text, industry text, city text, staff int, size_band text, website text, founded int, revenue_band text, locations text,
+      signals jsonb, people_found int, source text, retrieved_at timestamptz)
+    on conflict (tenant_id, ref) do update set name = excluded.name, industry = excluded.industry,
+      -- A search may return less than a company lookup did (no head count, city or revenue): keep what we already know.
+      city = coalesce(nullif(excluded.city, ''), sales.companies.city), staff = case when excluded.staff > 0 then excluded.staff else sales.companies.staff end,
+      size_band = case when excluded.staff > 0 or sales.companies.staff = 0 then excluded.size_band else sales.companies.size_band end,
+      website = coalesce(excluded.website, sales.companies.website), founded = coalesce(excluded.founded, sales.companies.founded),
+      revenue_band = coalesce(excluded.revenue_band, sales.companies.revenue_band), locations = coalesce(excluded.locations, sales.companies.locations),
+      signals = case when jsonb_array_length(excluded.signals) > 0 or excluded.source = 'demo' then excluded.signals else sales.companies.signals end,
       people_found = excluded.people_found, refreshed_at = now(), source = excluded.source, retrieved_at = excluded.retrieved_at
-    returning *`, [tenantId, h.ref, h.name.slice(0, 300), h.industry, h.city.slice(0, 120), h.staff, h.sizeBand, h.website, h.founded, h.revenueBand, h.locations,
-    JSON.stringify(h.signals.slice(0, 10)), h.peopleFound, h.source ?? "demo", h.retrievedAt ?? new Date().toISOString()]);
-  return toCompany(r.rows[0]);
+    returning *`, [tenantId, JSON.stringify(rows)]);
+  const got = new Map(r.rows.map((x) => [x.ref, toCompany(x)]));
+  return [...byRef.keys()].map((ref) => got.get(ref)!);
 }
 /** Drops server-only provenance before a record goes anywhere near a page. */
 export function publicCompany<T extends CompanyRow & { source?: string }>(c: T): CompanyRow {
@@ -43,12 +60,15 @@ export async function companyFlags(q: Queryable, tenantId: string, ids: string[]
   return { listed: new Set(l.rows.map((x) => x.company_id)), leads: new Set(d.rows.map((x) => x.company_id)) };
 }
 
+/** phoneState: null until a phone reveal is asked for; "pending" while the number is being found; "ok" or "none" after. */
+export type PhoneState = "pending" | "ok" | "none" | null;
 export type ContactRow = { id: string; ref: string; companyId: string; name: string; title: string; emailMasked: string | null; phoneMasked: string | null;
-  email: string | null; phone: string | null; verified: boolean | null; revealedAt: Date | null; isLead: boolean };
+  email: string | null; phone: string | null; verified: boolean | null; revealedAt: Date | null; isLead: boolean; phoneState: PhoneState; phoneDnc: boolean };
 type ContactDb = { id: string; ref: string; company_id: string; name: string; title: string; email_masked: string | null; phone_masked: string | null; email: string | null;
-  phone: string | null; verified: boolean | null; revealed_at: Date | null; is_lead?: boolean };
+  phone: string | null; verified: boolean | null; revealed_at: Date | null; is_lead?: boolean; phone_state: PhoneState; phone_dnc: boolean | null };
 const toContact = (r: ContactDb): ContactRow => ({ id: r.id, ref: r.ref, companyId: r.company_id, name: r.name, title: r.title, emailMasked: r.email_masked, phoneMasked: r.phone_masked,
-  email: r.email, phone: r.phone, verified: r.verified, revealedAt: r.revealed_at, isLead: !!r.is_lead });
+  email: r.email, phone: r.phone, verified: r.verified, revealedAt: r.revealed_at, isLead: !!r.is_lead, phoneState: r.phone_state ?? null,
+  phoneDnc: !!r.phone_dnc });
 
 /** A revealed person keeps the full name the lookup returned; searches may only give a shortened one. */
 export async function upsertContact(q: Queryable, tenantId: string, companyId: string, h: ContactHit & Partial<Provenance>) {
@@ -62,8 +82,8 @@ export async function contactsFor(q: Queryable, tenantId: string, companyId: str
     from sales.contacts c where c.tenant_id = $1 and c.company_id = $2 order by length(c.ref), c.ref`, [tenantId, companyId])).rows.map(toContact);
 }
 /** One person, with where their details came from and when they were last verified (server use only, never sent to a page). */
-export async function getContact(q: Queryable, tenantId: string, id: string): Promise<(ContactRow & { source: string; verifiedAt: Date | null }) | null> {
-  const r = await q.query<ContactDb & { source: string; verified_at: Date | null }>("select * from sales.contacts where tenant_id = $1 and id = $2", [tenantId, id]);
+export async function getContact(q: Queryable, tenantId: string, id: string, opts: { lock?: boolean } = {}): Promise<(ContactRow & { source: string; verifiedAt: Date | null }) | null> {
+  const r = await q.query<ContactDb & { source: string; verified_at: Date | null }>(`select * from sales.contacts where tenant_id = $1 and id = $2${opts.lock ? " for update" : ""}`, [tenantId, id]);
   return r.rows[0] ? { ...toContact(r.rows[0]), source: r.rows[0].source, verifiedAt: r.rows[0].verified_at } : null;
 }
 export async function saveReveal(q: Queryable, tenantId: string, id: string, v: { email: string | null; phone: string | null; verified: boolean; by: string; name?: string | null;
@@ -73,8 +93,20 @@ export async function saveReveal(q: Queryable, tenantId: string, id: string, v: 
     [tenantId, id, v.email, v.phone, v.verified, v.by, v.name ? v.name.slice(0, 300) : null, v.source ?? null, v.retrievedAt ?? null, v.verifiedAt ?? null]);
 }
 
+/** Records where a phone reveal stands for one person. The number is only kept once found (state "ok"). */
+export async function savePhone(q: Queryable, tenantId: string, id: string, v: { state: Exclude<PhoneState, null>; phone?: string | null; dnc?: boolean }) {
+  await q.query(`update sales.contacts set phone_state = $3, phone = case when $3 = 'ok' then $4 else phone end, phone_dnc = $5,
+    phone_revealed_at = case when $3 = 'ok' then now() else phone_revealed_at end where tenant_id = $1 and id = $2`,
+    [tenantId, id, v.state, v.phone ?? null, v.dnc ?? null]);
+}
+
 // ---------- Suppression ----------
 
+/** Leads with a revealed phone number, for matching an incoming text to its lead. */
+export async function leadPhones(q: Queryable, tenantId: string): Promise<{ leadId: string; phone: string }[]> {
+  return (await q.query<{ id: string; phone: string }>(`select l.id, ct.phone from sales.leads l join sales.contacts ct on ct.id = l.contact_id and ct.tenant_id = l.tenant_id
+    where l.tenant_id = $1 and ct.phone is not null order by l.updated_at desc limit 5000`, [tenantId])).rows.map((r) => ({ leadId: r.id, phone: r.phone }));
+}
 export async function suppressedValues(q: Queryable, tenantId: string): Promise<Set<string>> {
   return new Set((await q.query<{ v: string }>("select lower(value::text) v from sales.suppressions where tenant_id = $1", [tenantId])).rows.map((r) => r.v));
 }
@@ -82,7 +114,7 @@ export async function suppressions(q: Queryable, tenantId: string) {
   return (await q.query<{ id: string; value: string; reason: string; created_at: Date }>("select id, value::text, reason, created_at from sales.suppressions where tenant_id = $1 order by created_at desc", [tenantId])).rows
     .map((r) => ({ id: r.id, value: r.value, reason: r.reason, createdAt: r.created_at }));
 }
-export async function addSuppression(q: Queryable, tenantId: string, value: string, reason: string, by: string): Promise<boolean> {
+export async function addSuppression(q: Queryable, tenantId: string, value: string, reason: string, by: string | null): Promise<boolean> {
   return ((await q.query("insert into sales.suppressions(tenant_id, value, reason, added_by) values ($1,$2,$3,$4) on conflict do nothing", [tenantId, value, reason, by])).rowCount ?? 0) > 0;
 }
 export async function removeSuppression(q: Queryable, tenantId: string, id: string): Promise<string | null> {
@@ -93,7 +125,7 @@ export async function removeSuppression(q: Queryable, tenantId: string, id: stri
 
 export type ListRow = { id: string; name: string; why: string; source: string; createdAt: Date; people: number; companies: number; thisWeek: boolean };
 export async function getList(q: Queryable, tenantId: string, id: string): Promise<{ id: string; name: string; why: string; source: string } | null> {
-  return (await q.query<{ id: string; name: string; why: string; source: string }>("select id, name, why, source from sales.lists where tenant_id = $1 and id = $2", [tenantId, id])).rows[0] ?? null;
+  return (await q.query<{ id: string; name: string; why: string; source: string }>("select id, name, why, source from sales.lists where tenant_id = $1 and id = $2 and status = 'approved'", [tenantId, id])).rows[0] ?? null;
 }
 export async function listNameTaken(q: Queryable, tenantId: string, name: string): Promise<boolean> {
   return (await q.query("select 1 from sales.lists where tenant_id = $1 and lower(name) = lower($2)", [tenantId, name.trim()])).rows.length > 0;
@@ -110,7 +142,7 @@ export async function listsWithCounts(q: Queryable, tenantId: string): Promise<L
     select l.id, l.name, l.why, l.source, l.created_at, l.created_at > now() - interval '7 days' this_week,
       (select count(*) from sales.list_members m where m.list_id = l.id and m.contact_id is not null)::int people,
       (select count(distinct m.company_id) from sales.list_members m where m.list_id = l.id)::int companies
-    from sales.lists l where l.tenant_id = $1 order by l.created_at desc`, [tenantId])).rows
+    from sales.lists l where l.tenant_id = $1 and l.status = 'approved' order by l.created_at desc`, [tenantId])).rows
     .map((r) => ({ id: r.id, name: r.name, why: r.why, source: r.source, createdAt: r.created_at, people: r.people, companies: r.companies, thisWeek: r.this_week }));
 }
 export type MemberRow = { companyId: string; company: string; city: string; why: string; contactId: string | null; name: string | null; title: string | null;
@@ -134,22 +166,29 @@ export const OUTCOMES = ["interested", "too_expensive", "not_now", "wrong_fit"] 
 export type Outcome = (typeof OUTCOMES)[number];
 
 export type LeadRow = { id: string; contactId: string; companyId: string; ownerId: string; name: string; title: string; company: string; city: string; email: string | null;
-  phone: string | null; stage: Stage; valueCents: number; nextStep: string; nextAt: Date | null; lastOutcome: Outcome | null; lostReason: string | null; source: string;
+  phone: string | null; phoneDnc: boolean; stage: Stage; valueCents: number; nextStep: string; nextAt: Date | null; lastOutcome: Outcome | null; lostReason: string | null; source: string;
   createdAt: Date; updatedAt: Date; why: string };
-type LeadDb = { id: string; contact_id: string; company_id: string; owner_id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null;
+type LeadDb = { id: string; contact_id: string; company_id: string; owner_id: string; name: string; title: string; company: string; city: string; email: string | null; phone: string | null; phone_dnc: boolean | null;
   stage: Stage; value_cents: string; next_step: string; next_at: Date | null; last_outcome: Outcome | null; lost_reason: string | null; source: string; created_at: Date; updated_at: Date; signals: Signal[] };
 const toLead = (r: LeadDb): LeadRow => ({ id: r.id, contactId: r.contact_id, companyId: r.company_id, ownerId: r.owner_id, name: r.name, title: r.title, company: r.company, city: r.city,
-  email: r.email, phone: r.phone, stage: r.stage, valueCents: Number(r.value_cents), nextStep: r.next_step, nextAt: r.next_at, lastOutcome: r.last_outcome, lostReason: r.lost_reason,
+  email: r.email, phone: r.phone, phoneDnc: !!r.phone_dnc, stage: r.stage, valueCents: Number(r.value_cents), nextStep: r.next_step, nextAt: r.next_at, lastOutcome: r.last_outcome, lostReason: r.lost_reason,
   source: r.source, createdAt: r.created_at, updatedAt: r.updated_at, why: r.signals?.[0]?.text ?? "" });
-const LEAD_SELECT = `select l.*, ct.name, ct.title, ct.email, ct.phone, co.name company, co.city, co.signals
+const LEAD_SELECT = `select l.*, ct.name, ct.title, ct.email, ct.phone, ct.phone_dnc, co.name company, co.city, co.signals
   from sales.leads l join sales.contacts ct on ct.id = l.contact_id join sales.companies co on co.id = l.company_id`;
 
-export async function leadForContact(q: Queryable, tenantId: string, contactId: string): Promise<string | null> {
-  return (await q.query<{ id: string }>("select id from sales.leads where tenant_id = $1 and contact_id = $2", [tenantId, contactId])).rows[0]?.id ?? null;
+/** Whether anyone in the business already has this person as a lead. Answered by the database, because a salesperson can't see colleagues' leads. */
+export async function contactHasLead(q: Queryable, contactId: string): Promise<boolean> {
+  return (await q.query<{ t: boolean }>("select sales.contact_has_lead($1) t", [contactId])).rows[0].t;
 }
-export async function createLead(q: Queryable, tenantId: string, l: { contactId: string; companyId: string; ownerId: string; source: string }): Promise<string> {
-  return (await q.query<{ id: string }>("insert into sales.leads(tenant_id, contact_id, company_id, owner_id, source) values ($1,$2,$3,$4,$5) returning id",
-    [tenantId, l.contactId, l.companyId, l.ownerId, l.source])).rows[0].id;
+export async function createLead(q: Queryable, tenantId: string, l: { contactId: string; companyId: string; ownerId: string; source: string; experimentId?: string | null }): Promise<string> {
+  return (await q.query<{ id: string }>("insert into sales.leads(tenant_id, contact_id, company_id, owner_id, source, experiment_id) values ($1,$2,$3,$4,$5,$6) returning id",
+    [tenantId, l.contactId, l.companyId, l.ownerId, l.source, l.experimentId ?? null])).rows[0].id;
+}
+/** The research experiment behind a person, if they are on an approved research list (newest list wins). */
+export async function experimentForContact(q: Queryable, tenantId: string, contactId: string, companyId: string): Promise<string | null> {
+  return (await q.query<{ e: string }>(`select l.experiment_id e from sales.list_members m join sales.lists l on l.id = m.list_id
+    where m.tenant_id = $1 and l.status = 'approved' and l.experiment_id is not null and (m.contact_id = $2 or (m.contact_id is null and m.company_id = $3))
+    order by l.approved_at desc nulls last limit 1`, [tenantId, contactId, companyId])).rows[0]?.e ?? null;
 }
 export async function getLead(q: Queryable, tenantId: string, id: string): Promise<LeadRow | null> {
   const r = await q.query<LeadDb>(`${LEAD_SELECT} where l.tenant_id = $1 and l.id = $2`, [tenantId, id]);
@@ -172,8 +211,8 @@ export async function reassignOpenLeads(q: Queryable, tenantId: string, from: st
 
 // ---------- Activity ----------
 
-export type ActivityRow = { id: number; leadId: string; userId: string; kind: string; outcome: Outcome | null; notes: string; at: Date; lead?: string; company?: string };
-export async function addActivity(q: Queryable, tenantId: string, a: { leadId: string; userId: string; kind: string; outcome: Outcome | null; notes: string }) {
+export type ActivityRow = { id: number; leadId: string; userId: string | null; kind: string; outcome: Outcome | null; notes: string; at: Date; lead?: string; company?: string };
+export async function addActivity(q: Queryable, tenantId: string, a: { leadId: string; userId: string | null; kind: string; outcome: Outcome | null; notes: string }) {
   await q.query("insert into sales.activities(tenant_id, lead_id, user_id, kind, outcome, notes) values ($1,$2,$3,$4,$5,$6)", [tenantId, a.leadId, a.userId, a.kind, a.outcome, a.notes]);
 }
 export async function activityFor(q: Queryable, tenantId: string, leadId: string, limit = 100): Promise<ActivityRow[]> {
@@ -263,4 +302,17 @@ export async function activityByUser(q: Queryable, tenantId: string, since: Date
     count(*) filter (where outcome is not null)::int tagged, count(*) filter (where outcome = 'interested')::int interested
     from sales.activities where tenant_id = $1 and at >= $2 group by user_id`, [tenantId, since])).rows
     .map((r) => ({ userId: r.user_id, calls: r.calls, meetings: r.meetings, tagged: r.tagged, interested: r.interested }));
+}
+
+/**
+ * The lead a phone number belongs to, for matching a call. Compares the last 10 digits of the revealed number.
+ * The rep's own leads come first, then open leads, then the most recently touched.
+ */
+export async function leadByPhone(q: Queryable, tenantId: string, phone: string, repUserId: string | null): Promise<{ id: string; ownerId: string } | null> {
+  const digits = phone.replace(/\D/g, "").slice(-10);
+  if (digits.length < 7) return null;
+  const r = await q.query<{ id: string; owner_id: string }>(`select l.id, l.owner_id from sales.leads l join sales.contacts c on c.tenant_id = l.tenant_id and c.id = l.contact_id
+    where l.tenant_id = $1 and c.phone is not null and right(regexp_replace(c.phone, '\\D', '', 'g'), 10) = $2
+    order by (l.owner_id = $3) desc nulls last, (l.stage not in ('won','lost')) desc, l.updated_at desc limit 1`, [tenantId, digits, repUserId]);
+  return r.rows[0] ? { id: r.rows[0].id, ownerId: r.rows[0].owner_id } : null;
 }

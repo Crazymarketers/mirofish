@@ -4,20 +4,24 @@ import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { useRun } from "@/components/console/useRun";
 import { useToast } from "@/components/ui/Toast";
 import * as A from "../actions";
+import { ConnectionsTab, type ConnectionView } from "./ConnectionsTab";
+import { PhoneTab, type PhoneView } from "./PhoneTab";
 
 type V = { name: string; website: string; industry: string; logo: string; accent: string; allowedDomain: string; signOutAfter: string; keepRecordings: string };
-type Tab = "p" | "b" | "s" | "d";
-const TABS: [Tab, string][] = [["p", "Profile"], ["b", "Branding"], ["s", "Security"], ["d", "Your data"]];
+type Tab = "p" | "b" | "s" | "c" | "t" | "d";
+const TABS: [Tab, string][] = [["p", "Profile"], ["b", "Branding"], ["s", "Security"], ["c", "Connections"], ["t", "Phone"], ["d", "Your data"]];
 const TAB_OF: Partial<Record<string, Tab>> = { name: "p", website: "p", industry: "p", logo: "b", accent: "b", allowedDomain: "s", signOutAfter: "s", keepRecordings: "s" };
 const FOCUS: Partial<Record<string, string>> = { name: "sn", website: "sw", industry: "si", logo: "sl", accent: "sc", allowedDomain: "sd", signOutAfter: "so", keepRecordings: "sk" };
 
-export function SettingsView({ base, requireMfa, closing, options }: {
+export function SettingsView({ base, requireMfa, closing, options, connections, phone, initialTab, ringCentral = null }: {
   base: V; requireMfa: boolean; closing: string | null; options: { industries: string[]; signOut: string[]; keep: string[] };
+  connections: ConnectionView[] | null; phone: PhoneView; initialTab?: string;
+  ringCentral?: { enabled: boolean; confirmed: boolean; confirmedOn: string | null } | null;
 }) {
   const { run, fire, pending } = useRun();
   const toast = useToast();
   const { ask, dialog } = useConfirm();
-  const [tab, setTab] = useState<Tab>("p");
+  const [tab, setTab] = useState<Tab>(initialTab === "connections" ? "c" : initialTab === "phone" ? "t" : "p");
   const [d, setD] = useState<Partial<V>>({});
   const [err, setErr] = useState<{ field: string; msg: string } | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -57,7 +61,7 @@ export function SettingsView({ base, requireMfa, closing, options }: {
 
   return (
     <>
-      <div className="ph"><div className="ph-l"><span className="eyebrow">Business</span><h1 className="display d-m">Settings</h1><p className="lede">Profile, branding, security and your data.</p></div></div>
+      <div className="ph"><div className="ph-l"><span className="eyebrow">Business</span><h1 className="display d-m">Settings</h1><p className="lede">Profile, branding, security, connections and your data.</p></div></div>
       <div className="tabs" role="tablist" aria-label="Settings">
         {TABS.map(([k, l], i) => (
           <button key={k} ref={(el) => { tabRefs.current[i] = el; }} type="button" id={`tab-${k}`} className={"tab" + (tab === k ? " on" : "")} role="tab" aria-selected={tab === k}
@@ -100,6 +104,13 @@ export function SettingsView({ base, requireMfa, closing, options }: {
             </div>
           </section>
         )}
+        {tab === "c" && <ConnectionsTab connections={connections} />}
+        {tab === "t" && (
+          <>
+            <PhoneTab phone={phone} />
+            {ringCentral && <section className="panel" style={{ maxWidth: 720, marginTop: 20 }} aria-label="RingCentral"><RingCentralSettings rc={ringCentral} pending={pending} fire={fire} ask={ask} run={run} /></section>}
+          </>
+        )}
         {tab === "d" && (
           <section className="panel" style={{ maxWidth: 720 }}>
             <div className="list">
@@ -117,6 +128,40 @@ export function SettingsView({ base, requireMfa, closing, options }: {
       )}
       {dialog}
     </>
+  );
+}
+
+/**
+ * The business's own RingCentral. The owner turns it on for the team, and is reminded to switch on RingCentral's
+ * automatic recording announcement; nothing recorded comes in until they confirm it (consent on every recorded call).
+ */
+function RingCentralSettings({ rc, pending, fire, ask, run }: { rc: { enabled: boolean; confirmed: boolean; confirmedOn: string | null }; pending: boolean;
+  fire: ReturnType<typeof useRun>["fire"]; run: ReturnType<typeof useRun>["run"]; ask: ReturnType<typeof useConfirm>["ask"] }) {
+  const toggleUse = () => rc.enabled
+    ? ask({ title: "Turn off RingCentral calling?", danger: true, verb: "Turn off calling", description: "Your team can’t press Call on a lead any more, and new RingCentral calls stop showing on leads. Calls already logged stay." },
+      () => run(A.setUsesRingCentral({ on: false })))
+    : fire(A.setUsesRingCentral({ on: true }));
+  const toggleAnn = () => rc.confirmed
+    ? ask({ title: "Stop bringing in recordings?", verb: "Stop recordings", description: "New RingCentral recordings and transcripts won’t be added to your leads. Calls still show with their length and outcome." },
+      () => run(A.setRecordingAnnouncement({ on: false })))
+    : fire(A.setRecordingAnnouncement({ on: true }));
+  return (
+    <div className="list">
+      <div className="li"><span className="grow"><b>Your team uses RingCentral</b><small>Each salesperson connects their own RingCentral in Your settings, then calls leads from ProveAndLaunch</small></span>
+        <button type="button" className={"toggle" + (rc.enabled ? " on" : "")} role="switch" aria-checked={rc.enabled} aria-label="Your team uses RingCentral" disabled={pending} onClick={toggleUse} /></div>
+      {rc.enabled && (
+        <div className="pad stack" style={{ gap: 12 }}>
+          {!rc.confirmed && (
+            <div className="notice alert" role="note">
+              <span><b>Turn on RingCentral’s automatic recording announcement.</b> In the RingCentral Admin Portal, open Phone System, then Auto-Receptionist, then Call Recording. Turn on automatic recording with its announcement for your salespeople. It needs a RingCentral plan that includes automatic recording. Until you confirm it below, we don’t bring in any recordings or transcripts.</span>
+            </div>
+          )}
+          <div className="li" style={{ padding: 0 }}><span className="grow"><b>RingCentral plays a recording announcement on every call</b>
+            <small>{rc.confirmed ? `You confirmed this on ${rc.confirmedOn}. Recordings and transcripts show on your leads.` : "Confirm once it’s on. You’re responsible for telling callers they’re recorded."}</small></span>
+            <button type="button" className={"toggle" + (rc.confirmed ? " on" : "")} role="switch" aria-checked={rc.confirmed} aria-label="RingCentral plays a recording announcement on every call" disabled={pending} onClick={toggleAnn} /></div>
+        </div>
+      )}
+    </div>
   );
 }
 

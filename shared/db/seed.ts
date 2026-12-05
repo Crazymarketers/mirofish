@@ -47,8 +47,10 @@ const PLANS: [string, string, number, number, number][] = [
 // key, name, description, credits, partner cost ($)
 const OPS: [string, string, string, number, number][] = [
   ["research", "Research run", "One virtual-audience test", 120, 4.2], ["lookup", "Contact lookup", "Find one decision-maker", 2, 0.09],
+  ["phone_lookup", "Phone lookup", "Find one direct or mobile number", 10, 0.63],
   ["verify", "Email or phone check", "Verify one contact", 1, 0.03], ["minute", "Call minute", "Outbound calling", 3, 0.12],
   ["sms", "Text message", "One text sent", 2, 0.05], ["ai", "AI summary or draft", "Call summary, opener or reply", 1, 0.02],
+  ["number", "Phone number", "One business number, each month", 20, 1.0],
 ];
 // Usage mix by operation (share of credits)
 const MIX: [string, number][] = [["lookup", 0.34], ["verify", 0.22], ["minute", 0.24], ["ai", 0.14], ["sms", 0.06]];
@@ -57,10 +59,11 @@ const PROVIDERS: [string, string, string, string, string, string, string, string
   ["TheirStack", "TheirStack", "signals", "Sales data", "Signals", "Platform key", "Buying signals and job data", "None", 0.31, "ts_live_", "9c1e", 44],
   ["Apollo", "Apollo", "contacts", "Sales data", "Contact Network", "Platform key", "Decision-makers and contact data", "Lusha", 0.27, "ap_live_", "41b2", 63],
   ["Lusha", "Lusha", "contacts", "Sales data", "Backup Network", "Platform key", "Backup contact data", "Apollo", 0.09, "lu_live_", "77ad", 19],
-  ["treg", "treg", "verification", "Sales data", "Verify", "Platform key", "Email and phone verification", "ZeroBounce", 0.08, "tr_live_", "0f3a", 35],
+  ["treg", "treg", "verification", "Sales data", "Verify", "Platform key", "Verification, backup contacts and company details", "ZeroBounce", 0.08, "tr_live_", "0f3a", 35],
   ["Telnyx", "Telnyx", "voice", "Voice", "Voice", "Platform key", "Calls and text messages", "Customer RingCentral", 0.15, "KEY01", "0A9F", 27],
   ["OpenAI", "OpenAI", "ai", "AI", "Assistant", "Platform key", "Summaries, openers and replies", "Claude", 0.06, "sk-", "kQm2", 40],
   ["Claude", "Claude", "ai", "AI", "Assistant", "Platform key", "Summaries and research reasoning", "OpenAI", 0.04, "sk-ant-", "01r8", 40],
+  ["saleshandy", "Saleshandy", "outreach", "Sales data", "Email sequences", "Customer sign-in", "Email sequences from each business's own account", "None", 0, "", "", null],
   ["Meta Marketing API", "Meta Marketing API", "ads", "Marketing", "Their own Meta Ads account", "Customer sign-in", "Facebook and Instagram campaigns", "None", 0, "", "", null],
   ["Google Ads API", "Google Ads API", "ads", "Marketing", "Their own Google Ads account", "Customer sign-in", "Search and YouTube campaigns", "None", 0, "", "", null],
   ["RingCentral", "RingCentral", "voice", "Voice", "Their own phone system", "Customer sign-in", "Customer-owned calling", "Telnyx", 0, "", "", null],
@@ -112,7 +115,8 @@ async function main() {
     const prov: Record<string, string> = {};
     for (const [i, [key, name, category, pillar, sees, keyType, usedFor, backup, , prefix, last4, rot]] of PROVIDERS.entries()) {
       prov[key] = (await q(`insert into integrations.providers(key, display_name, category, status, pillar, business_label, key_type, used_for, backup, sort, last_sync_at)
-        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now()) returning id`,
+        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
+        on conflict (key) do update set display_name = excluded.display_name, sort = excluded.sort returning id`, // migrations add some rows already
         [key, name, category, key === "Apollo" ? "degraded" : "connected", pillar, sees, keyType, usedFor, backup, i])).rows[0].id;
       if (last4) {
         await q("insert into integrations.provider_keys(provider_id, prefix, last4, vault_ref, rotate_by) values ($1,$2,$3,$4,$5)",
@@ -144,7 +148,18 @@ async function main() {
       }
       // Wallet: opening purchase, then this month's usage
       await q("insert into billing.credit_ledger(tenant_id, delta, reason, kind, created_at) values ($1,$2,'Opening balance','opening',$3)", [t, bal + used, at(40)]);
-      if (used) await q("insert into billing.credit_ledger(tenant_id, delta, reason, kind, created_at) values ($1,$2,'Usage this month','usage',$3)", [t, -used, new Date(Date.now() - 60_000)]);
+      // This month's usage, split by kind the way the usage writers record it (op + units), so billing shows it by type
+      if (used) {
+        let left = used;
+        for (const [i, [op, share]] of MIX.entries()) {
+          const credits = i === MIX.length - 1 ? left : Math.round(used * share);
+          left -= credits;
+          if (credits <= 0) continue;
+          const per = OPS.find(([k]) => k === op)?.[3] ?? 1;
+          await q("insert into billing.credit_ledger(tenant_id, delta, reason, kind, op, units, created_at) values ($1,$2,$3,'usage',$4,$5,$6)",
+            [t, -credits, `Usage this month: ${op}`, op, Math.max(1, Math.round(credits / per)), new Date(Date.now() - 60_000)]);
+        }
+      }
       await q("insert into integrations.routing(tenant_id, choices) values ($1,$2)", [t, withDefaults(ROUTES[key])]);
       // Provider calls for the last six months (aggregated rows), so revenue and margin come from data
       if (used) {

@@ -18,11 +18,12 @@ export async function submitSignup(name: string, email: string, password: string
   const r = await startSignup({ name: String(name ?? ""), email: String(email ?? ""), password: String(password ?? "").slice(0, 1024), ip: meta.ip });
   switch (r.status) {
     case "invalid": return { step: "f", en: r.errors.name, ee: r.errors.email, ep: r.errors.password };
-    case "exists": return { step: "x" };
     case "limited": return { step: "f", ee: "Several accounts were started from this network in the last hour. Try again later." };
     case "code_sent":
       (await cookies()).set(SIGNUP_COOKIE, r.token, { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: SIGNUP.flowHours * 3600 });
-      return { step: "c", email: String(email).trim().toLowerCase() };
+      return r.mailFailed
+        ? { step: "c", email: String(email).trim().toLowerCase(), ec: "We couldn’t email your code just now. Wait a minute, then send a new code." }
+        : { step: "c", email: String(email).trim().toLowerCase() };
   }
 }
 
@@ -51,6 +52,7 @@ export async function sendNewCode(): Promise<SignupStep> {
     case "wait": return { step: "c", email: st.email, sentT: "Wait a few seconds, then send a new code." };
     case "limit": return { step: "c", email: st.email, sentT: "You’ve asked for several codes. Change email to start again." };
     case "verified": return { step: "d" };
+    case "mail_failed": return { step: "c", email: st.email, sentT: "We couldn’t email a new code just now. Try again in a minute." };
     case "gone": return gone;
   }
 }

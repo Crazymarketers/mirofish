@@ -4,6 +4,7 @@ import { withAnonymous } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { hashToken, newToken } from "@/shared/security/crypto";
 import { sendMail } from "@/shared/mail/mailer";
+import { appUrl } from "@/shared/config";
 import { hashPassword, validateNewPassword } from "./passwords";
 
 /** Self sign-up: an email code proves the address before the business exists. */
@@ -16,8 +17,8 @@ const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0");
 const codeHash = (token: string, code: string) => hashToken(`${token}:${code}`);
 
 export type StartResult =
-  | { status: "code_sent"; token: string }
-  | { status: "exists" | "limited" }
+  | { status: "code_sent"; token: string; mailFailed?: boolean }
+  | { status: "limited" }
   | { status: "invalid"; errors: { name?: string; email?: string; password?: string } };
 
 export async function startSignup(input: { name: string; email: string; password: string; ip: string }): Promise<StartResult> {
@@ -42,16 +43,26 @@ export async function startSignup(input: { name: string; email: string; password
     SIGNUP.codeMinutes, SIGNUP.flowHours, SIGNUP.maxPerIpHour,
   ]));
   const s = r.rows[0].s as "ok" | "exists" | "limited";
-  if (s !== "ok") return { status: s };
-  await mailCode(email, code);
+  if (s === "limited") return { status: s };
+  // An address that already has an account looks exactly like a new one here (ASVS 2.x enumeration); its owner is
+  // emailed "you already have an account" instead of a code, and no code will ever verify.
+  if (s === "exists") {
+    if (!(await mailExisting(email).then(() => true, logMailFailure))) return { status: "code_sent", token, mailFailed: true };
+    return { status: "code_sent", token };
+  }
+  // The account is started either way; when the code couldn't be emailed, the page says so and offers a new code.
+  if (!(await mailCode(email, code).then(() => true, logMailFailure))) return { status: "code_sent", token, mailFailed: true };
   return { status: "code_sent", token };
 }
 
+const logMailFailure = (e: Error) => { console.error(JSON.stringify({ level: "error", msg: "sign-up code email not sent", error: e.message.slice(0, 200) })); return false; };
+
+function mailExisting(email: string) {
+  return sendMail({ to: email, template: "account_exists", data: { signInUrl: `${appUrl()}/sign-in`, resetUrl: `${appUrl()}/sign-in` } });
+}
+
 function mailCode(email: string, code: string) {
-  return sendMail({
-    to: email, subject: `${code} is your ProveAndLaunch code`,
-    text: `Your code is ${code}. It works for ${SIGNUP.codeMinutes} minutes.\n\nIf you didn’t try to create a ProveAndLaunch account, ignore this email.`,
-  });
+  return sendMail({ to: email, template: "signup_code", data: { code, minutes: SIGNUP.codeMinutes } });
 }
 
 export async function signupState(token: string | undefined) {
@@ -71,7 +82,7 @@ export async function verifySignupCode(token: string, code: string): Promise<Ver
   return r.rows[0].s;
 }
 
-export type ResendResult = "ok" | "wait" | "limit" | "gone" | "verified";
+export type ResendResult = "ok" | "wait" | "limit" | "gone" | "verified" | "mail_failed";
 export async function resendSignupCode(token: string): Promise<ResendResult> {
   if (!token || token.length > 200) return "gone";
   const code = newCode();
@@ -80,7 +91,9 @@ export async function resendSignupCode(token: string): Promise<ResendResult> {
   const s = r.rows[0].s;
   if (s === "ok") {
     const st = await signupState(token);
-    if (st) await mailCode(st.email, code);
+    const existing = (await withAnonymous((q) => q.query<{ e: boolean }>("select identity.signup_is_existing($1) e", [hashToken(token)]))).rows[0].e;
+    const send = existing ? () => mailExisting(st!.email) : () => mailCode(st!.email, code);
+    if (st && !(await send().then(() => true, logMailFailure))) return "mail_failed";
   }
   return s;
 }

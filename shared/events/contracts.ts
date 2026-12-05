@@ -2,7 +2,7 @@
  * Every event ProveAndLaunch emits. Modules talk to each other only through these and through
  * exported functions, never by reading each other's tables. Add new events here first.
  */
-type Role = "owner" | "cmo" | "sales";
+type Role = "owner" | "marketing_lead" | "marketing_member" | "sales";
 
 export type EventPayloads = {
   "business.created": { businessId: string; name: string; planId: string | null };
@@ -29,8 +29,13 @@ export type EventPayloads = {
   "credits.purchased": { businessId: string; credits: number; amountCents: number };
   "billing.card_updated": { businessId: string; last4: string };
   "billing.payment_failed": { businessId: string; amountCents: number };
+  "billing.invoice_paid": { businessId: string; invoiceId: string; number: string | null; amountCents: number; currency: string; paidAt: string; hostedUrl: string | null };
+  "billing.subscription_changed": { businessId: string; status: string };
   "integration.status_changed": { providerKey: string; from: string; to: string };
   "integration.key_rotated": { providerKey: string; last4: string };
+  "integration.connected": { providerKey: string };
+  "integration.disconnected": { providerKey: string };
+  "integration.connection_expired": { providerKey: string };
   "routing.changed": { capability: string; providers: string[] };
   "security.alert_raised": { alertId: string; kind: string; severity: string };
   "security.alert_resolved": { alertId: string };
@@ -42,10 +47,45 @@ export type EventPayloads = {
   "support_access.ended": { requestId: string };
   // Phase 3
   "prospect_list.created": { listId: string; size: number };
+  /** A saved signal search found companies it hadn't found before. */
+  "signal_search.matched": { searchId: string; matches: number };
   "lead.created": { leadId: string; source: string };
   "call.logged": { leadId: string; outcome: string };
   "email.replied": { leadId: string; threadId: string };
+  /** Calls, whichever provider carried them. callId is our own id (integrations.calls), never the provider's; never a phone number. */
+  "call.started": { callId: string; leadId: string | null; recorded: boolean };
+  "call.answered": { callId: string; leadId: string | null };
+  "call.completed": { leadId: string | null; callId: string; durationSec: number; outcome: string };
+  "call.blocked": { leadId: string | null; reason: string };
+  "call.recording_saved": { callId: string; leadId: string | null };
+  "call.transcribed": { callId: string; leadId: string | null };
+  /** Texts. Never the number or the message text: the integrations module holds those, encrypted. */
+  "text.sent": { textId: string; leadId: string | null };
+  /** peerHash: the privacy fingerprint (hashSubject) of the sender, so the sales module can find their lead. Never the number. */
+  "text.received": { textId: string; leadId: string | null; keyword: "stop" | "start" | "help" | null; peerHash: string };
+  "phone_number.provisioned": { numberId: string; credits: number };
+  "phone_number.released": { numberId: string };
+  "phone_number.suspended": { numberId: string; reason: string };
+  "texting.registration_changed": { status: string };
+  /** Never the person's address: the opt-out list holds that, hashed. */
+  "prospect.unsubscribed": { leadId: string | null; channel: "email" | "sms" | "call" };
+  // Email sequences (outreach). Never the person's address or any message text.
+  "sequence.enrolled": { leadId: string; sequenceId: string };
+  "sequence.paused": { leadId: string; sequenceId: string };
+  "sequence.resumed": { leadId: string; sequenceId: string };
+  "sequence.removed": { leadId: string; sequenceId: string };
+  "sequence.finished": { leadId: string };
+  "sequence.outcome_changed": { leadId: string; outcome: string };
+  "email.sent": { leadId: string; step: number | null };
+  "email.opened": { leadId: string };
+  "email.clicked": { leadId: string };
+  /** The address bounced. leadId is null when no lead of this business matches. */
+  "email.bounced": { leadId: string | null };
   "meeting.booked": { leadId: string; meetingId: string; at: string };
+  /** by "calendar" = the change was made in the rep's calendar app and read back by the two-way sync. */
+  "meeting.rescheduled": { leadId: string; meetingId: string; at: string; by: "rep" | "calendar" };
+  "meeting.cancelled": { leadId: string; meetingId: string; by: "rep" | "calendar" };
+  "meeting.responded": { leadId: string; meetingId: string; response: "needs_action" | "accepted" | "declined" | "tentative" };
   "outcome.tagged": { leadId: string; tag: string };
   "deal.won": { dealId: string; value: number };
   "deal.lost": { dealId: string; reason: string };
@@ -55,13 +95,79 @@ export type EventPayloads = {
   "ai.suggestion_created": { suggestionId: string; leadId: string; kind: string };
   "ai.draft_approved": { suggestionId: string; leadId: string; kind: string };
   "ai.draft_rejected": { suggestionId: string; leadId: string; kind: string };
+  // Research (never the brief, audience or results in a payload: read them through the research module)
+  "research.experiment_created": { experimentId: string; modelType: string };
+  "research.experiment_queued": { experimentId: string };
+  /** A result is ready. The sales module can read its buyer profile with research.buyerProfileFor(). */
+  "research.experiment_completed": { experimentId: string; modelType: string; confidence: "low" | "medium" | "high" };
+  "research.experiment_failed": { experimentId: string };
+  "research.experiment_cancelled": { experimentId: string };
+  /** Evidence gathered and personas drafted: the focus group waits for approval. */
+  "research.focus_group_proposed": { experimentId: string; personas: number };
+  "research.focus_group_approved": { experimentId: string; personas: number };
+  /** Two models disagree on an overlapping finding. */
+  "research.validation_conflict": { experimentId: string; otherExperimentId: string; dimension: string };
+  /**
+   * The marketing lead sent an experiment's buyer profile to sales. The profile is targeting criteria (industries, size,
+   * places, job titles, signals), never personal data; the playbook seeds are the experiment's own objections and advice.
+   */
+  "research.buyer_profile.approved": {
+    experimentId: string; modelType: string;
+    profile: {
+      industries: string[]; companySize: { minEmployees: number; maxEmployees: number | null; label: string };
+      locations: string[]; jobTitles: string[]; signals: { kind: string; detail: string }[];
+    };
+    playbook: { objections: { label: string; detail: string }[]; recommendations: { change: string; why: string }[] };
+  };
+  /** The shared research layer stored a prediction (calibration store) for a finished experiment. */
+  "research.prediction_recorded": { experimentId: string; predictionId: string; modelType: string };
+  /** Personas were refreshed with real customer language (learning.grounding_updated). */
+  "research.personas_refreshed": { segment: string; personaIds: string[]; groundingVersion: number };
+  // The loop: research → sales → learning → research
+  /** Sales built a draft buyer list and playbook from a buyer profile. Nothing was revealed, so nothing was charged. */
+  "prospect_list.drafted": { listId: string; experimentId: string; companies: number; people: number };
+  /** The marketing lead approved a research list and its playbook: it now reaches sales. */
+  "prospect_list.approved": { listId: string; experimentId: string };
+  "lead.stage_changed": { leadId: string; from: string; to: string };
+  /** Something happened on a lead from a research list. segment = "industry · size band". Ids and numbers only. */
+  "sales.lead_signal": {
+    experimentId: string; leadId: string;
+    kind: "lead_added" | "call_made" | "call_connected" | "email_sent" | "email_replied" | "meeting_booked" | "meeting_held" | "outcome_tagged" | "stage_changed" | "deal_won" | "deal_lost";
+    outcome: "interested" | "too_expensive" | "not_now" | "wrong_fit" | null; stage: string | null; valueCents: number | null; segment: string; at: string;
+  };
+  /**
+   * What a customer said when the rep tagged an outcome, in their words. The only free text in any event: cleaned by sales
+   * (no emails, phone numbers, links or the lead's or company's name), at most 200 characters, and read only by learning.
+   */
+  "sales.objection_heard": { experimentId: string; leadId: string; outcome: "interested" | "too_expensive" | "not_now" | "wrong_fit"; phrase: string; segment: string; at: string };
+  "ad.copy_approved": { draftId: string; experimentId: string };
+  /** Arrives once ads are live (Meta, Google). Learning already counts it. */
+  "ad.results_reported": { campaignId: string; experimentId: string; impressions: number; clicks: number; conversions: number; spendCents: number; periodEnd: string };
+  /** A marketing lead recorded a real-world observation by hand (Reaction and Market models). */
+  "learning.manual_signal_recorded": { experimentId: string; dimension: string; metric?: string; value?: number; observedAt: string };
+  /**
+   * Real customer language for one model and segment, for that business's personas. Never leaves the business: it
+   * travels in that business's outbox and is consumed inside its row-level security.
+   */
+  "learning.grounding_updated": { modelType: string; segment: string; version: number; phrases: { text: string; category: string; share: number }[] };
+  /** A prediction got a verdict (match, partial, miss) or a new score. */
+  "learning.accuracy_updated": { experimentId: string; modelType: string; dimension: string; label: string; score: number | null };
   // Privacy (never personal data in a payload)
   "privacy.opted_out": { source: "person" | "business" | "console" | "deletion"; added: number };
   "privacy.opt_out_removed": { optOutId: string };
   "privacy.deletion_requested": { requestId: string; dueAt: string; channel: string };
   "privacy.deletion_completed": { requestId: string; businesses: number; people: number; leads: number };
   "privacy.deletion_cancelled": { requestId: string };
+  // Marketing department. Never the submitted content: modules read it through the marketing module.
+  "marketing.approval_submitted": { approvalId: string; kind: ApprovalKind; experimentId: string | null };
+  /** A lead or the owner decided. editedPayload is set when they edited before approving; sourceRef names the draft in another module. */
+  "marketing.approval_decided": { approvalId: string; kind: ApprovalKind; sourceRef: { module: string; id: string } | null;
+    decision: "approved" | "rejected" | "edited_approved"; experimentId: string | null; note: string | null; editedPayload: Record<string, unknown> | null };
+  "marketing.budget_set": { monthlyCredits: number | null };
+  /** The ads module drafted copy and it waits for a marketing lead (marketing files the approval in submittedBy's name). */
+  "ad.draft_created": { draftId: string; experimentId: string; optionLabel: string; submittedBy: string };
 };
+export type ApprovalKind = "ad_copy" | "buyer_profile" | "campaign_draft" | "extra_paid_round" | "over_budget_run";
 
 export type EventType = keyof EventPayloads;
 

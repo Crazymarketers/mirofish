@@ -51,6 +51,45 @@ describe("owner-only commands", () => {
   });
 });
 
+describe("marketing department roles", () => {
+  it("invites a marketing lead and a marketing member; the link joins them with that role", async () => {
+    for (const role of ["marketing_lead", "marketing_member"] as const) {
+      const e = mail();
+      expect(await B.inviteMember(owner, meta, { name: "Kofi Boateng", email: e, role })).toMatchObject({ ok: true });
+      const link = /\/invite\/([\w-]+)/.exec(lastMailTo(e)!.text)![1];
+      expect(await lookupInvitation(link)).toMatchObject({ role });
+      expect(await acceptInvitation(link, { name: "Kofi Boateng", password: "another long sentence here" }, meta)).toMatchObject({ status: "ok", role });
+    }
+    expect(await lastAudit(tenant, "team.invited")).toMatchObject({ actor_user_id: owner.userId });
+  });
+  it("the owner assigns marketing lead, marketing member or Sales, and can have several leads", async () => {
+    const a = await makeUser(tenant, "sales", mail());
+    const b = await makeUser(tenant, "marketing_member", mail());
+    expect(await B.changeRole(owner, meta, { id: a, role: "marketing_lead" })).toMatchObject({ ok: true });
+    expect(await B.changeRole(owner, meta, { id: b, role: "marketing_lead" })).toMatchObject({ ok: true });
+    const roles = await db<{ role: string }>("select role from identity.users where id = any($1::uuid[])", [[a, b]]);
+    expect(roles.map((r) => r.role)).toEqual(["marketing_lead", "marketing_lead"]);
+    expect(await lastAudit(tenant, "team.role_changed")).toMatchObject({ actor_user_id: owner.userId, target_id: b });
+    const ev = await db<{ payload: Record<string, string> }>("select payload from platform.events_outbox where tenant_id = $1 and type = 'user.role_changed' order by id desc limit 1", [tenant]);
+    expect(ev[0].payload).toEqual({ userId: b, from: "marketing_member", to: "marketing_lead" });
+    expect(await B.changeRole(owner, meta, { id: a, role: "sales" })).toMatchObject({ ok: true });
+  });
+  it("nobody changes their own role, owners aren't made here, and only owners assign roles", async () => {
+    const lead: Actor = { userId: await makeUser(tenant, "marketing_lead", mail()), tenantId: tenant, role: "marketing_lead" };
+    const m = await makeUser(tenant, "marketing_member", mail());
+    expect(await B.changeRole(owner, meta, { id: owner.userId, role: "sales" })).toEqual({ ok: false, error: "You can't change your own role" });
+    expect(await B.changeRole(owner, meta, { id: m, role: "owner" as "sales" })).toMatchObject({ ok: false });
+    await expect(B.changeRole(lead, meta, { id: m, role: "marketing_lead" })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(B.changeRole(lead, meta, { id: lead.userId, role: "owner" as "sales" })).rejects.toBeInstanceOf(ForbiddenError);
+    expect(await B.changeRole(other, meta, { id: m, role: "sales" })).toEqual({ ok: false, error: "That person isn’t in your business." });
+  });
+  it("a removed person's open leads only move to someone who sells", async () => {
+    const leaving = await makeUser(tenant, "sales", mail());
+    const mk = await makeUser(tenant, "marketing_member", mail());
+    expect(await B.removeMember(owner, meta, { id: leaving, moveTo: mk })).toEqual({ ok: false, error: "Choose someone who sells to take their accounts." });
+  });
+});
+
 describe("team", () => {
   it("invites a salesperson, emails a link, audits it, and the link joins them", async () => {
     const e = mail();
@@ -75,7 +114,7 @@ describe("team", () => {
     const outsider = (await db<{ email: string }>("select email from identity.users where id = $1", [other.userId]))[0].email;
     expect(await B.inviteMember(owner, meta, { name: "X", email: outsider, role: "sales" }))
       .toEqual({ ok: false, error: "This email already has a ProveAndLaunch account. Use another email.", field: "email" });
-    // Only Sales is offered, as drawn: an owner can't create another owner.
+    // Sales and the two marketing roles are offered: an owner can't create another owner.
     expect(await B.inviteMember(owner, meta, { name: "X", email: mail(), role: "owner" as "sales" })).toMatchObject({ ok: false });
   });
 
@@ -192,20 +231,27 @@ describe("billing", () => {
 
   describe("with Stripe (stand-in client)", () => {
     const sessions = new Map<string, Stripe.Checkout.Session>();
+    const prices = new Map<string, { unit_amount: number; lookup: string }>();
     const fake: StripeLike = {
       customers: { create: async () => ({ id: "cus_" + randomUUID().slice(0, 8) }), update: async () => ({}) },
       checkout: { sessions: {
         create: async (p) => {
           const id = "cs_test_" + randomUUID().replace(/-/g, "");
           sessions.set(id, { id, object: "checkout.session", metadata: p.metadata, customer: p.customer, mode: p.mode, status: "open", payment_status: "unpaid",
-            amount_total: p.line_items?.[0]?.price_data?.unit_amount ?? null, setup_intent: p.mode === "setup" ? "seti_1" : null } as unknown as Stripe.Checkout.Session);
+            amount_total: prices.get(String(p.line_items?.[0]?.price))?.unit_amount ?? null, setup_intent: p.mode === "setup" ? "seti_1" : null } as unknown as Stripe.Checkout.Session);
           return { id, url: `https://checkout.stripe.test/${id}` };
         },
         retrieve: async (id) => sessions.get(id)!,
       } },
       setupIntents: { retrieve: async () => ({ payment_method: { id: "pm_1", card: { brand: "visa", last4: "4242" } } }) as unknown as Stripe.SetupIntent },
-      prices: { list: async () => ({ data: [] }), create: async () => ({ id: "price_1" }) },
+      prices: {
+        list: async (p) => ({ data: [...prices].filter(([, v]) => p.lookup_keys?.includes(v.lookup)).map(([id]) => ({ id })) }),
+        create: async (p) => { const id = "price_" + randomUUID().slice(0, 8); prices.set(id, { unit_amount: p.unit_amount!, lookup: p.lookup_key! }); return { id }; },
+      },
       subscriptions: { create: async () => ({ id: "sub_1" }), retrieve: async () => ({ items: { data: [{ id: "si_1", price: { id: "price_0" } }] } }) as unknown as Stripe.Subscription, update: async () => ({}) },
+      paymentMethods: { retrieve: async () => ({ id: "pm_1", card: { brand: "visa", last4: "4242" } }) as unknown as Stripe.PaymentMethod },
+      invoices: { list: async () => ({ data: [] }), pay: async () => ({ status: "paid" as const }) },
+      billingPortal: { sessions: { create: async () => ({ id: "bps_1", url: "https://billing.stripe.test/p" }) }, configurations: { list: async () => ({ data: [] }), create: async () => ({ id: "bpc_1" }) } },
     };
     beforeEach(() => setStripeClient(fake));
     const pay = (id: string) => sessions.set(id, { ...sessions.get(id)!, status: "complete", payment_status: "paid" } as Stripe.Checkout.Session);

@@ -13,7 +13,7 @@ export async function makeTenant(name = "Tenant " + randomUUID().slice(0, 6)) {
   });
 }
 
-export async function makeUser(tenantId: string | null, role: "super_admin" | "owner" | "cmo" | "sales", email?: string) {
+export async function makeUser(tenantId: string | null, role: import("@/modules/identity/permissions").Role, email?: string) {
   return withPlatform(PLATFORM_ACTOR, async (q) => {
     const r = await q.query<{ id: string }>(
       "insert into identity.users(tenant_id, email, name, role, password_hash, status) values ($1, $2, $3, $4, 'x', 'active') returning id",
@@ -59,12 +59,50 @@ export async function twoTenants() {
       await q.query("insert into ai.suggestions(tenant_id, lead_id, user_id, kind, content, engine) values ($1, $2, $3, 'brief', '{}', 'demo')", [t, ld, u]);
       await q.query("insert into sales.suppressions(tenant_id, value) values ($1, $2)", [t, `no-${tag}@example.test`]);
       await q.query("insert into sales.setup(tenant_id) values ($1)", [t]);
+      const ss = (await q.query<{ id: string }>("insert into sales.saved_searches(tenant_id, name, filters, created_by) values ($1, 'Test search', '{\"industry\":\"Software\"}', $2) returning id", [t, u])).rows[0].id;
+      await q.query("insert into sales.saved_search_matches(tenant_id, search_id, company_id) values ($1, $2, $3)", [t, ss, co]);
+      await q.query("insert into sales.notifications(tenant_id, user_id, kind, search_id, count, title) values ($1, $2, 'signal_matches', $3, 1, 'Test')", [t, u, ss]);
       await q.query("insert into sales.transfers(tenant_id, from_user, to_user, reason, created_by) values ($1, $2, $3, 'resigned', $2)", [t, u, repOf[t]]);
+      await q.query("insert into integrations.outreach_enrolments(tenant_id, lead_id, provider_key, external_id, sequence_id, subject_hash, created_by) values ($1, $2, 'saleshandy', $3, 'seq-1', $4, $5)",
+        [t, ld, "sh-" + tag, tag.padEnd(64, "0"), u]);
+      await q.query("insert into integrations.outreach_platform_access(tenant_id, provider_key, enabled_by) values ($1, 'saleshandy', $2)", [t, u]);
+      await q.query("insert into sales.event_receipts(tenant_id, event_id, consumer) values ($1, $2, 'test')", [t, Math.floor(Math.random() * 1e9)]);
+      await q.query("insert into integrations.telephony_accounts(tenant_id, provider_key) values ($1, 'Telnyx')", [t]);
+      const num = (await q.query<{ id: string }>("insert into integrations.phone_numbers(tenant_id, provider_key, e164, status, monthly_credits, ordered_by) values ($1, 'Telnyx', $2, 'active', 20, $3) returning id",
+        [t, "+1512" + String(Math.floor(Math.random() * 9e6) + 1e6), u])).rows[0].id;
+      await q.query("insert into integrations.agent_credentials(tenant_id, user_id, provider_key, credential_id, sip_username) values ($1, $2, 'Telnyx', $3, $4)", [t, u, "cred-" + tag, "gencred" + tag]);
+      const call = (await q.query<{ id: string }>("insert into integrations.calls(tenant_id, lead_id, user_id, provider_key, external_id, number_id) values ($1, $2, $3, 'Telnyx', $4, $5) returning id", [t, ld, u, "leg-" + tag, num])).rows[0].id;
+      await q.query("insert into integrations.call_recordings(tenant_id, call_id, content_type, ciphertext) values ($1, $2, 'audio/mpeg', '\\x00')", [t, call]);
+      await q.query("insert into integrations.texts(tenant_id, lead_id, provider_key, direction, peer_hash, peer_masked, body_ct) values ($1, $2, 'Telnyx', 'outbound', $3, '•••0111', 'x')", [t, ld, tag.padEnd(64, "0")]);
+      await q.query("insert into integrations.texting_registrations(tenant_id, details_ct, updated_by) values ($1, 'x', $2)", [t, u]);
+      const rx = (await q.query<{ id: string }>("insert into research.experiments(tenant_id, created_by, model_type, brief, audience) values ($1, $2, 'buyer_panel', 'A test brief that is long enough', '{}') returning id", [t, u])).rows[0].id;
+      await q.query("insert into research.jobs(tenant_id, experiment_id, operation, status) values ($1, $2, 'start', 'done')", [t, rx]);
+      await q.query("insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, 1, $3)", [t, u, "0".repeat(64)]);
+      await q.query("insert into sales.playbooks(tenant_id, experiment_id, list_id, title) values ($1, $2, $3, 'Test playbook')", [t, rx, li]);
+      await q.query("insert into ads.campaign_drafts(tenant_id, experiment_id, option_label, headline, body, created_by) values ($1, $2, 'A', 'H', 'B', $3)", [t, rx, u]);
+      await q.query("insert into ads.receipts(tenant_id, event_id) values ($1, $2)", [t, Math.floor(Math.random() * 1e9)]);
+      await q.query("insert into learning.experiments(tenant_id, experiment_id, model_type) values ($1, $2, 'buyer_panel')", [t, rx]);
+      await q.query("insert into learning.signals(tenant_id, event_id, experiment_id, lead_id, kind, at) values ($1, $2, $3, $4, 'call_made', now())", [t, Math.floor(Math.random() * 1e9), rx, ld]);
+      await q.query("insert into learning.phrases(tenant_id, event_id, experiment_id, lead_id, outcome, category, phrase, at) values ($1, $2, $3, $4, 'not_now', 'timing', 'later', now())", [t, Math.floor(Math.random() * 1e9), rx, ld]);
+      await q.query("insert into learning.ad_campaigns(tenant_id, campaign_id, experiment_id, option_label) values ($1, $2, $3, 'A')", [t, randomUUID(), rx]);
+      await q.query("insert into learning.ad_results(tenant_id, event_id, campaign_id, experiment_id, impressions, clicks, conversions, period_end) values ($1, $2, $3, $4, 1, 0, 0, now())", [t, Math.floor(Math.random() * 1e9), randomUUID(), rx]);
+      await q.query("insert into learning.accuracy(tenant_id, experiment_id, model_type, dimension, label) values ($1, $2, 'buyer_panel', 'top_objection', 'waiting')", [t, rx]);
+      await q.query("insert into learning.changes(tenant_id, model_type, text) values ($1, 'buyer_panel', 'Test change')", [t]);
+      await q.query("insert into learning.grounding_state(tenant_id, model_type) values ($1, 'buyer_panel')", [t]);
+      await q.query("insert into learning.manual_signals(tenant_id, experiment_id, dimension, actual, observation, observed_at, recorded_by) values ($1, $2, 'price_accepted', '$79', 'Test observation', current_date, $3)", [t, rx, u]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
+      const ap = (await q.query<{ id: string }>("insert into marketing.approvals(tenant_id, kind, title, submitted_by) values ($1, 'ad_copy', 'Test copy', $2) returning id", [t, u])).rows[0].id;
+      await q.query("insert into marketing.approval_events(tenant_id, approval_id, actor_user_id, action) values ($1, $2, $3, 'submitted')", [t, ap, u]);
+      await q.query("insert into marketing.budgets(tenant_id, monthly_credits, updated_by) values ($1, 500, $2)", [t, u]);
+      await q.query("insert into marketing.spend(tenant_id, credits, actor_user_id) values ($1, 5, $2)", [t, u]);
+      await q.query("insert into marketing.notifications(tenant_id, user_id, kind, approval_id) values ($1, $2, 'approval_waiting', $3)", [t, u, ap]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
     await q.query("insert into privacy.opt_outs(kind, hash, masked, source) values ('email', $1, 'te•••@example.test', 'console')", [randomUUID().replace(/-/g, "").padEnd(64, "0")]);
     await q.query("insert into integrations.providers(key, display_name, category) values ($1,'Test provider','contacts')", ["p-" + randomUUID().slice(0, 6)]);
+    await q.query("insert into platform.event_cursors(consumer) values ($1) on conflict do nothing", ["test-" + randomUUID().slice(0, 6)]);
+    await q.query("insert into integrations.national_dnc(hash, area_code) values ($1, '512') on conflict do nothing", [randomUUID().replace(/-/g, "").padEnd(64, "0")]);
+    await q.query("insert into integrations.dnc_imports(area_codes, added, source, imported_by) values ('{512}', 1, 'test', $1)", [PLATFORM_ACTOR.userId]);
   });
   return { a, b, ownerA, ownerB };
 }
@@ -75,7 +113,7 @@ export async function seedPriceBook() {
     await q.query("insert into admin.price_book(version, unit_price_cents, note, starts) values (1, 10, 'seed', 'now') on conflict do nothing");
     for (const [k, n, fee, seats, cr, s] of [["starter", "Starter", 9900, 15, 1000, 0], ["growth", "Growth", 49900, 75, 6000, 1]] as const)
       await q.query("insert into admin.plans(key, name, price_cents, seats_included, credits_included, version, sort) values ($1,$2,$3,$4,$5,1,$6) on conflict do nothing", [k, n, fee, seats, cr, s]);
-    for (const [k, n, c, i] of [["lookup", "Contact lookup", 2, 0], ["verify", "Email or phone check", 1, 1], ["minute", "Call minute", 3, 2], ["sms", "Text message", 2, 3], ["ai", "AI summary or draft", 1, 4]] as const)
+    for (const [k, n, c, i] of [["lookup", "Contact lookup", 2, 0], ["verify", "Email or phone check", 1, 1], ["minute", "Call minute", 3, 2], ["sms", "Text message", 2, 3], ["ai", "AI summary or draft", 1, 4], ["phone_lookup", "Phone lookup", 10, 5]] as const)
       await q.query("insert into admin.operation_prices(version, key, name, description, credits, partner_cost_cents, sort) values (1,$1,$2,'x',$3,1,$4) on conflict do nothing", [k, n, c, i]);
   });
 }
@@ -102,4 +140,15 @@ export function oneAtATime<Q extends { query: (...a: never[]) => Promise<unknown
     try { return await q.query(...a); } finally { busy = false; }
   }) as Q["query"];
   return out;
+}
+
+/** Records that each person accepted the current AI simulation disclaimer, so research tests can create and run experiments. */
+export async function acceptDisclaimer(...people: { userId: string; tenantId: string | null }[]) {
+  const { DISCLAIMER } = await import("@/modules/disclaimer/text");
+  const { fingerprint } = await import("@/modules/disclaimer/fingerprint");
+  await withPlatform(PLATFORM_ACTOR, async (q) => {
+    for (const p of people) await q.query(
+      "insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, $3, $4) on conflict do nothing",
+      [p.tenantId, p.userId, DISCLAIMER.version, fingerprint()]);
+  });
 }

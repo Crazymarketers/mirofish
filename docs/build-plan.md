@@ -18,9 +18,9 @@
 - The app role is `proveandlaunch_app`: `LOGIN NOSUPERUSER NOBYPASSRLS`, and it is not the table owner. Migrations run as the owner role.
 - Passwords are hashed with Argon2id (memoryCost 19456 KiB, timeCost 2, parallelism 1: the OWASP minimum), in WebAssembly so it runs on Workers. Hashes are standard PHC strings, so ones made by the earlier native library still verify. They are never logged.
 - Sessions use an opaque 32-byte random token. Only its SHA-256 hash is stored. The cookie is `__Host-mf_session`, `HttpOnly; Secure; SameSite=Lax; Path=/`. Sessions last 8 hours at most and end after 30 minutes idle. "Log out everywhere" revokes all of a user's sessions.
-- MFA (TOTP, 30s step, 6 digits) is required for `super_admin` and `owner`, and optional for `cmo` and `sales`. TOTP secrets are encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`.
+- MFA (TOTP, 30s step, 6 digits) is required for `super_admin` and `owner`, and optional for `marketing_lead`, `marketing_member` and `sales`. TOTP secrets are encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`.
 - Login lockout: 5 failed attempts for one email within 15 minutes locks that email for 15 minutes. There is also a limit of 20 attempts per IP per 15 minutes. Passwords must be at least 12 characters and pass a breached-password check (HIBP k-anonymity, which can be switched off in tests).
-- Roles are `super_admin | owner | cmo | sales`. A `super_admin` has `tenant_id = null`, and every other role has a tenant.
+- Roles are `super_admin | owner | marketing_lead | marketing_member | sales` (the CMO role was replaced by the Marketing department in migration 0034; see `docs/superpowers/plans/2026-12-04-marketing-department.md` and `modules/identity/permissions.ts` for the current matrix). A `super_admin` has `tenant_id = null`, and every other role has a tenant.
 - Provider names appear only in `app/console/**`. Keys are never returned to the browser, only `••••` plus the last 4 characters.
 - Every screen has five states: loading, empty, error, success and permission denied.
 - Config comes from environment variables only (`.env.example`), with separate dev, staging and production values.
@@ -85,8 +85,14 @@ Schemas match modules: `identity`, `admin`, `billing`, `integrations`, plus `pla
 | `integrations.provider_keys` | id, provider_id, last4, vault_ref, created_at, rotate_by, revoked_at | platform only. No plaintext column exists. |
 | `integrations.routing` | id, tenant_id, signals, contacts, verification, voice, ai (provider ids) | platform only (businesses never see provider names) |
 | `integrations.provider_calls` | id, tenant_id, user_id, provider_id, operation, cost_cents, result, at | platform only |
+| `integrations.tenant_connections` | id, tenant_id, provider_key, account_label, access_ct / refresh_ct (AES-256-GCM, `CONNECTIONS_ENCRYPTION_KEY`, bound to tenant + provider), expires_at, scopes, webhook_token_hash, webhook_secret_ct, status | tenant isolation. Tokens never leave the server; summaries carry no secret |
+| `integrations.webhook_receipts` | provider_key, event_id (primary key: each provider event processed once), tenant_id, kind, outcome | platform only; claimed via `integrations.claim_webhook(...)` |
+| `integrations.external_refs` | tenant_id, provider_key, external_id, entity (`lead` / `call` / `event`), our_id | tenant isolation |
+| `integrations.records` | tenant_id, kind (`company` / `contact`), source, external_id, data (normalised model), email_hash / phone_hash (privacy fingerprints), retrieved_at, last_verified_at | tenant isolation; written only where `modules/integrations/terms.ts` allows keeping that provider's data |
+| `integrations.lookup_ledger` | tenant_id, user_id, operation, subject_ref, provider_key, served_from (`provider` / `store` / `mock`), cost_cents, credits_charged, job_id, at | tenant isolation; append-only (select, insert) |
 | `privacy.opt_outs` | id, tenant_id (who recorded it, nullable), kind (`email` / `phone`), hash (SHA-256 of `email:<address>` or `phone:<last 10 digits>`), masked, source, note, created_by, created_at | platform only. Businesses call `privacy.opted_out(hashes)` and `privacy.record_opt_out(...)`; the public page calls `privacy.public_request(...)` (10 per network address per hour) |
 | `privacy.deletion_requests` | id, tenant_id (business that passed it on, nullable), hashes, masked, email / phone (kept only while open), channel, note, status (`open` / `done` / `cancelled`), received_at, due_at (+30 days), closed_at, closed_by, close_reason, result | platform: all · tenant: read and add own · close: platform only |
+| `integrations.mail_messages` / `integrations.mail_events` | Platform email delivery log: provider email id, template (closed set), tenant_id (nullable), recipient fingerprint and domain, status; events from signed webhooks (bounce type, domain, time). No address or body. Kept 180 days | platform only |
 
 Security-definer functions (owned by the migration role, `search_path` pinned, returning the minimum columns):
 
@@ -98,7 +104,11 @@ Security-definer functions (owned by the migration role, `search_path` pinned, r
 
 Foundation and Phase 1: `business.created`, `business.updated`, `business.suspended`, `business.reactivated`, `business.deleted`, `business.restored`, `user.invited`, `user.joined`, `user.role_changed`, `user.removed`, `user.access_reset`, `session.revoked_all`, `mfa.enabled`, `plan.published`, `plan.changed`, `credits.adjusted`, `integration.status_changed`, `integration.key_rotated`, `routing.changed`, `security.alert_raised`, `security.alert_resolved`, `incident.opened`, `incident.updated`, `incident.resolved`, `support_access.requested`, `support_access.granted`, `support_access.ended`.
 
+Integrations: `integration.connected`, `integration.disconnected`, `integration.connection_expired`, `call.completed`, `prospect.unsubscribed` (never the address).
+
 Phase 3: `prospect_list.created`, `lead.created`, `call.logged`, `email.replied`, `meeting.booked`, `outcome.tagged`, `deal.won`, `deal.lost`.
+
+Research → sales → learning loop (design: `docs/superpowers/specs/2026-12-04-research-sales-learning-loop.md`): `research.buyer_profile.approved` (targeting criteria and playbook seeds, never personal data), `prospect_list.drafted`, `prospect_list.approved`, `lead.stage_changed`, `sales.lead_signal` (ids and numbers, carries the experiment id), `sales.objection_heard` (the only free text: cleaned by sales, read only by learning), `ad.draft_created`, `ad.copy_approved`, `ad.results_reported`, `marketing.approval_decided`, `learning.manual_signal_recorded`, `learning.grounding_updated` (stays in the business), `learning.accuracy_updated`, `research.prediction_recorded`, `research.personas_refreshed`.
 
 Privacy (Integration Rulebook 2, never personal data in a payload): `privacy.opted_out`, `privacy.opt_out_removed`, `privacy.deletion_requested`, `privacy.deletion_completed`, `privacy.deletion_cancelled`.
 
@@ -226,3 +236,12 @@ Integration Rulebook go-live item "Monitoring and alerts live". `modules/admin/n
 - **Secrets:** `npx wrangler secret put` for `CONTEXT_SIGNING_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (and `DATABASE_URL` if Hyperdrive isn't used). Plain settings go in `vars`.
 - **Stripe webhook:** verified with `constructEventAsync` (Web Crypto), which works on both runtimes. Point the Stripe endpoint at `https://<domain>/api/stripe/webhook`.
 - **Known limits:** `proxy.ts` runs as Node.js middleware, which OpenNext marks experimental on Cloudflare. It works in local workerd tests; recheck on each OpenNext upgrade. Background jobs will use Cloudflare Queues or Cron Triggers when the job queue lands.
+
+## Email sequences (Saleshandy adapter)
+
+Integration Rulebook 3 (email). `modules/integrations` (outreach contract, `adapters/saleshandy.ts`, `outreach.ts`, `outreach-poll.ts`), `modules/sales/sequences.ts`, migration 0022.
+
+- **Accounts.** Each owner connects the business's own key in Company settings → Connections. It is checked with the service, stored encrypted for that business, and never sent back to the browser. The super admin can lend the platform account to a business (console → business → Usage), optionally limited to one client. The business's own account always comes first.
+- **From the sales app.** A rep puts their lead, or up to 25 people from a list, into a sequence, and pauses, resumes or removes them. Before starting, they see the mailboxes, daily limit, emails left today and whether the sequence has an unsubscribe link, and confirm the sending rules. The server refuses a sequence with no unsubscribe link, a paused sequence, and any address that is opted out, suppressed, or has bounced or unsubscribed before.
+- **Activity back.** A secret webhook URL and token header per business (Saleshandy doesn't sign webhooks) bring in sent, opened, clicked, replied, bounced, unsubscribed, outcome changed and finished. If the webhook isn't delivering, activity is polled every 15 minutes instead. Both paths publish once-only internal events (`email.*`, `prospect.unsubscribed`, `sequence.*`).
+- **Events into sales.** `shared/events/consume.ts` delivers outbox events to registered consumers, each with its own cursor, inside the business's own transaction, with a receipt so redelivery changes nothing. `sales.sequence-events` writes the timeline entry, moves new leads to contacted, and adds bounces and unsubscribes to the suppression list (unsubscribes also go on the shared opt-out list and close the lead).

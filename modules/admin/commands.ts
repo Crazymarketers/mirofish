@@ -1,13 +1,13 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { assertCan, canAssignRole, type Actor, type Permission } from "@/modules/identity/permissions";
+import { assertCan, canAssignRole, type Actor, type Permission, type BusinessRole } from "@/modules/identity/permissions";
 import { withPlatform } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import { encryptVault, hashToken, newToken } from "@/shared/security/crypto";
-import { hasLiveAdapter, syncProvider } from "@/modules/integrations/live";
+import { hasLiveAdapter, syncProvider, takesAppSecret } from "@/modules/integrations/live";
 import { revokeAllSessions } from "@/modules/identity/sessions";
 import { CAPABILITIES, DEFAULT_ROUTE, LABELS, PRESETS, isValidChoice, withDefaults, type Capability, type RouteChoices } from "@/modules/integrations/routing";
 import { num } from "@/shared/format";
@@ -15,7 +15,9 @@ import { auditRows, priceBook } from "./console";
 import * as Dir from "@/modules/identity/directory";
 import * as Ledger from "@/modules/billing/ledger";
 import * as Reg from "@/modules/integrations/registry";
+import { setWebhookSecret } from "@/modules/integrations";
 import { matchAudit, type AuditFilter } from "./audit-filter";
+import { ResearchSettingsSchema, researchSettings } from "./research-settings";
 
 export type Meta = { ip: string; userAgent: string };
 export type Result = { ok: true; message: string; data?: Record<string, unknown> } | { ok: false; error: string };
@@ -187,7 +189,7 @@ export function changeOwner(actor: Actor, meta: Meta, input: { tenantId: string;
     const t = await tenant(q, p.tenantId);
     if (p.typed.trim() !== t.name) refuse(`Type “${t.name}” exactly to confirm.`);
     const u = (await Dir.getUser(q, p.newOwnerId)) ?? refuse("That person isn’t in this business any more.");
-    const next = { id: u.id, name: u.name, role: u.role as "owner" | "cmo" | "sales", tenant_id: u.tenantId, status: u.status };
+    const next = { id: u.id, name: u.name, role: u.role as BusinessRole, tenant_id: u.tenantId, status: u.status };
     // Super admins may act across businesses, so check the person is in *this* one.
     if (next.tenant_id !== t.id) refuse("That person isn’t in your business");
     const owners = await Dir.listOwners(q, t.id);
@@ -331,7 +333,7 @@ export function rotateKey(actor: Actor, meta: Meta, input: { key: string; reason
 }
 
 const Secret = z.string().trim().min(16, "That doesn’t look like a full key. Paste the whole key.").max(200, "That key is too long.")
-  .regex(/^[A-Za-z0-9_\-.]+$/, "Keys only use letters, numbers, dashes, dots and underscores.");
+  .regex(/^[A-Za-z0-9_\-.~]+$/, "Keys only use letters, numbers, dashes, dots, tildes and underscores.");
 
 /**
  * Connects or replaces a live provider's key. The key is encrypted into the vault and only its last four characters
@@ -342,7 +344,8 @@ export function setProviderKey(actor: Actor, meta: Meta, input: { key: string; s
   return run(actor, "integrations.manage", async (q) => {
     const p = z.object({ key: z.string(), secret: Secret, reason: Reason }).parse(input);
     const pr = await provider(q, p.key);
-    if (!hasLiveAdapter(pr.key)) refuse(`${pr.display_name} runs on built-in data for now. There is no key to connect yet.`);
+    // A platform API key, or the client secret of the OAuth app people sign in to (RingCentral, calendars).
+    if (!hasLiveAdapter(pr.key) && !takesAppSecret(pr.key)) refuse(`${pr.display_name} runs on built-in data for now. There is no key to connect yet.`);
     const old = await Reg.latestKey(q, pr.id, { working: true });
     const last4 = p.secret.slice(-4);
     const ref = `vault://providers/${pr.key.toLowerCase()}/production/${Date.now()}`;
@@ -355,12 +358,27 @@ export function setProviderKey(actor: Actor, meta: Meta, input: { key: string; s
   });
 }
 
+const MailHookSecret = z.string().trim().regex(/^whsec_[A-Za-z0-9+/=]{22,200}$/, "Paste the signing secret from the email provider’s webhook page. It starts with whsec_.");
+
+/**
+ * The signing secret for platform email delivery events (bounces, complaints). Encrypted into the vault; only events
+ * signed with it are accepted. Never returned or logged; setWebhookSecret writes the audit entry with its last four.
+ */
+export function setMailWebhookSecret(actor: Actor, _meta: Meta, input: { secret: string }) {
+  return run(actor, "integrations.manage", async (q) => {
+    const secret = MailHookSecret.parse(input?.secret ?? "");
+    await setWebhookSecret(q, actor, "Resend", secret);
+    return ok("Webhook secret saved. Only delivery events signed with it are accepted.");
+  });
+}
+
 /** Checks the key now and refreshes the credit balance and rate-limit use. */
 export async function syncProviderNow(actor: Actor, meta: Meta, input: { key: string }): Promise<Result> {
   assertCan(actor, "integrations.manage");
   const key = z.string().max(80).parse(input.key);
   const found = await withPlatform({ userId: actor.userId }, (q) => Reg.getProvider(q, key));
   if (!found) return fail("That provider isn’t set up any more.");
+  if (takesAppSecret(found.key)) return fail(`Each person signs in to ${found.name} themselves. There is nothing to sync.`);
   if (!hasLiveAdapter(found.key)) return fail(`${found.name} runs on built-in data. There is nothing to sync.`);
   const r = await syncProvider(found.key);
   await withPlatform({ userId: actor.userId }, (q) => log(q, meta, { action: "provider.synced", reason: r.ok ? "Manual sync" : r.error, field: found.name,
@@ -473,6 +491,21 @@ export function setRoutingRule(actor: Actor, meta: Meta, input: { rule: "failove
     const name = p.rule === "failover" ? "Switch automatically" : "Check for savings every Monday";
     await log(q, meta, { action: "routing.rule_changed", reason: name, field: name, before: p.on ? "Off" : "On", after: p.on ? "On" : "Off" });
     return ok(`${name} ${p.on ? "on" : "off"}`);
+  });
+}
+
+// ---------- Research settings (prepare fee, plan caps) ----------
+
+/** Changes the platform's research settings. Every change is audited with the before and after values. */
+export function setResearchSettings(actor: Actor, meta: Meta, input: Partial<z.input<typeof ResearchSettingsSchema>>) {
+  return run(actor, "plans.manage", async (q) => {
+    const cur = await researchSettings(q);
+    const next = ResearchSettingsSchema.parse({ ...cur, ...input });
+    await q.query(`insert into admin.platform_settings(key, value, updated_by) values ('research', $1, $2)
+      on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`, [next, actor.userId]);
+    await log(q, meta, { action: "research.settings_changed", reason: "Research settings", field: "Research settings",
+      before: JSON.stringify(cur).slice(0, 400), after: JSON.stringify(next).slice(0, 400) });
+    return ok("Research settings saved");
   });
 }
 

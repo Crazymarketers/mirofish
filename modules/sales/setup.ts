@@ -3,8 +3,9 @@ import { z } from "zod";
 import type { Actor } from "@/modules/identity/permissions";
 import { publish } from "@/shared/events/outbox";
 import { recordOptOut } from "@/modules/privacy/optouts";
-import { Id, log, ok, read, refuse, run, type Meta, type Result } from "./common";
+import { Id, log, ok, read, refuse, run, type Meta, type Result, writable } from "./common";
 import * as R from "./repo";
+import { toE164 } from "./phone";
 
 /** The owner's sales setup screens, as drawn: one saved section each. */
 export const SECTIONS = ["outcomes", "campaigns", "listening", "signal", "enrichment", "email", "compliance", "review", "reports", "continuity"] as const;
@@ -27,6 +28,7 @@ export const getSetup = (actor: Actor) => read(actor, async (c) => (await R.getS
 /** Owner only. Saves one section, audited with the names of the settings that changed. */
 export function saveSetup(actor: Actor, meta: Meta, input: { section: Section; data: Record<string, unknown> }): Promise<Result<undefined>> {
   return run(actor, "business.settings", async (c) => {
+    await writable(c);
     const s = Save.parse(input);
     const before = ((await R.getSetup(c.q, c.tenantId))[s.section] ?? {}) as Record<string, unknown>;
     const changed = Object.keys(s.data).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(s.data[k]));
@@ -38,6 +40,8 @@ export function saveSetup(actor: Actor, meta: Meta, input: { section: Section; d
 }
 
 const EMAIL_OR_DOMAIN = /^([^\s@]+@)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i;
+/** A phone number goes on the list in international format, so calls and texts can be checked against it. */
+const asPhone = (v: string) => (/^\+?[\d\s().-]{7,22}$/.test(v) ? toE164(v) : null);
 
 export const suppressions = (actor: Actor) => read(actor, (c) => R.suppressions(c.q, c.tenantId));
 
@@ -47,13 +51,16 @@ export const suppressions = (actor: Actor) => read(actor, (c) => R.suppressions(
  */
 export function addSuppression(actor: Actor, meta: Meta, input: { value: string; reason: string; optedOut?: boolean }): Promise<Result<undefined>> {
   return run(actor, "business.settings", async (c) => {
-    const value = String(input.value ?? "").trim().toLowerCase();
-    if (!EMAIL_OR_DOMAIN.test(value) || value.length > 320) refuse("Enter an email like name@company.com or a domain like company.com.", "value");
+    const raw = String(input.value ?? "").trim().toLowerCase();
+    const phone = asPhone(raw);
+    const value = phone ?? raw;
+    if (!phone && (!EMAIL_OR_DOMAIN.test(value) || value.length > 320)) refuse("Enter an email like name@company.com, a domain like company.com, or a phone number.", "value");
     const reason = String(input.reason ?? "").trim().slice(0, 200) || "Opted out";
     if (!(await R.addSuppression(c.q, c.tenantId, value, reason, c.userId))) refuse("That’s already on the list.", "value");
-    const shared = input.optedOut && value.includes("@") ? await recordOptOut(c.q, { email: value, note: "Added to a do-not-contact list" }) : 0;
+    const shared = input.optedOut && value.includes("@") ? await recordOptOut(c.q, { email: value, note: "Added to a do-not-contact list" })
+      : input.optedOut && phone ? await recordOptOut(c.q, { phone, note: "Added to a do-not-contact list" }) : 0;
     if (shared) await publish(c.q, { type: "privacy.opted_out", payload: { source: "business", added: shared } });
-    await log(c, meta, { action: "suppression.added", targetType: "suppression", targetId: value, label: `Added ${value} to the do-not-contact list`, after: input.optedOut && value.includes("@") ? `${reason} · shared opt-out` : reason });
+    await log(c, meta, { action: "suppression.added", targetType: "suppression", targetId: value, label: `Added ${value} to the do-not-contact list`, after: input.optedOut && (value.includes("@") || phone) ? `${reason} · shared opt-out` : reason });
     return ok(undefined, `${value} will never be contacted`);
   });
 }

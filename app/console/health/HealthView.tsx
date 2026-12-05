@@ -11,9 +11,14 @@ export type HealthProps = {
   queues: { key: string; name: string; metric: string; detail: string; health: string; paused: boolean }[];
   jobs: { id: string; tenantId: string | null; business: string; provider: string; error: string; attempts: number; status: string }[];
   alertChannels: { slack: boolean; email: boolean };
+  mail: {
+    days: number; state: "on" | "off" | "no_sender";
+    counts: { label: string; value: number; bad: boolean }[];
+    problems: { at: string; what: string; event: string; domain: string; business: string; tenantId: string | null }[];
+  };
 };
 
-export function HealthView({ incident, kpis, uptime, queues, jobs, alertChannels }: HealthProps) {
+export function HealthView({ incident, kpis, uptime, queues, jobs, alertChannels, mail }: HealthProps) {
   const { run, fire } = useRun();
   const { ask, dialog } = useConfirm();
   const failed = jobs.filter((j) => j.status === "failed");
@@ -60,6 +65,7 @@ export function HealthView({ incident, kpis, uptime, queues, jobs, alertChannels
               <td className="acts">{j.status === "failed" && <button type="button" className="btn ghost sm" onClick={() => fire(retryJobs({ id: j.id }))} aria-label={`Retry ${j.id}`}>Retry job</button>}</td></tr>))}
         </tbody></table></div>
       ) : <section className="panel empty"><h2 className="h2">No failed jobs</h2><span className="small">Jobs that fail after three tries wait here so you can retry them.</span></section>}
+      <PlatformEmail mail={mail} />
       {dialog}
     </>
   );
@@ -68,4 +74,28 @@ export function HealthView({ incident, kpis, uptime, queues, jobs, alertChannels
 function channelLine(c: HealthProps["alertChannels"]): string {
   const on = [c.slack && "Slack", c.email && "email"].filter(Boolean).join(" and ");
   return on ? `New alerts and incidents are also sent to ${on}.` : "Alerts only show in the console. Add a Slack webhook or alert email to get them elsewhere.";
+}
+
+const EVENT_LABEL: Record<string, string> = { bounced: "Bounced", complained: "Marked as spam", suppressed: "Blocked", failed: "Failed" };
+
+/** Platform email (account, security and billing messages): what was sent and what came back, last days. No addresses. */
+function PlatformEmail({ mail }: { mail: HealthProps["mail"] }) {
+  const state = mail.state === "on" ? null : mail.state === "no_sender" ? "Switched on, but no sender address is set. Nothing can be sent until MAIL_FROM is set."
+    : "Switched off. Invites, codes, resets and receipts can't be emailed in production until platform email is switched on.";
+  const total = mail.counts.reduce((a, c) => a + c.value, 0);
+  return (
+    <>
+      <div className="row between"><h2 className="h2">Platform email, {mail.days} days</h2><span className={"st " + (mail.state === "on" ? "ok" : "warn")}>{mail.state === "on" ? "On" : "Not sending"}</span></div>
+      {state && <p className="small muted">{state}</p>}
+      {total > 0 ? (
+        <div className="kpis k4">{mail.counts.map((c) => <div className="kpi" key={c.label}><span className="eyebrow">{c.label}</span><b style={c.bad && c.value ? { color: "var(--alert)" } : undefined}>{c.value}</b></div>)}</div>
+      ) : <section className="panel empty"><h2 className="h2">No platform email yet</h2><span className="small">Invites, sign-up codes, password resets and receipts show here once they’re sent.</span></section>}
+      {mail.problems.length > 0 && (
+        <div className="tbl-wrap" role="region" aria-label="Platform email problems" tabIndex={0}><table className="tbl"><thead><tr><th>When</th><th>Email</th><th>What happened</th><th>Domain</th><th>Business</th></tr></thead><tbody>
+          {mail.problems.map((p, i) => (
+            <tr key={i}><td className="num">{p.at}</td><td>{p.what}</td><td><span className="st bad">{EVENT_LABEL[p.event] ?? p.event}</span></td><td>{p.domain}</td>
+              <td>{p.tenantId ? <Link href={`/console/businesses/${p.tenantId}`}>{p.business}</Link> : p.business}</td></tr>))}
+        </tbody></table></div>)}
+    </>
+  );
 }

@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { assertCan, type Actor, type Permission } from "@/modules/identity/permissions";
+import { assertCan, canAssignRole, roleLabel, type Actor, type Permission } from "@/modules/identity/permissions";
 import { withTenant } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
@@ -14,6 +14,7 @@ import { okEmail } from "@/modules/identity/signup";
 import * as Dir from "@/modules/identity/directory";
 import * as Billing from "@/modules/billing/accounts";
 import * as Pay from "@/modules/billing/stripe";
+import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
 import { priceBook } from "@/modules/admin/console";
 import { reassignOpenLeads } from "@/modules/sales";
 import { getBranding, saveBranding } from "./settings";
@@ -36,6 +37,8 @@ async function run(actor: Actor, perm: Permission, fn: (q: Queryable, tenantId: 
     if (e instanceof UserError) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Check the details and try again." };
     if (e instanceof Pay.NotConnected) return { ok: false, error: "Payments aren’t connected yet, so nothing can be charged. Ask ProveAndLaunch to connect them." };
+    if (e instanceof Pay.PaymentsUnavailable) return { ok: false, error: e.message };
+    if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
     throw e;
   }
 }
@@ -58,14 +61,27 @@ async function member(q: Queryable, tenantId: string, id: string) {
 
 // ---------- Team ----------
 
-export function inviteMember(actor: Actor, meta: Meta, input: { name: string; email: string; role: "sales" }) {
+/** Sends an email after the change is saved. False when it couldn't go out (logged; the mail module alerts the super admin). */
+async function mailed(send: () => Promise<void>): Promise<boolean> {
+  try { await send(); return true; }
+  catch (e) { console.error(JSON.stringify({ level: "error", msg: "invite email not sent", error: (e as Error).message.slice(0, 200) })); return false; }
+}
+
+/** Roles an owner can invite or assign. Owners are made only by ProveAndLaunch. */
+export const TEAM_ROLES = ["sales", "marketing_lead", "marketing_member"] as const;
+export type TeamRole = (typeof TEAM_ROLES)[number];
+const isTeamRole = (r: unknown): r is TeamRole => (TEAM_ROLES as readonly unknown[]).includes(r);
+
+export function inviteMember(actor: Actor, meta: Meta, input: { name: string; email: string; role: TeamRole }) {
   let mailOut: (() => Promise<void>) | null = null;
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const name = String(input.name ?? "").trim().slice(0, 200);
     const email = String(input.email ?? "").trim().toLowerCase();
     if (!name) refuse("Enter their full name.", "name");
     if (!okEmail(email)) refuse("Enter an email like name@business.com.", "email");
-    if (input.role !== "sales") refuse("Only the Sales role can be invited for now.", "role");
+    if (!isTeamRole(input.role)) refuse("Choose Sales, Marketing lead or Marketing member.", "role");
+    const role = input.role;
     const p = (await Dir.getProfile(q, tenantId))!;
     if (p.allowedDomain && email.split("@")[1] !== p.allowedDomain) refuse(`Your settings only allow @${p.allowedDomain} emails. Use one of those, or change it in Settings.`, "email");
     if (await Dir.onTeam(q, tenantId, email)) refuse("This person is already on your team. Use another email.", "email");
@@ -73,18 +89,24 @@ export function inviteMember(actor: Actor, meta: Meta, input: { name: string; em
     const seats = (await Dir.getTenant(q, tenantId))!.seats;
     if ((await Dir.seatsTaken(q, tenantId)) >= seats) refuse(`All ${seats} seats are used. Remove someone or change plan in Billing.`, "email");
     const token = newToken();
-    const id = await Dir.createInvitation(q, { tenantId, email, name, role: "sales", tokenHash: hashToken(token), invitedBy: actor.userId, days: INVITE_DAYS });
-    await log(q, meta, { action: "team.invited", targetType: "invitation", targetId: id, field: "Role", after: "Sales", label: `Invited ${name}` });
-    await publish(q, { type: "user.invited", tenantId, payload: { email, role: "sales" } });
+    const id = await Dir.createInvitation(q, { tenantId, email, name, role, tokenHash: hashToken(token), invitedBy: actor.userId, days: INVITE_DAYS });
+    await log(q, meta, { action: "team.invited", targetType: "invitation", targetId: id, field: "Role", after: roleLabel(role), label: `Invited ${name}` });
+    await publish(q, { type: "user.invited", tenantId, payload: { email, role } });
     const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "Your manager";
     mailOut = () => mailInvitation({ to: email, business: p.name, inviter, token });
     return ok(`Invite sent to ${email}`, { id });
-  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
+  }).then(async (r) => {
+    if (!r.ok || !mailOut) return r;
+    // The invite is saved either way; if the email couldn't go out, say so plainly (the super admin is alerted by the mail module).
+    if (!(await mailed(mailOut))) return ok(`Invite saved, but the email couldn’t be sent just now. Use “Resend invite” in a few minutes.`, r.data);
+    return r;
+  });
 }
 
 export function resendInvite(actor: Actor, meta: Meta, input: { id: string }) {
   let mailOut: (() => Promise<void>) | null = null;
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const inv = await Dir.getInvitation(q, Id.parse(input.id));
     if (!inv || inv.tenantId !== tenantId) refuse("That invite no longer exists.");
     const token = newToken();
@@ -94,7 +116,11 @@ export function resendInvite(actor: Actor, meta: Meta, input: { id: string }) {
     const inviter = (await Dir.userNames(q, [actor.userId])).get(actor.userId) ?? "Your manager";
     mailOut = () => mailInvitation({ to: inv!.email, business: p.name, inviter, token });
     return ok(`Invite sent again to ${inv!.email}`);
-  }).then(async (r) => { if (r.ok && mailOut) await mailOut(); return r; });
+  }).then(async (r) => {
+    if (!r.ok || !mailOut) return r;
+    if (!(await mailed(mailOut))) return { ok: false, error: "The email couldn’t be sent just now. Try again in a few minutes." } as Result;
+    return r;
+  });
 }
 
 export function withdrawInvite(actor: Actor, meta: Meta, input: { id: string }) {
@@ -127,6 +153,7 @@ export function removeMember(actor: Actor, meta: Meta, input: { id: string; move
     if (input.moveTo) {
       const t = await member(q, tenantId, input.moveTo);
       if (t.id === u.id || t.status !== "active") refuse("Choose someone active to take their accounts.");
+      if (t.role !== "sales" && t.role !== "owner") refuse("Choose someone who sells to take their accounts.");
       to = t.id;
     }
     await Dir.setUserStatus(q, u.id, "disabled");
@@ -141,8 +168,31 @@ export function removeMember(actor: Actor, meta: Meta, input: { id: string; move
   });
 }
 
+/**
+ * The owner makes someone a marketing lead, marketing member or salesperson (several leads are fine). Nobody changes
+ * their own role and only ProveAndLaunch makes owners (canAssignRole, and the database refuses it too).
+ */
+export function changeRole(actor: Actor, meta: Meta, input: { id: string; role: TeamRole }) {
+  return run(actor, "team.manage", async (q, tenantId) => {
+    if (!isTeamRole(input.role)) refuse("Choose Sales, Marketing lead or Marketing member.", "role");
+    const u = await member(q, tenantId, input.id);
+    const check = canAssignRole(actor, { userId: u.id, tenantId: u.tenantId, currentRole: u.role as Actor["role"] }, input.role, (await Dir.listOwners(q, tenantId)).length);
+    if (!check.ok) refuse(check.reason);
+    if (u.status !== "active") refuse(`${u.name} isn’t active. Restore them first.`);
+    if (u.role === input.role) return ok(`${u.name} is already ${roleLabel(input.role)}`);
+    // Someone leaving sales hands their open leads to the owner, so no customer is left without a salesperson.
+    const moved = u.role === "sales" ? await reassignOpenLeads(q, tenantId, u.id, actor.userId) : 0;
+    await Dir.setRole(q, u.id, input.role);
+    await log(q, meta, { action: "team.role_changed", targetType: "user", targetId: u.id, field: "Role", before: roleLabel(u.role), after: roleLabel(input.role),
+      label: `${u.name} is now ${roleLabel(input.role)}${moved ? ` · ${moved} open lead${moved === 1 ? "" : "s"} moved to you` : ""}` });
+    await publish(q, { type: "user.role_changed", tenantId, payload: { userId: u.id, from: u.role, to: input.role } });
+    return ok(`${u.name} is now ${roleLabel(input.role)}`, { id: u.id, from: u.role });
+  });
+}
+
 export function restoreMember(actor: Actor, meta: Meta, input: { id: string }) {
   return run(actor, "team.manage", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const id = Id.parse(input.id);
     const inv = await Dir.getInvitation(q, id);
     if (inv && inv.tenantId === tenantId) {
@@ -183,6 +233,7 @@ const LABEL: Record<keyof SettingsPatch, string> = { name: "Name", website: "Web
 
 export function saveSettings(actor: Actor, meta: Meta, patch: SettingsPatch) {
   return run(actor, "business.settings", async (q, tenantId) => {
+    await assertWritable(q, tenantId, "owner");
     const keys = (Object.keys(LABEL) as (keyof SettingsPatch)[]).filter((k) => patch[k] !== undefined);
     if (!keys.length) refuse("Nothing changed.");
     const v = Object.fromEntries(keys.map((k) => [k, String(patch[k]).trim()])) as SettingsPatch;
@@ -273,7 +324,9 @@ export function changePlan(actor: Actor, meta: Meta, input: { planKey: string })
       label: `Plan changed · ${cur?.name ?? "—"} → ${next.name}` });
     await publish(q, { type: "plan.changed", tenantId, payload: { businessId: tenantId, fromPlanId: cur?.id ?? null, toPlanId: next.id } });
     // Starts with the next invoice; with no card yet, the subscription begins when one is added.
-    if (Pay.stripeConnected()) await Pay.syncSubscription(q, tenantId);
+    // A Stripe outage doesn't undo the change: the subscription catches up on the next scheduled run.
+    if (Pay.stripeConnected() && !(await Pay.syncSubscriptionOrLater(q, tenantId)))
+      return ok(`You’re on ${next.name} now. Your next invoice will update in a few minutes.`, { from: cur?.key ?? null });
     return ok(`You’re on ${next.name} now`, { from: cur?.key ?? null });
   });
 }
@@ -289,6 +342,17 @@ export function startCheckout(actor: Actor, meta: Meta, input: { kind: "card" } 
     const cents = Math.round(credits * (await priceBook(q)).unit * 100);
     await log(q, meta, { action: "credits.checkout_started", targetType: "business", targetId: tenantId, field: "Credits", after: num(credits), label: `Started buying ${num(credits)} credits` });
     return ok("Opening the secure payment page", { url: await Pay.startCreditCheckout(q, tenantId, actor.userId, who, credits, cents) });
+  });
+}
+
+/** Stripe's customer portal: card, invoices and billing details. Works while the account is read-only, so an owner can always pay. */
+export function openPortal(actor: Actor, meta: Meta) {
+  return run(actor, "billing.manage", async (q, tenantId) => {
+    if (!Pay.stripeConnected()) throw new Pay.NotConnected();
+    const p = (await Dir.getProfile(q, tenantId))!;
+    const url = await Pay.startPortal(q, tenantId, { business: p.name, email: (await Dir.userEmail(q, actor.userId)) ?? "" });
+    await log(q, meta, { action: "billing.portal_opened", targetType: "business", targetId: tenantId, label: "Opened the billing portal" });
+    return ok("Opening your billing portal", { url });
   });
 }
 

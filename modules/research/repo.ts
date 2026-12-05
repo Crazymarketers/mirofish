@@ -1,0 +1,141 @@
+import type { Queryable } from "@/shared/db/client";
+import type { Audience, ExperimentInputs as Inputs, ModelType, ResearchResult, Status } from "./types";
+
+/**
+ * SQL for the research schema only. Business-facing reads run inside withTenant (row-level security keeps each business
+ * to its own rows, and keeps salespeople out); the job queue is claimed as the platform and each job then runs inside the
+ * experiment's own business (withSystem). Every query also names the tenant, so a missed context can't widen it.
+ */
+
+export type Experiment = {
+  id: string; tenantId: string; createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: Inputs;
+  status: Status; percent: number; engineKey: string | null; engineRef: string | null; result: ResearchResult | null; error: string | null;
+  queuedAt: Date | null; startedAt: Date | null; finishedAt: Date | null; createdAt: Date; updatedAt: Date;
+  studyId: string | null; competitors: string[]; estimate: Estimate | null; creditsHeld: number; creditsCharged: number | null; prepareFee: number;
+};
+/** Stored with the experiment. The business only ever sees credits. */
+export type Estimate = { estimateId: string; tokens: number; llmCalls: number; credits: number; costCents: number; personas: number; rounds: number };
+type Db = {
+  id: string; tenant_id: string; created_by: string; model_type: ModelType; brief: string; audience: Audience; inputs: Inputs; status: Status; percent: number;
+  engine_key: string | null; engine_ref: string | null; result: ResearchResult | null; error: string | null; queued_at: Date | null; started_at: Date | null;
+  finished_at: Date | null; created_at: Date; updated_at: Date;
+  study_id: string | null; competitors: string[] | null; estimate: Estimate | null; credits_held: number | null; credits_charged: number | null; prepare_fee: number | null;
+};
+const toRow = (r: Db): Experiment => ({
+  id: r.id, tenantId: r.tenant_id, createdBy: r.created_by, modelType: r.model_type, brief: r.brief, audience: r.audience, inputs: r.inputs, status: r.status,
+  percent: r.percent, engineKey: r.engine_key, engineRef: r.engine_ref, result: r.result, error: r.error, queuedAt: r.queued_at, startedAt: r.started_at,
+  finishedAt: r.finished_at, createdAt: r.created_at, updatedAt: r.updated_at,
+  studyId: r.study_id ?? null, competitors: r.competitors ?? [], estimate: r.estimate ?? null, creditsHeld: r.credits_held ?? 0, creditsCharged: r.credits_charged ?? null,
+  prepareFee: r.prepare_fee ?? 0,
+});
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isId = (id: string) => UUID.test(id);
+const ACTIVE_SQL = "('queued','building_personas','individual_evaluation','group_discussion','adversarial_review','interviews','synthesising')";
+
+export async function insert(q: Queryable, tenantId: string, e: { createdBy: string; modelType: ModelType; brief: string; audience: Audience; inputs: Inputs; studyId?: string | null; competitors?: string[] }): Promise<string> {
+  return (await q.query<{ id: string }>(`insert into research.experiments(tenant_id, created_by, model_type, brief, audience, inputs, study_id, competitors)
+    values ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7,$8::jsonb) returning id`, [tenantId, e.createdBy, e.modelType, e.brief, JSON.stringify(e.audience), JSON.stringify(e.inputs),
+    e.studyId ?? null, JSON.stringify(e.competitors ?? [])])).rows[0].id;
+}
+
+export async function get(q: Queryable, tenantId: string, id: string, lock = false): Promise<Experiment | null> {
+  if (!isId(id)) return null;
+  const r = await q.query<Db>(`select * from research.experiments where tenant_id = $1 and id = $2${lock ? " for update" : ""}`, [tenantId, id]);
+  return r.rows[0] ? toRow(r.rows[0]) : null;
+}
+
+export async function list(q: Queryable, tenantId: string, limit = 50): Promise<Experiment[]> {
+  // The list never carries engine details or results; the brief is cut to a preview.
+  return (await q.query<Db>(`select id, tenant_id, created_by, model_type, left(brief, 160) as brief, audience, inputs, status, percent, null as engine_key,
+    null as engine_ref, null as result, error, queued_at, started_at, finished_at, created_at, updated_at, study_id, competitors, null as estimate,
+    credits_held, credits_charged, prepare_fee
+    from research.experiments where tenant_id = $1 order by created_at desc, id limit $2`, [tenantId, limit])).rows.map(toRow);
+}
+
+export async function countActive(q: Queryable, tenantId: string): Promise<number> {
+  return (await q.query<{ n: number }>(`select count(*)::int n from research.experiments where tenant_id = $1 and status in ${ACTIVE_SQL}`, [tenantId])).rows[0].n;
+}
+
+/** Back to the start of a run: queued, nothing from any earlier run kept. */
+export async function markQueued(q: Queryable, tenantId: string, id: string): Promise<void> {
+  await q.query(`update research.experiments set status = 'queued', percent = 0, engine_key = null, engine_ref = null, result = null, error = null,
+    queued_at = now(), started_at = null, finished_at = null, updated_at = now() where tenant_id = $1 and id = $2`, [tenantId, id]);
+}
+
+/** The engine has its own id for this run. Saved before the run starts, so a retry never sets it up twice. */
+export async function saveEngineRef(q: Queryable, tenantId: string, id: string, engineKey: string, engineRef: string): Promise<boolean> {
+  const r = await q.query(`update research.experiments set engine_key = $3, engine_ref = $4, updated_at = now()
+    where tenant_id = $1 and id = $2 and status = 'queued'`, [tenantId, id, engineKey, engineRef]);
+  return (r.rowCount ?? 0) === 1;
+}
+
+export async function markStarted(q: Queryable, tenantId: string, id: string, status: Status, percent: number): Promise<boolean> {
+  const r = await q.query(`update research.experiments set status = $3, percent = $4, started_at = now(), updated_at = now()
+    where tenant_id = $1 and id = $2 and status = 'queued'`, [tenantId, id, status, percent]);
+  return (r.rowCount ?? 0) === 1;
+}
+
+export async function progress(q: Queryable, tenantId: string, id: string, status: Status, percent: number): Promise<void> {
+  await q.query("update research.experiments set status = $3, percent = $4, updated_at = now() where tenant_id = $1 and id = $2", [tenantId, id, status, percent]);
+}
+
+export async function finish(q: Queryable, tenantId: string, id: string, f: { status: "complete" | "failed" | "cancelled"; result?: ResearchResult; error?: string }): Promise<void> {
+  await q.query(`update research.experiments set status = $3, percent = case when $3 = 'complete' then 100 else percent end, result = $4::jsonb, error = $5,
+    finished_at = now(), updated_at = now() where tenant_id = $1 and id = $2`, [tenantId, id, f.status, f.result ? JSON.stringify(f.result) : null, f.error ?? null]);
+}
+
+// ---------- Jobs ----------
+
+export type Operation = "prepare" | "start" | "poll" | "cancel";
+export type Job = { id: number; tenantId: string; experimentId: string; operation: Operation; attempts: number; maxAttempts: number };
+
+export async function enqueue(q: Queryable, tenantId: string, j: { experimentId: string; operation: Operation; afterMs?: number; maxAttempts: number }): Promise<void> {
+  await q.query(`insert into research.jobs(tenant_id, experiment_id, operation, run_after, max_attempts)
+    values ($1,$2,$3, now() + make_interval(secs => $4::double precision / 1000), $5)`, [tenantId, j.experimentId, j.operation, j.afterMs ?? 0, j.maxAttempts]);
+}
+
+/** Platform only. Takes the next due job; skip locked, so two schedulers never run the same one. */
+export async function claim(q: Queryable, onlyTenants: string[] | null = null): Promise<Job | null> {
+  const r = await q.query<{ id: string; tenant_id: string; experiment_id: string; operation: Operation; attempts: number; max_attempts: number }>(
+    `update research.jobs set status = 'running', attempts = attempts + 1, started_at = now() where id = (
+       select id from research.jobs where status = 'queued' and run_after <= now() and ($1::uuid[] is null or tenant_id = any($1::uuid[]))
+       order by run_after, id limit 1 for update skip locked)
+     returning id, tenant_id, experiment_id, operation, attempts, max_attempts`, [onlyTenants]);
+  const j = r.rows[0];
+  return j ? { id: Number(j.id), tenantId: j.tenant_id, experimentId: j.experiment_id, operation: j.operation, attempts: j.attempts, maxAttempts: j.max_attempts } : null;
+}
+
+export async function jobDone(q: Queryable, id: number): Promise<void> {
+  await q.query("update research.jobs set status = 'done', finished_at = now(), last_error = null where id = $1", [id]);
+}
+
+/** Put back in the queue for its next turn (a poll that isn't finished). Its tries start again: this isn't a failure. */
+export async function jobAgain(q: Queryable, id: number, afterMs: number): Promise<void> {
+  await q.query(`update research.jobs set status = 'queued', attempts = 0, last_error = null, started_at = null,
+    run_after = now() + make_interval(secs => $2::double precision / 1000) where id = $1`, [id, afterMs]);
+}
+
+export async function createdSince(q: Queryable, tenantId: string, since: Date): Promise<number> {
+  return (await q.query<{ n: number }>("select count(*)::int n from research.experiments where tenant_id = $1 and created_at >= $2", [tenantId, since])).rows[0].n;
+}
+
+/** Tried again later (backing off), or failed for good once its attempts are used up. Returns true when it is final. */
+export async function jobFailed(q: Queryable, id: number, error: string, retryMs: number): Promise<boolean> {
+  const r = await q.query<{ status: string }>(`update research.jobs set status = case when attempts >= max_attempts then 'failed' else 'queued' end,
+    run_after = now() + make_interval(secs => least(3600, ($3::double precision / 1000) * power(2, attempts - 1))), last_error = $2,
+    finished_at = case when attempts >= max_attempts then now() else null end where id = $1 returning status`, [id, error, retryMs]);
+  return r.rows[0]?.status === "failed";
+}
+
+/** Platform only: how many runs are waiting, for the console's queue view. */
+export async function waiting(q: Queryable): Promise<number> {
+  return (await q.query<{ n: number }>("select count(*)::int n from research.jobs where status = 'queued'")).rows[0].n;
+}
+
+/** Platform only: one experiment by id, for the super admin console. */
+export async function getAny(q: Queryable, id: string): Promise<Experiment | null> {
+  if (!isId(id)) return null;
+  const r = await q.query<Db>("select * from research.experiments where id = $1", [id]);
+  return r.rows[0] ? toRow(r.rows[0]) : null;
+}

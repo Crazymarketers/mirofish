@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 const COOKIE = "__Host-mf_session";
-const PUBLIC = [/^\/staff-sign-in/, /^\/setup$/, /^\/sign-in/, /^\/sign-up/, /^\/opt-out$/, /^\/invite\//, /^\/reset\//, /^\/api\/stripe\/webhook$/, /^\/api\/jobs\/run$/, /^\/_next\//, /^\/favicon/, /^\/api\/health$/];
+const PUBLIC = [/^\/staff-sign-in/, /^\/setup$/, /^\/sign-in/, /^\/sign-up/, /^\/opt-out$/, /^\/terms$/, /^\/invite\//, /^\/reset\//, /^\/api\/stripe\/webhook$/, /^\/api\/jobs\/run$/, /^\/api\/webhooks\/[A-Za-z0-9_-]{1,60}(\/[A-Za-z0-9_-]{1,100})?$/, /^\/api\/calendar\/notify\/[A-Za-z0-9_-]{1,60}\/[A-Za-z0-9_-]{20,100}$/, /^\/_next\//, /^\/favicon/, /^\/api\/health$/];
 
 /**
  * Fast first pass only: sends people with no session cookie to sign-in and sets security headers.
@@ -14,11 +14,13 @@ export function proxy(req: NextRequest) {
   // headers and puts the nonce on its own scripts, so injected inline scripts can't run.
   const dev = process.env.NODE_ENV !== "production";
   const nonce = btoa(crypto.randomUUID());
+  // The sales app's browser phone talks to the voice provider's signalling server and uses the microphone; nowhere else does.
+  const phone = pathname.startsWith("/sales");
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'", // React style attributes
-    "img-src 'self' data: blob:", "font-src 'self'", `connect-src 'self'${dev ? " ws:" : ""}`,
+    "img-src 'self' data: blob:", "font-src 'self'", `connect-src 'self'${phone ? " wss://rtc.telnyx.com" : ""}${dev ? " ws:" : ""}`,
     "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
     ...(dev ? [] : ["upgrade-insecure-requests"]),
   ].join("; ");
@@ -39,7 +41,7 @@ export function proxy(req: NextRequest) {
   h.set("X-Content-Type-Options", "nosniff");
   h.set("X-Frame-Options", "DENY");
   h.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  h.set("Permissions-Policy", `camera=(), microphone=${phone ? "(self)" : "()"}, geolocation=()`);
   h.set("Cross-Origin-Opener-Policy", "same-origin");
   if (process.env.NODE_ENV === "production") h.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
   return res;

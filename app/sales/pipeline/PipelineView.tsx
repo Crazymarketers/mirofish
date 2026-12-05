@@ -2,14 +2,16 @@
 import Link from "next/link";
 import { useMemo, useState, type DragEvent } from "react";
 import { STAGES, stageLabel, useStageMove } from "@/components/sales/StageMove";
+import { useCallDock } from "@/components/sales/CallDock";
 
 type Lead = { id: string; name: string; title: string; company: string; stage: string; valueCents: number; outcome: string; nextStep: string; nextAt: string;
-  overdue: boolean; owner: string; why: string };
+  overdue: boolean; owner: string; why: string; callable: boolean };
 const money = (c: number) => (c ? "$" + Math.round(c / 100).toLocaleString("en-US") : "—");
 const OPEN = new Set(["new", "contacted", "meeting", "proposal"]);
 
 export function PipelineView({ view, team, leads }: { view: "board" | "table" | "follow"; team: boolean; leads: Lead[] }) {
   const { move, drawer } = useStageMove();
+  const { start, dock, busy } = useCallDock();
   const [q, setQ] = useState("");
   const [dragId, setDragId] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -77,7 +79,7 @@ export function PipelineView({ view, team, leads }: { view: "board" | "table" | 
           {view === "table" && (shown.length ? (
             <div className="tbl-wrap">
               <table className="tbl">
-                <thead><tr><th>Lead</th><th>Company</th><th>Sales stage</th><th>Last call outcome</th><th className="r">Value</th>{team && <th>Owner</th>}<th>Next follow-up</th></tr></thead>
+                <thead><tr><th>Lead</th><th>Company</th><th>Sales stage</th><th>Last call outcome</th><th className="r">Value</th>{team && <th>Owner</th>}<th>Next follow-up</th><th><span className="sr-only">Call</span></th></tr></thead>
                 <tbody>{shown.map((l) => (
                   <tr key={l.id}>
                     <td className="nm"><Link href={`/sales/leads/${l.id}`}>{l.name}</Link><small>{l.title}</small></td>
@@ -88,6 +90,7 @@ export function PipelineView({ view, team, leads }: { view: "board" | "table" | 
                     <td className="r num">{money(l.valueCents)}</td>
                     {team && <td className="small">{l.owner}</td>}
                     <td className="small"><span className={l.overdue ? "tag alert" : undefined}>{l.nextAt || "—"}</span></td>
+                    <td>{l.callable && OPEN.has(l.stage) && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => start(l.id)} aria-label={`Call ${l.name}`}>Call</button>}</td>
                   </tr>))}
                 </tbody>
               </table>
@@ -119,6 +122,7 @@ export function PipelineView({ view, team, leads }: { view: "board" | "table" | 
         </>
       )}
       {drawer}
+      {dock}
     </div>
   );
 }

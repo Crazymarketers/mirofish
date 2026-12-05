@@ -4,16 +4,18 @@ import type { Actor } from "@/modules/identity/permissions";
 import { listPeople, userNames } from "@/modules/identity/directory";
 import { publish } from "@/shared/events/outbox";
 import { isOptedOut, recordOptOut } from "@/modules/privacy/optouts";
-import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result } from "./common";
+import { Id, log, ok, read, refuse, run, type Ctx, type Meta, type Result, writable } from "./common";
 import * as R from "./repo";
+import { toE164 } from "./phone";
 import { OUTCOMES, STAGES, type LeadRow, type Outcome, type Stage } from "./repo";
+import { bookedSince, meetingsForLead, upcoming } from "./meetings";
 
 export { OUTCOMES, STAGES, type Outcome, type Stage };
 
 /** Labels as drawn. Outcome tags are the four from the brief. */
 export const OUTCOME_LABEL: Record<Outcome, string> = { interested: "Interested", too_expensive: "Too expensive", not_now: "Not now", wrong_fit: "Wrong fit" };
 export const STAGE_LABEL: Record<Stage, string> = { new: "New", contacted: "Contacted", meeting: "Meeting booked", proposal: "Proposal sent", won: "Won", lost: "Lost" };
-export const KIND_LABEL: Record<string, string> = { call: "Call", email: "Email", meeting: "Meeting", text: "Text", note: "Note", stage: "Stage change" };
+export const KIND_LABEL: Record<string, string> = { call: "Call", email: "Email", meeting: "Meeting", text: "Text", note: "Note", stage: "Stage change", sequence: "Email sequence" };
 
 /** A salesperson works their own leads; the owner sees and works everyone's. */
 export async function ownLead(c: Ctx, leadId: string, opts: { forWrite?: boolean } = {}): Promise<LeadRow | null> {
@@ -27,12 +29,15 @@ export async function ownLead(c: Ctx, leadId: string, opts: { forWrite?: boolean
 
 export function createLead(actor: Actor, meta: Meta, input: { contactId: string; source?: string }): Promise<Result<{ leadId: string }>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const id = Id("That person isn’t in your prospects.").parse(input.contactId);
     const p = await R.getContact(c.q, c.tenantId, id);
     if (!p) return refuse("That person isn’t in your prospects.");
-    if (await R.leadForContact(c.q, c.tenantId, p.id)) refuse("This person is already a lead.");
-    const source = ["search", "ads", "idea", "owner"].includes(input.source ?? "") ? input.source! : "search";
-    const leadId = await R.createLead(c.q, c.tenantId, { contactId: p.id, companyId: p.companyId, ownerId: c.userId, source });
+    if (await R.contactHasLead(c.q, p.id)) refuse("This person is already a lead.");
+    // A person from an approved research list carries that experiment, so what happens next can be learned from.
+    const experimentId = await R.experimentForContact(c.q, c.tenantId, p.id, p.companyId);
+    const source = experimentId ? "research" : ["search", "ads", "idea", "owner"].includes(input.source ?? "") ? input.source! : "search";
+    const leadId = await R.createLead(c.q, c.tenantId, { contactId: p.id, companyId: p.companyId, ownerId: c.userId, source, experimentId });
     await publish(c.q, { type: "lead.created", payload: { leadId, source } });
     await log(c, meta, { action: "lead.created", targetType: "lead", targetId: leadId, label: `Added ${p.name} as a lead` });
     return ok({ leadId }, `${p.name} is now one of your leads`);
@@ -53,7 +58,7 @@ const forward = (from: Stage, to: Stage) => ORDER.indexOf(to) > ORDER.indexOf(fr
 
 /** Logs a call, email, meeting, text or note, with an optional outcome tag and next step. */
 export function logActivity(actor: Actor, meta: Meta, input: z.input<typeof Activity>): Promise<Result<undefined>> {
-  return run(actor, "sales.workspace", async (c) => ok(undefined, await applyActivity(c, input)));
+  return run(actor, "sales.workspace", async (c) => { await writable(c); return ok(undefined, await applyActivity(c, input)); });
 }
 
 /**
@@ -72,6 +77,7 @@ async function applyActivity(c: Ctx, input: z.input<typeof Activity>): Promise<s
   await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: a.kind, outcome, notes: a.notes.trim() });
   const next: Stage | undefined = a.kind === "meeting" && forward(l.stage, "meeting") ? "meeting" : a.kind !== "note" && l.stage === "new" ? "contacted" : undefined;
   await R.updateLead(c.q, c.tenantId, l.id, { stage: next, lastOutcome: outcome ?? undefined, nextStep: a.nextStep, nextAt: a.nextAt === undefined ? undefined : a.nextAt ? new Date(a.nextAt) : null });
+  if (next && next !== l.stage) await publish(c.q, { type: "lead.stage_changed", payload: { leadId: l.id, from: l.stage, to: next } });
   if (a.kind === "call") await publish(c.q, { type: "call.logged", payload: { leadId: l.id, outcome: outcome ?? "none" } });
   if (a.kind === "meeting" && a.nextAt) await publish(c.q, { type: "meeting.booked", payload: { leadId: l.id, meetingId: `${l.id}:${a.nextAt}`, at: a.nextAt } });
   if (outcome) await publish(c.q, { type: "outcome.tagged", payload: { leadId: l.id, tag: outcome } });
@@ -88,6 +94,7 @@ const Move = z.object({
 /** Moves a lead to a stage. Won and lost are audited and published; a loss needs a reason. */
 export function moveStage(actor: Actor, meta: Meta, input: z.input<typeof Move>): Promise<Result<undefined>> {
   return run(actor, "sales.workspace", async (c) => {
+    await writable(c);
     const m = Move.parse(input);
     const l = (await ownLead(c, m.leadId, { forWrite: true }))!;
     if (m.stage === "lost" && !m.lostReason) refuse("Say why it was lost.", "lostReason");
@@ -95,6 +102,7 @@ export function moveStage(actor: Actor, meta: Meta, input: z.input<typeof Move>)
     const valueCents = m.value !== undefined ? Math.round(m.value * 100) : undefined;
     await R.updateLead(c.q, c.tenantId, l.id, { stage: m.stage, valueCents, lostReason: m.stage === "lost" ? m.lostReason! : null });
     await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: "stage", outcome: null, notes: `${STAGE_LABEL[l.stage]} → ${STAGE_LABEL[m.stage]}${m.lostReason ? `: ${m.lostReason}` : ""}` });
+    if (m.stage !== l.stage) await publish(c.q, { type: "lead.stage_changed", payload: { leadId: l.id, from: l.stage, to: m.stage } });
     if (m.stage === "won") await publish(c.q, { type: "deal.won", payload: { dealId: l.id, value: (valueCents ?? l.valueCents) / 100 } });
     if (m.stage === "lost") await publish(c.q, { type: "deal.lost", payload: { dealId: l.id, reason: m.lostReason! } });
     await log(c, meta, { action: "lead.stage_changed", targetType: "lead", targetId: l.id, label: `Moved ${l.name} to ${STAGE_LABEL[m.stage]}`,
@@ -106,6 +114,7 @@ export function moveStage(actor: Actor, meta: Meta, input: z.input<typeof Move>)
 /** Owner only: hands one lead to someone else on the team (rep continuity). */
 export function reassignLead(actor: Actor, meta: Meta, input: { leadId: string; to: string }): Promise<Result<undefined>> {
   return run(actor, "team.manage", async (c) => {
+    await writable(c);
     const l = (await ownLead(c, input.leadId, { forWrite: true }))!;
     const to = Id("Pick someone on your team.").parse(input.to);
     const names = await userNames(c.q, [to, l.ownerId]);
@@ -136,11 +145,12 @@ export function leadDetail(actor: Actor, leadId: string) {
     const lead = await ownLead(c, leadId);
     if (!lead) return null;
     const activity = await R.activityFor(c.q, c.tenantId, lead.id);
-    const names = await userNames(c.q, [lead.ownerId, ...activity.map((a) => a.userId)]);
+    const names = await userNames(c.q, [lead.ownerId, ...activity.flatMap((a) => (a.userId ? [a.userId] : []))]);
     const found = await R.getCompany(c.q, c.tenantId, lead.companyId);
     const company = found && R.publicCompany(found);
     const optedOut = await isOptedOut(c.q, { email: lead.email, phone: lead.phone });
-    return { lead, company, optedOut, ownerName: names.get(lead.ownerId) ?? "—", activity: activity.map((a) => ({ ...a, by: names.get(a.userId) ?? "—" })) };
+    const meetings = await meetingsForLead(c.q, c.tenantId, lead.id);
+    return { lead, company, optedOut, meetings, ownerName: names.get(lead.ownerId) ?? "—", activity: activity.map((a) => ({ ...a, by: a.userId ? names.get(a.userId) ?? "—" : "Automatic" })) };
   });
 }
 
@@ -166,6 +176,8 @@ export function dashboard(actor: Actor) {
       dueToday: open.filter((l) => l.nextAt && l.nextAt < endOfDay).sort((a, b) => +a.nextAt! - +b.nextAt!).slice(0, 8),
       untouched: open.filter((l) => l.stage === "new").slice(0, 5),
       recent: await R.recentActivity(c.q, c.tenantId, who, 8),
+      upcomingMeetings: await upcoming(c.q, c.tenantId, who, 7, 8),
+      meetingsBooked: await bookedSince(c.q, c.tenantId, who, monthStart),
     };
   });
 }
@@ -204,6 +216,8 @@ export function markOptedOut(actor: Actor, meta: Meta, input: { leadId: string }
     if (await isOptedOut(c.q, { email: l.email, phone: l.phone })) return ok(undefined, `${l.name} is already on the opt-out list.`);
     const added = await recordOptOut(c.q, { email: l.email, phone: l.phone, note: "Marked on a lead" });
     if (l.email) await R.addSuppression(c.q, c.tenantId, l.email.toLowerCase(), "Opted out", c.userId);
+    const phone = toE164(l.phone);
+    if (phone) await R.addSuppression(c.q, c.tenantId, phone, "Opted out", c.userId);
     await R.addActivity(c.q, c.tenantId, { leadId: l.id, userId: c.userId, kind: "note", outcome: null, notes: "Asked not to be contacted. Added to the opt-out list." });
     if (l.stage !== "won") await R.updateLead(c.q, c.tenantId, l.id, { stage: "lost", lostReason: "Opted out", nextStep: "", nextAt: null });
     await publish(c.q, { type: "privacy.opted_out", payload: { source: "business", added } });

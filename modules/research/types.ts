@@ -1,0 +1,360 @@
+import { z } from "zod";
+import { IdeaTestInputsSchema, isIdeaTestInputs, priceLabel, type IdeaTestInputs } from "./models/idea-test/inputs";
+import { IdeaTestBlockSchema } from "./models/idea-test/result";
+
+/**
+ * The research module's shared shapes: the four research models, the run stages, what a business sends in, and the
+ * standard ResearchResult every engine must return. One shape for all four models, so screens, the sales hand-off
+ * (buyer profile) and the learning loop never care which engine ran.
+ *
+ * Engine names never appear here or in anything a business sees: a business picks a research model by its own name.
+ * Which engine runs a model is decided server-side (engine.ts) and only shown in the super admin console.
+ */
+
+// ---------- Research models ----------
+
+/**
+ * idea_test replaced scenario_simulation on 2026-12-04 (the business-facing models are Ad, Idea, Reaction and Market).
+ * Scenario simulation never ran in production, so nothing was migrated.
+ */
+export const MODEL_TYPES = ["buyer_panel", "idea_test", "social_reaction", "market_simulation"] as const;
+export type ModelType = (typeof MODEL_TYPES)[number];
+
+/** What each model is called and does, in the words a business sees. */
+export const MODEL_LABELS: Record<ModelType, { name: string; summary: string }> = {
+  buyer_panel: { name: "Buyer panel", summary: "Simulated buyers react to your offer one by one, then discuss it as a group." },
+  idea_test: { name: "Idea test", summary: "Simulated buyers decide whether to buy a new product or offer, at what price, and whether they'd stay." },
+  social_reaction: { name: "Social reaction", summary: "Simulated people react to your message and to each other, as they would online." },
+  market_simulation: { name: "Market simulation", summary: "A larger simulated market shows which segments take up your offer, and why." },
+};
+
+// ---------- Status ----------
+
+/** The working stages, in order. A model may skip stages it doesn't use, but never goes back. */
+export const STAGES = ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"] as const;
+export type Stage = (typeof STAGES)[number];
+
+/**
+ * The run protocol, the same for every engine (shared research layer): each persona judges alone first, then the group
+ * discusses over several rounds, a critic challenges the leading conclusion, selected personas are interviewed, and the
+ * engine synthesises the ResearchResult. building_personas is now done by the app while preparing, before approval.
+ */
+export const PROTOCOL = ["individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"] as const;
+export type ProtocolStage = (typeof PROTOCOL)[number];
+
+/**
+ * preparing: gathering evidence and drafting personas. awaiting_approval: the focus group waits for a person's approval;
+ * nothing runs before that.
+ * draft: created, not started. queued: waiting for the background job. complete, failed and cancelled are final.
+ * draft and cancelled are the only additions to the requested list: an experiment exists before it is run, and a
+ * person who stops a run should see "cancelled", not "failed".
+ */
+export const STATUSES = ["draft", "preparing", "awaiting_approval", "queued", ...STAGES, "complete", "failed", "cancelled"] as const;
+export type Status = (typeof STATUSES)[number];
+export const FINAL: readonly Status[] = ["complete", "failed", "cancelled"];
+export const ACTIVE: readonly Status[] = ["queued", ...STAGES];
+export const isFinal = (s: Status) => FINAL.includes(s);
+export const isActive = (s: Status) => ACTIVE.includes(s);
+/** Position in the run, so a later report can never move an experiment backwards. */
+export const statusOrder = (s: Status) => STATUSES.indexOf(s);
+
+export const STATUS_LABELS: Record<Status, string> = {
+  draft: "Not started", preparing: "Gathering evidence and building personas", awaiting_approval: "Waiting for focus group approval", queued: "Queued", building_personas: "Building personas", individual_evaluation: "Individual evaluation",
+  group_discussion: "Group discussion", adversarial_review: "Adversarial review", interviews: "Interviews", synthesising: "Synthesising",
+  complete: "Complete", failed: "Failed", cancelled: "Cancelled",
+};
+
+export type ExperimentStatus = { status: Status; label: string; percent: number; error: string | null; updatedAt: Date };
+
+// ---------- What a business sends in ----------
+
+// Control characters (other than newline and tab) are stripped from everything a business or an engine writes.
+const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F​-‏‪-‮⁦-⁩]/g;
+const clean = (s: string) => s.replace(CONTROL, "").trim();
+const text = (min: number, max: number, what: string) =>
+  z.string().transform(clean).pipe(z.string().min(min, `${what} needs at least ${min} characters`).max(max, `${what} can be up to ${max} characters`));
+const list = (max: number, len: number, what: string) => z.array(text(1, len, what)).max(max, `Up to ${max} ${what.toLowerCase()}`);
+
+export const BriefSchema = text(20, 4000, "The brief");
+
+export const AudienceSchema = z.object({
+  description: text(10, 1000, "The audience description"),
+  industries: list(10, 80, "Industries").default([]),
+  companySizes: list(6, 40, "Company sizes").default([]),
+  locations: list(10, 80, "Locations").default([]),
+  jobTitles: list(15, 80, "Job titles").default([]),
+}).strict();
+
+export const InputsSchema = z.object({
+  /** What to compare: offers, prices, headlines or messages. Scores come back per option. */
+  options: list(6, 300, "Options").default([]),
+  /** Groups to compare. Scores come back per segment when there are no options. */
+  segments: list(8, 120, "Segments").default([]),
+  /** Specific questions the interviews should ask. */
+  questions: list(8, 300, "Questions").default([]),
+  personaCount: z.number().int().min(5, "At least 5 personas").max(200, "Up to 200 personas").default(20),
+  rounds: z.number().int().min(1, "At least 1 round").max(5, "Up to 5 rounds").default(2),
+}).strict();
+
+export type Audience = z.output<typeof AudienceSchema>;
+export type Inputs = z.output<typeof InputsSchema>;
+
+/** Inputs as stored: the panel shape, or a model's own shape for models that have one (Idea test). */
+export type ExperimentInputs = Inputs | IdeaTestInputs;
+export type { IdeaTestInputs };
+export { isIdeaTestInputs };
+/** How many personas the run uses, whichever input shape it has. */
+export const panelSize = (i: ExperimentInputs): number => i.personaCount;
+/**
+ * The panel-shaped view of any model's inputs, for the shared layer (evidence, personas, protocol, estimate). An Idea
+ * test's tested prices are its options ("$99 a month"), so option scores and price findings line up across models.
+ */
+export const panelView = (i: ExperimentInputs): Inputs =>
+  isIdeaTestInputs(i)
+    ? { options: i.pricing.pricePoints.map((p) => priceLabel(p, i.pricing.currency, i.pricing.model, i.pricing.unit)), segments: i.segments,
+        questions: i.questions, personaCount: i.personaCount, rounds: i.rounds }
+    : i;
+
+const Domain = z.string().transform((s) => clean(s).toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, ""))
+  .pipe(z.string().regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, "Enter competitor websites like example.com").max(120));
+
+const experimentCommon = {
+  brief: BriefSchema,
+  audience: AudienceSchema,
+  /** Experiments that answer the same question across models share a study, so their findings are compared. */
+  studyId: z.string().uuid("That study isn’t recognised").optional(),
+  /** Competitor websites to gather news about as evidence. */
+  competitors: z.array(Domain).max(5, "Up to 5 competitors").default([]),
+};
+const PANEL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, "idea_test"> => m !== "idea_test");
+const PanelExperiment = z.object({
+  modelType: z.enum(PANEL_MODELS as [Exclude<ModelType, "idea_test">, ...Exclude<ModelType, "idea_test">[]]),
+  inputs: InputsSchema.default(InputsSchema.parse({})),
+  ...experimentCommon,
+}).strict();
+/** brief is the idea itself; audience is the target customer. */
+const IdeaTestExperiment = z.object({ modelType: z.literal("idea_test"), inputs: IdeaTestInputsSchema, ...experimentCommon }).strict();
+
+export const CreateExperimentSchema = z.discriminatedUnion("modelType", [PanelExperiment, IdeaTestExperiment],
+  { error: (i) => (i.code === "invalid_union" ? "Pick a research model" : undefined) });
+
+// ---------- The standard ResearchResult ----------
+
+const Level = z.enum(["low", "medium", "high"]);
+const Short = (max: number) => z.string().transform(clean).pipe(z.string().min(1).max(max));
+/** Only plain web links: an engine can't slip a javascript: or data: link onto a page. */
+const WebLink = z.string().max(2000).refine((u) => { try { const x = new URL(u); return x.protocol === "https:" || x.protocol === "http:"; } catch { return false; } },
+  "Evidence links must be http or https");
+
+/** Evidence ids an item rests on (E1, E2...). Checked against the evidence the app gathered; unknown ids are dropped. */
+const Cites = z.array(z.string().regex(/^E[0-9]{1,3}$/)).max(10).default([]);
+/** Set by the app after checking citations: an item with no valid citation is labelled simulated opinion. */
+const Basis = z.enum(["evidence", "simulated_opinion"]).optional();
+export const BASIS_LABELS = { evidence: "Backed by evidence", simulated_opinion: "Simulated opinion" } as const;
+
+/** Ranked lists come back best first, numbered 1, 2, 3... with no gaps. */
+const ranked = <T extends { rank: number }>(items: T[]) => items.every((x, i) => x.rank === i + 1);
+
+const Persona = z.object({
+  personaId: Short(60),
+  summary: Short(400),
+  firstReaction: Short(600),
+  finalStance: z.enum(["strong_yes", "yes", "neutral", "no", "strong_no"]),
+  finalPosition: Short(600),
+  quote: Short(400),
+  objections: z.array(Short(200)).max(8),
+});
+
+const Theme = z.object({
+  rank: z.number().int().min(1),
+  label: Short(120),
+  detail: Short(600),
+  /** Share of personas who raised it, 0 to 1. */
+  frequency: z.number().min(0).max(1),
+  severity: Level,
+  evidenceIds: Cites,
+  basis: Basis,
+});
+
+export const ResearchResultSchema = z.object({
+  /** One sentence. */
+  verdict: Short(300).refine((v) => (v.match(/[.!?](\s|$)/g) ?? []).length <= 1, "The verdict must be one sentence"),
+  confidence: z.object({ level: Level, reasons: z.array(Short(300)).min(1).max(5), evidenceIds: Cites, basis: Basis }),
+  scores: z.array(z.object({
+    kind: z.enum(["option", "segment"]),
+    label: Short(300),
+    /** 0 to 100. */
+    score: z.number().min(0).max(100),
+    /** How many personas scored it. */
+    n: z.number().int().min(0),
+  })).min(1).max(20),
+  personaReactions: z.array(Persona).min(1).max(50),
+  themes: z.array(Theme).max(15).refine(ranked, "Themes must be ranked 1, 2, 3..."),
+  objections: z.array(Theme).max(15).refine(ranked, "Objections must be ranked 1, 2, 3..."),
+  segments: z.object({
+    best: z.array(z.object({ segment: Short(120), score: z.number().min(0).max(100), why: Short(400), evidenceIds: Cites, basis: Basis })).min(1).max(5),
+    worst: z.array(z.object({ segment: Short(120), score: z.number().min(0).max(100), why: Short(400), evidenceIds: Cites, basis: Basis })).min(1).max(5),
+  }),
+  recommendations: z.array(z.object({
+    rank: z.number().int().min(1),
+    change: Short(300),
+    why: Short(600),
+    expectedImpact: Level,
+    evidenceIds: Cites,
+    basis: Basis,
+  })).min(1).max(10).refine(ranked, "Recommendations must be ranked 1, 2, 3..."),
+  suggestedTests: z.array(z.object({
+    name: Short(120),
+    method: z.enum(["landing_page", "cold_email", "ad", "call_script", "pricing_page", "survey", "interview", "other"]),
+    hypothesis: Short(400),
+    successMetric: Short(200),
+    effort: Level,
+  })).min(1).max(8),
+  /** Who sales should go after (feeds prospect search). Plain words, mapped onto search filters by the sales module. */
+  buyerProfile: z.object({
+    industries: z.array(Short(80)).max(10),
+    companySize: z.object({ minEmployees: z.number().int().min(1), maxEmployees: z.number().int().min(1).nullable(), label: Short(40) })
+      .refine((s) => s.maxEmployees === null || s.maxEmployees >= s.minEmployees, "Company size range is the wrong way round"),
+    locations: z.array(Short(80)).max(10),
+    jobTitles: z.array(Short(80)).min(1).max(15),
+    signals: z.array(z.object({ kind: z.enum(["hiring", "expanding", "website", "tech", "funding", "other"]), detail: Short(200) })).max(10),
+  }),
+  evidence: z.array(z.object({
+    id: Short(20),
+    title: Short(200),
+    url: WebLink.nullable(),
+    kind: z.enum(["web", "document", "dataset", "business_data", "simulation"]),
+    /** Filled in by the app from the evidence it gathered (engines can't set links or dates the app didn't find). */
+    publishedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    retrievedAt: z.string().max(40).nullable().optional(),
+  })).min(1).max(60),
+  /**
+   * Comparable findings for cross-model validation (optional; the app also derives them from segments, scores and
+   * objections). value is 0 to 100.
+   */
+  findings: z.array(z.object({
+    dimension: z.enum(["segment_fit", "option_score", "top_objection", "price_acceptance", "purchase_intent"]),
+    subject: Short(300),
+    value: z.number().min(0).max(100),
+    evidenceIds: Cites,
+  })).max(30).default([]),
+  runMetadata: z.object({
+    modelType: z.enum(MODEL_TYPES),
+    /** Server and super admin only: removed from what a business sees (businessView). */
+    engine: Short(40),
+    engineCommit: Short(64),
+    llmModel: Short(80),
+    personaCount: z.number().int().min(1).max(10_000),
+    rounds: z.number().int().min(1).max(100),
+    tokens: z.object({ prompt: z.number().int().min(0), completion: z.number().int().min(0), total: z.number().int().min(0) })
+      .refine((t) => t.total === t.prompt + t.completion, "Token total must add up"),
+    cost: z.object({ amountCents: z.number().int().min(0), currency: z.string().regex(/^[A-Z]{3}$/) }),
+    durationMs: z.number().int().min(0),
+  }),
+  /** The Idea test's own section. Required for an Idea test, absent for every other model. */
+  ideaTest: IdeaTestBlockSchema.optional(),
+}).superRefine((r, ctx) => {
+  const idea = r.runMetadata.modelType === "idea_test";
+  if (idea && !r.ideaTest) ctx.addIssue({ code: "custom", path: ["ideaTest"], message: "An Idea test needs its Idea test section" });
+  if (!idea && r.ideaTest) ctx.addIssue({ code: "custom", path: ["ideaTest"], message: "Only an Idea test has an Idea test section" });
+});
+
+export type ResearchResult = z.output<typeof ResearchResultSchema>;
+export type ResearchResultInput = z.input<typeof ResearchResultSchema>;
+
+/** Checks an engine's answer. Engines are outside our trust boundary, so every result is checked before it is stored. */
+export function validateResult(raw: unknown): { ok: true; result: ResearchResult } | { ok: false; issues: string[] } {
+  const r = ResearchResultSchema.safeParse(raw);
+  if (r.success) return { ok: true, result: r.data };
+  return { ok: false, issues: r.error.issues.slice(0, 10).map((i) => `${i.path.join(".") || "result"}: ${i.message}`) };
+}
+
+/**
+ * What a business sees: the same result without the engine, its commit, the LLM model or the platform's own cost
+ * (rule 4: provider names only in the super admin console; a business pays in credits, not our cost price).
+ */
+export type BusinessResult = Omit<ResearchResult, "runMetadata"> & { runMetadata: Omit<ResearchResult["runMetadata"], "engine" | "engineCommit" | "llmModel" | "cost"> };
+export function businessView(r: ResearchResult): BusinessResult {
+  const m = r.runMetadata;
+  return { ...r, runMetadata: { modelType: m.modelType, personaCount: m.personaCount, rounds: m.rounds, tokens: m.tokens, durationMs: m.durationMs } };
+}
+
+// ---------- The shared research layer: personas, evidence, the run plan and the protocol transcript ----------
+
+const Words = (max: number, len: number) => z.array(Short(len)).max(max);
+const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+/** Where a persona detail comes from: a gathered source, the business's own data, real customer words, or a person. */
+export const PersonaEvidenceSchema = z.object({
+  title: Short(300),
+  url: WebLink.nullable(),
+  publishedAt: Day.nullable(),
+  kind: z.enum(["web", "document", "dataset", "business_data", "customer_words", "added_by_person"]),
+  note: Short(300).optional(),
+});
+export type PersonaEvidence = z.output<typeof PersonaEvidenceSchema>;
+
+/** The fields of a persona a person can edit or add. Same limits for people and for the builder. */
+export const PersonaFieldsSchema = z.object({
+  segment: Short(120),
+  label: Short(120),
+  role: Short(120),
+  demographics: z.object({ ageBand: Short(40), location: Short(80), companySize: Short(40), industry: Short(80) }).strict(),
+  income: Short(80),
+  needs: Words(8, 200),
+  habits: Words(8, 200),
+  objections: Words(8, 200),
+}).strict();
+export type PersonaFields = z.output<typeof PersonaFieldsSchema>;
+export type Persona = PersonaFields & {
+  id: string; evidence: PersonaEvidence[]; origin: "built" | "edited" | "added"; status: "active" | "archived"; groundingVersion: number;
+  createdAt: Date; updatedAt: Date;
+};
+
+/**
+ * One persona as an engine receives it. key (P01, P02...) is the only id an engine sees, and the only speaker id a
+ * transcript may use for a persona; evidenceRefs point at the run's evidence (E1, E2...).
+ */
+export const PersonaRecordSchema = PersonaFieldsSchema.extend({
+  key: z.string().regex(/^P[0-9]{2,3}$/),
+  evidenceRefs: z.array(z.string().regex(/^E[0-9]{1,3}$/)).max(20),
+});
+export type PersonaRecord = z.output<typeof PersonaRecordSchema>;
+
+/** One evidence item as the engine sees it: no links, only what the item says and when. */
+export type EvidenceBrief = { ref: string; title: string; snippet: string; kind: "web" | "document" | "dataset" | "business_data"; publishedAt: string | null };
+
+/** Everything an engine needs to run the protocol for one experiment. The persona list is the approved snapshot. */
+export type RunPlan = {
+  tenantId: string;
+  modelType: ModelType;
+  brief: string;
+  audience: Audience;
+  /** As the business entered them: the panel shape, or the model's own (Idea test). panelView() gives the panel shape. */
+  inputs: ExperimentInputs;
+  focusGroup: { groups: { name: string; count: number }[]; personas: PersonaRecord[] };
+  evidence: EvidenceBrief[];
+  /** What real customers said (from the Learning module), per segment. */
+  grounding: { segment: string; phrases: { text: string; category: string; share: number }[] }[];
+  protocol: { stages: readonly ProtocolStage[]; rounds: number; interviews: number; questions: string[] };
+  /** The engine must stop at this many tokens: it is the estimate the business accepted. */
+  limits: { maxTokens: number };
+};
+
+/**
+ * What happened in each protocol stage, returned with the result. Speakers are persona keys, "critic" (adversarial
+ * review) or "moderator". The app checks it follows the protocol before the result is accepted.
+ */
+export const TranscriptSchema = z.object({
+  stages: z.array(z.object({
+    stage: z.enum(PROTOCOL),
+    entries: z.array(z.object({
+      speaker: z.string().regex(/^(P[0-9]{2,3}|critic|moderator)$/),
+      round: z.number().int().min(1).max(10).optional(),
+      text: Short(2000),
+      cites: z.array(z.string().regex(/^E[0-9]{1,3}$/)).max(10).default([]),
+    })).max(2000),
+  })).min(1).max(10),
+});
+export type Transcript = z.output<typeof TranscriptSchema>;
+export type TranscriptInput = z.input<typeof TranscriptSchema>;

@@ -6,15 +6,12 @@ import { hashToken } from "@/shared/security/crypto";
 import { sendMail } from "@/shared/mail/mailer";
 import { appUrl } from "@/shared/config";
 import { hashPassword, validateNewPassword } from "./passwords";
-import type { Role } from "./permissions";
+import { roleLabel, type Role } from "./permissions";
 
 export const INVITE_DAYS = 7;
 
 export function mailInvitation(m: { to: string; business: string; inviter: string; token: string }) {
-  return sendMail({
-    to: m.to, subject: `${m.inviter} invited you to ${m.business} on ProveAndLaunch`,
-    text: `${m.inviter} invited you to join ${m.business} on ProveAndLaunch.\n\nJoin here: ${appUrl()}/invite/${m.token}\n\nThe link works for ${INVITE_DAYS} days. If you weren’t expecting this, ignore this email.`,
-  });
+  return sendMail({ to: m.to, template: "invite", data: { inviter: m.inviter, business: m.business, url: `${appUrl()}/invite/${m.token}`, days: INVITE_DAYS } });
 }
 
 export type InvitationView = { business: string; email: string; name: string; role: Role; state: "open" | "accepted" | "revoked" | "expired" | "closed" };
@@ -52,7 +49,7 @@ export async function acceptInvitation(token: string, input: { name: string; pas
     const role = row.role as Exclude<Role, "super_admin">;
     await actAs(q, { tenantId: row.tenant_id!, userId: row.user_id!, role });
     await audit(q, { action: "team.joined", targetType: "user", targetId: row.user_id!, ip: meta.ip, userAgent: meta.userAgent,
-      metadata: { field: "Status", before: "Invited", after: "Active", label: `${name} joined as ${role === "sales" ? "Sales" : role === "owner" ? "Owner" : "CMO"}` } });
+      metadata: { field: "Status", before: "Invited", after: "Active", label: `${name} joined as ${roleLabel(role)}` } });
     await publish(q, { type: "user.joined", tenantId: row.tenant_id, payload: { userId: row.user_id!, role } });
     return { status: "ok", userId: row.user_id!, tenantId: row.tenant_id!, role };
   });

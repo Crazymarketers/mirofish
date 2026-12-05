@@ -1,0 +1,32 @@
+import type { CallOpts } from "./common";
+
+export type ProspectInput = { email: string; firstName: string; lastName: string; company: string; title?: string };
+export type OutreachActivityKind = "sent" | "opened" | "clicked" | "replied" | "bounced" | "unsubscribed" | "finished" | "paused";
+export type OutreachActivity = { at: string; kind: OutreachActivityKind; threadId?: string; sequenceId?: string };
+/** A sequence the business built in its sequencer. `firstStepId` is where new prospects start. */
+export type Sequence = { id: string; name: string; active: boolean; firstStepId: string | null };
+/**
+ * What a rep must know before a sequence starts (Rulebook 3, email): how many mailboxes send it, their daily sending
+ * limit and what's left today (null = the provider didn't say), and whether every email carries an unsubscribe link.
+ */
+export type SequenceReadiness = { mailboxes: number; dailyLimit: number | null; remainingToday: number | null; unsubscribeLink: boolean };
+
+/** Email sequences: push a prospect, enrol, pause, resume or remove them, read what happened, block an address. */
+export interface OutreachProvider {
+  listSequences(o: CallOpts): Promise<Sequence[]>;
+  sequenceReadiness(sequenceId: string, o: CallOpts): Promise<SequenceReadiness>;
+  upsertProspect(p: ProspectInput, o: CallOpts): Promise<{ externalId: string }>;
+  addToSequence(externalId: string, sequenceId: string, o: CallOpts): Promise<void>;
+  pauseProspect(externalId: string, sequenceId: string, o: CallOpts): Promise<void>;
+  resumeProspect(externalId: string, sequenceId: string, o: CallOpts): Promise<void>;
+  /** Stops the sequence for this person for good (they stay in the sequencer's records). */
+  removeProspect(externalId: string, sequenceId: string, o: CallOpts): Promise<void>;
+  /** For the polling fallback when webhooks aren't arriving. */
+  getActivity(externalId: string, since: string, o: CallOpts): Promise<OutreachActivity[]>;
+  /** Adds the address to the sequencer's own do-not-contact list, so sequences started there skip it too. */
+  blockAddress(email: string, o: CallOpts): Promise<void>;
+  /** Registers our webhook address for the events we handle. `headers` are sent back with every delivery. */
+  registerWebhook(url: string, headers: Record<string, string>, o: CallOpts): Promise<{ id: string }>;
+  /** Whether the registered webhook is delivering (false when the provider paused it after failures). */
+  webhookHealthy(id: string, o: CallOpts): Promise<boolean>;
+}

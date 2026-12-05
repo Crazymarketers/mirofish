@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { SalesShell } from "@/components/sales/SalesShell";
 import { shell } from "@/modules/business/overview";
+import * as S from "@/modules/sales";
 import { withTenant } from "@/shared/db/tenant";
 import { initials } from "@/shared/format";
 import { salesPage } from "./page-guard";
@@ -25,8 +26,11 @@ export default async function SalesLayout({ children }: { children: ReactNode })
     );
   }
   const s = await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "sales" }, (q) => shell(q, actor.tenantId!, actor.userId));
+  // New matches from saved searches: a count on "Find prospects" in the menu.
+  const unread = await S.unreadNotifications(actor);
+  const newMatches = unread.ok ? unread.data.reduce((n, x) => n + x.count, 0) : 0;
   return (
-    <SalesShell business={s.business} me={s.me} initials={initials(s.me || s.business)} role={actor.role === "owner" ? "owner" : "sales"} showSearch={SHOW_SEARCH}>
+    <SalesShell business={s.business} me={s.me} initials={initials(s.me || s.business)} role={actor.role === "owner" ? "owner" : "sales"} showSearch={SHOW_SEARCH} newMatches={newMatches} readOnly={s.readOnly}>
       {children}
     </SalesShell>
   );
