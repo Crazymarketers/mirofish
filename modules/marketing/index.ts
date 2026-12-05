@@ -60,7 +60,7 @@ const Payload = z.record(z.string(), z.unknown()).refine((p) => JSON.stringify(p
 const Id = z.string().uuid("That item no longer exists.");
 
 // ---------- Other modules: decision hooks and draft sources ----------
-type Hook = (q: Queryable, a: R.ApprovalRow & { decidedPayload: Record<string, unknown> }) => Promise<void>;
+type Hook = (q: Queryable, a: R.ApprovalRow & { decidedPayload: Record<string, unknown> }, decider: Actor) => Promise<void>;
 const hooks = new Map<ApprovalKind, Hook>();
 /**
  * Run work in another module when a kind is approved, inside the decision's transaction (so if it fails, the decision
@@ -143,7 +143,7 @@ export function decide(actor: Actor, meta: Meta, input: DecideInput) {
     await R.notify(q, tenantId, [a!.submittedBy], action, a!.id);
     if (status === "approved") {
       const hook = hooks.get(a!.kind);
-      if (hook) await hook(q, { ...a!, status: "approved", decidedBy: userId, note, editedPayload: edited, decidedPayload: edited ?? a!.payload });
+      if (hook) await hook(q, { ...a!, status: "approved", decidedBy: userId, note, editedPayload: edited, decidedPayload: edited ?? a!.payload }, actor);
     }
     return ok({ id: a!.id, status }, verb);
   });

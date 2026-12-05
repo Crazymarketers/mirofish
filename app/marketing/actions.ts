@@ -1,6 +1,8 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import * as M from "@/modules/marketing";
+import "@/modules/research"; // sends an approved buyer profile to sales
+import "@/modules/ads"; // reads ad drafts for review
 import { can, ForbiddenError } from "@/modules/identity/permissions";
 import { requireActor, requestMeta } from "@/shared/security/request-context";
 

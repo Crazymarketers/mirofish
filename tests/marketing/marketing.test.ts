@@ -203,7 +203,7 @@ describe("ad copy from the ads module (events)", () => {
   });
   it("ignores a drafter who isn't in the Marketing department", async () => {
     const draftId = randomUUID();
-    await withTenant(ctx(owner), (q) => publish(q, { type: "ad.draft_created", payload: { draftId, experimentId: null, optionLabel: "X", submittedBy: rep.userId } }));
+    await withTenant(ctx(owner), (q) => publish(q, { type: "ad.draft_created", payload: { draftId, experimentId: randomUUID(), optionLabel: "X", submittedBy: rep.userId } }));
     M.registerMarketingConsumers();
     await dispatchEvents();
     expect(ok(await M.inbox(lead)).some((x) => x.sourceRef?.id === draftId)).toBe(false);

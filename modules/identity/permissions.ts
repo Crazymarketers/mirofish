@@ -48,6 +48,8 @@ const RULES = {
   "learning.record_signal": ["owner", "marketing_lead"],
   /** Approved playbooks and buyer lists, shared with sales. */
   "playbooks.read": ["owner", "marketing_lead", "marketing_member", "sales"],
+  /** Revenue influenced by research, credits spent and return. */
+  "research.owner_summary": ["owner"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof RULES;
