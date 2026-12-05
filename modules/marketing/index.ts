@@ -282,8 +282,9 @@ async function onAdDraft(q: Queryable, e: DeliveredEvent) {
   const p = (e as DeliveredEvent<"ad.draft_created">).payload;
   if (!e.tenantId || !Id.safeParse(p.submittedBy).success) return;
   const who = await Dir.getUser(q, p.submittedBy);
-  // Only someone in this business's Marketing department can have drafted it.
-  if (!who || who.tenantId !== e.tenantId || !isMarketing(who.role) || who.status !== "active") return;
+  // Only someone in this business's Marketing department, or its owner, can have drafted it. An owner's draft still goes to
+  // a marketing lead: nobody decides their own submission.
+  if (!who || who.tenantId !== e.tenantId || !(isMarketing(who.role) || who.role === "owner") || who.status !== "active") return;
   const drafter: Actor = { userId: who.id, tenantId: e.tenantId, role: who.role as Actor["role"] };
   const copy = sources.get("ads") ? await sources.get("ads")!.load(q, p.draftId) : null;
   await submitForApproval(q, drafter, { kind: "ad_copy", title: `Ad copy · ${String(p.optionLabel ?? "").slice(0, 150) || "Draft"}`, payload: copy ?? {},

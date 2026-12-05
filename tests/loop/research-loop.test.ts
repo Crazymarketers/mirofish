@@ -243,6 +243,36 @@ describe("2. research → ads (stub)", () => {
   });
 });
 
+describe("2b. ad copy through the real approvals inbox", () => {
+  it("a member's ad draft lands in the inbox; the lead edits and approves; the ad draft takes the edited copy", async () => {
+    const member: Actor = { userId: await makeUser(t, "marketing_member"), tenantId: t, role: "marketing_member" };
+    await acceptDisclaimer(member);
+    const id = await completedExperiment();
+    const res = ok(await Research.getResults(mlead, id));
+    const opt = res.scores.filter((s) => s.kind === "option")[0];
+    const d = ok(await Ads.createDraftFromExperiment(member, meta, { experimentId: id, optionLabel: opt.label }));
+    await drain();
+    const item = ok(await Marketing.inbox(mlead)).find((x) => x.sourceRef?.id === d.draftId)!;
+    expect(item).toMatchObject({ kind: "ad_copy", experimentId: id });
+    ok(await Marketing.decide(mlead, meta, { approvalId: item.id, decision: "edit_approve", editedPayload: { headline: "Never miss a call", body: "Your AI receptionist books patients while you work." } }));
+    await drain();
+    const mine = ok(await Ads.drafts(mlead)).find((x) => x.id === d.draftId)!;
+    expect(mine).toMatchObject({ status: "approved", headline: "Never miss a call", body: "Your AI receptionist books patients while you work." });
+  });
+  it("an owner's ad draft also goes to the inbox, for a marketing lead to decide", async () => {
+    const id = await completedExperiment();
+    const res = ok(await Research.getResults(owner, id));
+    const opt = res.scores.filter((s) => s.kind === "option")[0];
+    const d = ok(await Ads.createDraftFromExperiment(owner, meta, { experimentId: id, optionLabel: opt.label }));
+    await drain();
+    const item = ok(await Marketing.inbox(mlead)).find((x) => x.sourceRef?.id === d.draftId);
+    expect(item).toBeTruthy();
+    ok(await Marketing.decide(mlead, meta, { approvalId: item!.id, decision: "reject", note: "Too vague" }));
+    await drain();
+    expect(ok(await Ads.drafts(owner)).find((x) => x.id === d.draftId)).toMatchObject({ status: "rejected", note: "Too vague" });
+  });
+});
+
 describe("3–5. sales → learning → research", () => {
   let id: string, listId: string, leads: string[], leads2: string[];
   beforeAll(async () => {
@@ -344,6 +374,11 @@ describe("3–5. sales → learning → research", () => {
   });
 
   it("real phrases are fed back to that business's personas (learning.grounding_updated), never to another business", async () => {
+    // Other test files share the event cursors and may be mid-way through the same events in their own transaction: wait for them.
+    for (let i = 0; i < 20 && !(await db("select 1 from platform.events_outbox where type = 'learning.grounding_updated' and tenant_id = $1", [t])).length; i++) {
+      await drain();
+      await new Promise((r) => setTimeout(r, 250));
+    }
     const g = await db<{ tenant_id: string; payload: { modelType: string; phrases: { text: string; category: string }[] } }>("select tenant_id, payload from platform.events_outbox where type = 'learning.grounding_updated' and tenant_id = $1", [t]);
     expect(g.length).toBeGreaterThan(0);
     expect(g[0].payload.modelType).toBe("buyer_panel");
