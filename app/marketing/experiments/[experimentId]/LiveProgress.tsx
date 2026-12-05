@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import type { Progress } from "@/modules/research";
 import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { ago } from "@/shared/format";
-import { cancelExperiment, experimentProgress, runExperiment } from "../../research/actions";
+import { cancelExperiment, experimentProgress } from "../../research/actions";
+import { PrepareAndRun } from "../PrepareAndRun";
 import { statusTag } from "../status";
 
 const POLL_MS = 5000;
@@ -20,12 +21,12 @@ const WHAT: Record<string, string> = {
 };
 
 /** Live progress. Polls every 5 seconds while the run is going (paused while the tab is hidden), then stops. */
-export function LiveProgress({ initial }: { initial: Progress }) {
+export function LiveProgress({ initial, canApprove }: { initial: Progress; canApprove: boolean }) {
   const [p, setP] = useState(initial);
   const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
   const { ask, dialog } = useConfirm();
   const active = ACTIVE.has(p.status);
+  const beforeRun = p.status === "draft" || p.status === "preparing" || p.status === "awaiting_approval";
 
   useEffect(() => {
     if (!active) return;
@@ -40,26 +41,22 @@ export function LiveProgress({ initial }: { initial: Progress }) {
     return () => { stop = true; clearInterval(t); };
   }, [active, p.id]);
 
-  const start = async () => {
-    setBusy(true);
-    const r = await runExperiment(p.id).catch(() => ({ ok: false as const, error: "That didn’t go through. Try again." }));
-    setBusy(false);
-    if (r.ok) { setP({ ...p, ...r.data, stages: p.stages.map((s) => ({ ...s, state: "next" as const })) }); setErr(""); } else setErr(r.error);
-  };
   const stop = () => ask({ title: "Stop this experiment?", description: "The run stops and can’t be resumed. You can run it again from the start later.", verb: "Stop experiment", danger: true },
     async () => { const r = await cancelExperiment(p.id).catch(() => ({ ok: false as const, error: "That didn’t go through. Try again." })); if (!r.ok) return r.error; setP({ ...p, ...r.data }); });
 
   return (
     <div className="stack s16">
       <div className="ti-h">
-        <div><span className="eyebrow">{p.modelName} model · Experiment</span><h1>{p.status === "complete" ? "Results are ready" : p.status === "failed" ? "The run couldn’t finish" : p.status === "cancelled" ? "Experiment stopped" : p.status === "draft" ? "Not started yet" : "Running your test"}</h1>
+        <div><span className="eyebrow">{p.modelName} model · Experiment</span><h1>{p.status === "complete" ? "Results are ready" : p.status === "failed" ? "The run couldn’t finish" : p.status === "cancelled" ? "Experiment stopped" : p.status === "draft" ? "Not started yet" : p.status === "preparing" ? "Building the focus group" : p.status === "awaiting_approval" ? "Waiting for approval" : "Running your test"}</h1>
           <p>{p.briefPreview}</p></div>
         <span className="row" style={{ gap: 6 }}>
           <Link className="btn" href="/marketing/experiments">All experiments</Link>
           {p.resultsReady && <Link className="btn lime" href={`/marketing/experiments/${p.id}/results`}>See results →</Link>}
-          {(p.status === "draft" || p.status === "failed" || p.status === "cancelled") && <button type="button" className="btn lime" disabled={busy} onClick={start}>{busy ? "Starting…" : p.status === "draft" ? "Run experiment" : "Run again"}</button>}
+          {(p.status === "failed" || p.status === "cancelled") && <Link className="btn lime" href="/marketing/research/new">Start a new experiment</Link>}
         </span>
       </div>
+
+      {beforeRun && <section className="panel pad"><PrepareAndRun id={p.id} status={p.status} canApprove={canApprove} /></section>}
 
       <section className="panel pad stack s16" aria-labelledby="pr-h">
         <div className="row between"><h2 className="h2" id="pr-h">Progress</h2>{statusTag(p.status, p.label)}</div>

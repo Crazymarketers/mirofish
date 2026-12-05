@@ -22,11 +22,11 @@ insert into research.engines(key, name, pinned_version) values
   ('agentsociety', 'AgentSociety 2', '2.12.0 e7186aa');
 
 -- Research limits per plan. A plan without a row uses the defaults in modules/research/limits.ts.
+-- Focus group size and discussion rounds per plan live in the shared research layer's settings (admin research settings,
+-- planCaps); the console edits both together.
 create table research.plan_limits (
   plan_key text primary key check (char_length(plan_key) between 1 and 40),
   max_experiments_month int not null check (max_experiments_month between 0 and 10000),
-  max_personas int not null check (max_personas between 5 and 200),
-  max_rounds int not null check (max_rounds between 1 and 5),
   max_ads_per_test int not null check (max_ads_per_test between 1 and 20),
   updated_by uuid references identity.users(id),
   updated_at timestamptz not null default now()

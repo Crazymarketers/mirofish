@@ -42,6 +42,8 @@ const RULES = {
   "marketing.submit": ["marketing_lead", "marketing_member"],
   /** Approve, reject with a note, or edit and approve. Nobody decides their own submission (modules/marketing). */
   "marketing.approve": ["owner", "marketing_lead"],
+  /** Edit and approve a research focus group before it runs (shared research layer). Never a marketing member. */
+  "research.approve": ["owner", "marketing_lead"],
   "marketing.budget.read": ["owner", "marketing_lead", "marketing_member"],
   "marketing.budget.set": ["owner"],
   /** Aggregated sales outcomes only, never individual calls, emails, texts or recordings. */

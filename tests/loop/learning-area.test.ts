@@ -13,6 +13,7 @@ import { dispatchEvents } from "@/shared/events/consume";
 import { publish } from "@/shared/events/outbox";
 import { withPlatform, withSystem } from "@/shared/db/tenant";
 import { PLATFORM_ACTOR, acceptDisclaimer, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
+import { runToComplete } from "../helpers/research";
 
 /**
  * The Learning area: one page for marketing and the owner, an owner card and the console's accuracy per engine, plus the
@@ -39,14 +40,13 @@ let leadsA: string[] = [];
 async function business(label: string) {
   const id = await makeTenant(`${label} ${randomUUID().slice(0, 4)}`);
   await db("insert into billing.accounts(tenant_id) values ($1)", [id]);
-  await db("insert into billing.credit_ledger(tenant_id, delta, reason) values ($1, 500, 'seed')", [id]);
+  await db("insert into billing.credit_ledger(tenant_id, delta, reason) values ($1, 5000, 'seed')", [id]);
   return id;
 }
 async function drain() { for (let i = 0; i < 20; i++) { const r = await dispatchEvents(500); if (!r.applied && !r.failed) return; } }
 async function completed(actor: Actor, modelType: string) {
   const id = ok(await Research.createExperiment(actor, meta, { ...BASE, modelType } as never)).experimentId;
-  ok(await Research.run(actor, meta, id));
-  for (let i = 0; i < 10; i++) { const r = await Research.runResearchJobs(20); if (!r.done && !r.failed) break; clock.t += 60_000; }
+  await runToComplete(actor, meta, id, clock);
   await drain();
   return id;
 }

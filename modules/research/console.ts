@@ -8,7 +8,9 @@ import { tenantNames } from "@/modules/identity/directory";
 import { researchCreditsByTenant } from "@/modules/billing/ledger";
 import { priceBook } from "@/modules/admin/console";
 import { modelsByEngine } from "./engine";
-import { allPlanLimits, DEFAULT_LIMITS, monthStart, type PlanLimits } from "./limits";
+import { allPlanLimits, monthStart, type PlanLimits } from "./limits";
+import { researchSettings } from "@/modules/admin/research-settings";
+import { writeResearchSettings } from "@/modules/admin/commands";
 import { modelName } from "./models";
 
 /**
@@ -178,8 +180,8 @@ export type PlanLimitRow = PlanLimits & { planKey: string; planName: string; isD
 export async function planLimits(actor: Actor): Promise<PlanLimitRow[]> {
   return platform(actor, async (q) => {
     const plans = (await priceBook(q)).plans;
-    const set = await allPlanLimits(q);
-    return plans.map((p) => ({ planKey: p.key, planName: p.name, ...(set.get(p.key) ?? DEFAULT_LIMITS), isDefault: !set.has(p.key) }));
+    const set = await allPlanLimits(q, plans.map((p) => p.key), await researchSettings(q));
+    return plans.map((p) => ({ planKey: p.key, planName: p.name, ...set.get(p.key)! }));
   });
 }
 
@@ -195,11 +197,15 @@ export function setPlanLimits(actor: Actor, meta: Meta, input: z.input<typeof Li
   return command(actor, async (q) => {
     const p = Limits.parse(input);
     const plan = (await priceBook(q)).plans.find((x) => x.key === p.planKey) ?? refuse("That plan doesn’t exist.");
-    const before = (await allPlanLimits(q)).get(p.planKey) ?? DEFAULT_LIMITS;
-    await q.query(`insert into research.plan_limits(plan_key, max_experiments_month, max_personas, max_rounds, max_ads_per_test, updated_by)
-      values ($1,$2,$3,$4,$5,$6) on conflict (plan_key) do update set max_experiments_month = excluded.max_experiments_month, max_personas = excluded.max_personas,
-      max_rounds = excluded.max_rounds, max_ads_per_test = excluded.max_ads_per_test, updated_by = excluded.updated_by, updated_at = now()`,
-      [p.planKey, p.maxExperimentsMonth, p.maxPersonas, p.maxRounds, p.maxAdsPerTest, actor.userId]);
+    const s = await researchSettings(q);
+    const { isDefault: _d, ...before } = (await allPlanLimits(q, [p.planKey], s)).get(p.planKey)!;
+    void _d;
+    await q.query(`insert into research.plan_limits(plan_key, max_experiments_month, max_ads_per_test, updated_by)
+      values ($1,$2,$3,$4) on conflict (plan_key) do update set max_experiments_month = excluded.max_experiments_month,
+      max_ads_per_test = excluded.max_ads_per_test, updated_by = excluded.updated_by, updated_at = now()`,
+      [p.planKey, p.maxExperimentsMonth, p.maxAdsPerTest, actor.userId]);
+    // Focus group size and rounds are the shared research layer's plan caps: saved there, in this same transaction.
+    await writeResearchSettings(q, actor, meta, { planCaps: { ...s.planCaps, [p.planKey]: { maxPersonas: p.maxPersonas, maxRounds: p.maxRounds } } });
     const after = { maxExperimentsMonth: p.maxExperimentsMonth, maxPersonas: p.maxPersonas, maxRounds: p.maxRounds, maxAdsPerTest: p.maxAdsPerTest };
     await audit(q, { action: "research.plan_limits_changed", targetType: "plan", targetId: p.planKey, ip: meta.ip, userAgent: meta.userAgent, metadata: { before, after } });
     return ok(undefined, `Research limits for ${plan.name} saved. They apply from the next experiment.`);

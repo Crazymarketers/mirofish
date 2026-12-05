@@ -102,6 +102,11 @@ export type EventPayloads = {
   "research.experiment_completed": { experimentId: string; modelType: string; confidence: "low" | "medium" | "high" };
   "research.experiment_failed": { experimentId: string };
   "research.experiment_cancelled": { experimentId: string };
+  /** Evidence gathered and personas drafted: the focus group waits for approval. */
+  "research.focus_group_proposed": { experimentId: string; personas: number };
+  "research.focus_group_approved": { experimentId: string; personas: number };
+  /** Two models disagree on an overlapping finding. */
+  "research.validation_conflict": { experimentId: string; otherExperimentId: string; dimension: string };
   /**
    * The marketing lead sent an experiment's buyer profile to sales. The profile is targeting criteria (industries, size,
    * places, job titles, signals), never personal data; the playbook seeds are the experiment's own objections and advice.

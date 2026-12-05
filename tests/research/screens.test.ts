@@ -12,6 +12,7 @@ import { ForbiddenError } from "@/modules/identity/errors";
 import type { Actor } from "@/modules/identity/permissions";
 import { dispatchEvents } from "@/shared/events/consume";
 import { withPlatform } from "@/shared/db/tenant";
+import { runToComplete } from "../helpers/research";
 import { PLATFORM_ACTOR, asOwner, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
 
 /**
@@ -38,17 +39,28 @@ async function business(label: string, plan = "growth") {
   const id = await makeTenant(`${label} ${randomUUID().slice(0, 4)}`);
   await db("update identity.tenants set plan_key = $2 where id = $1", [id, plan]);
   await db("insert into billing.accounts(tenant_id) values ($1)", [id]);
-  await db("insert into billing.credit_ledger(tenant_id, delta, reason) values ($1, 500, 'seed')", [id]);
+  await db("insert into billing.credit_ledger(tenant_id, delta, reason) values ($1, 100000, 'seed')", [id]);
   return id;
 }
 async function drain() { for (let i = 0; i < 20; i++) { const r = await dispatchEvents(500); if (!r.applied && !r.failed) return; } }
 async function runAll() {
   for (let i = 0; i < 10; i++) { const r = await Research.runResearchJobs(20); if (!r.done && !r.failed) return; clock.t += 60_000; }
 }
+/** Prepared, focus group approved, estimate accepted and queued: the way the wizard gets an experiment running. */
+async function queued(actor: Actor = lead) {
+  const id = ok(await Research.createExperiment(actor, meta, INPUT)).experimentId;
+  Research.setJobTenantsForTests([actor.tenantId!]);
+  try {
+    ok(await Research.prepare(actor, meta, id));
+    await Research.runResearchJobs(5);
+    ok(await Research.approveFocusGroup(actor, meta, id));
+    ok(await Research.run(actor, meta, id, { acceptedEstimateId: ok(await Research.estimateCost(actor, id)).estimateId }));
+  } finally { Research.setJobTenantsForTests(null); }
+  return id;
+}
 async function completed(actor: Actor = lead, input: Record<string, unknown> = INPUT) {
   const id = ok(await Research.createExperiment(actor, meta, input as never)).experimentId;
-  ok(await Research.run(actor, meta, id));
-  await runAll();
+  await runToComplete(actor, meta, id, clock, actor.role === "marketing_member" ? lead : actor);
   expect(ok(await Research.getStatus(actor, id)).status).toBe("complete");
   return id;
 }
@@ -78,6 +90,7 @@ beforeEach(async () => {
   await db("update research.jobs set status = 'done' where status = 'queued'");
   await db("update research.engines set enabled = true, disabled_reason = null");
   await asOwner("delete from research.plan_limits");
+  await asOwner("delete from admin.platform_settings where key = 'research'");
 });
 afterEach(() => { setEngineForTests(null); Research.setJobTimingForTests(null); });
 
@@ -96,7 +109,7 @@ describe("the research models", () => {
 // ---------- 403 on the server, per role ----------
 
 describe("who can reach the research workspace", () => {
-  it("owner and CMO can use every workspace function", async () => {
+  it("owner, marketing lead and marketing member can use every workspace function", async () => {
     for (const a of [owner, lead, member]) {
       const id = await completed(a);
       expect(ok(await Research.library(a, {})).some((e) => e.id === id)).toBe(true);
@@ -149,7 +162,7 @@ describe("who can reach the research console", () => {
 // ---------- One business never sees another's ----------
 
 describe("tenant isolation", () => {
-  it("a CMO in one business never sees another business's experiments, in any screen function", async () => {
+  it("a marketing lead in one business never sees another business's experiments, in any screen function", async () => {
     const theirs = await completed(otherLead);
     const mine = await completed(lead);
     expect(ok(await Research.library(lead, {})).map((e) => e.id)).not.toContain(theirs);
@@ -162,7 +175,7 @@ describe("tenant isolation", () => {
     expect(ok(await Research.library(otherLead, {})).map((e) => e.id)).not.toContain(mine);
   });
 
-  it("row-level security hides the other business's experiments even to a raw query in a CMO's transaction", async () => {
+  it("row-level security hides the other business's experiments even to a raw query in a marketing lead’s transaction", async () => {
     const theirs = await completed(otherLead);
     const { withTenant } = await import("@/shared/db/tenant");
     const seen = await withTenant({ tenantId: t, userId: lead.userId, role: "marketing_lead" }, async (q) => (await q.query("select id from research.experiments where id = $1", [theirs])).rowCount);
@@ -210,13 +223,14 @@ describe("library, compare and progress", () => {
   });
 
   it("progress lists every protocol stage and marks done, current and next", async () => {
-    const id = ok(await Research.createExperiment(lead, meta, INPUT)).experimentId;
-    ok(await Research.run(lead, meta, id));
+    const id = await queued();
     await Research.runResearchJobs(1); // start: building personas
     const p = ok(await Research.progress(lead, id));
     expect(p.stages.map((s) => s.label)).toEqual(["Building personas", "Individual evaluation", "Group discussion", "Adversarial review", "Interviews", "Synthesising"]);
-    expect(p.stages[0].state).toBe("now");
-    expect(p.stages.slice(1).every((s) => s.state === "next")).toBe(true);
+    const now = p.stages.findIndex((s) => s.state === "now");
+    expect(now).toBeGreaterThanOrEqual(0);
+    expect(p.stages.slice(0, now).every((s) => s.state === "done")).toBe(true);
+    expect(p.stages.slice(now + 1).every((s) => s.state === "next")).toBe(true);
     expect(p.resultsReady).toBe(false);
     await runAll();
     const done = ok(await Research.progress(lead, id));
@@ -280,8 +294,7 @@ describe("engines", () => {
     await asOwner("delete from admin.security_alerts where kind = 'research_failure'");
     setEngineForTests(failing());
     for (let i = 0; i < 2; i++) {
-      const id = ok(await Research.createExperiment(lead, meta, INPUT)).experimentId;
-      ok(await Research.run(lead, meta, id));
+      const id = await queued();
       await runAll();
       expect(ok(await Research.getStatus(lead, id)).status).toBe("failed");
     }
@@ -304,10 +317,12 @@ describe("plan limits", () => {
     expect((await Console.planLimits(admin)).find((p) => p.planKey === "growth")!.maxExperimentsMonth).toBe(used);
   });
 
-  it("personas, rounds and ads per Ad test are checked on the server when an experiment is saved", async () => {
+  it("ads per Ad test are checked when an experiment is saved; focus group size and rounds go to the shared layer's plan caps", async () => {
     ok(await Console.setPlanLimits(admin, meta, { planKey: "growth", maxExperimentsMonth: 1000, maxPersonas: 10, maxRounds: 2, maxAdsPerTest: 2 }));
-    expect(err(await Research.createExperiment(lead, meta, { ...INPUT, inputs: { ...INPUT.inputs, personaCount: 11 } }))).toMatch(/10 personas/);
-    expect(err(await Research.createExperiment(lead, meta, { ...INPUT, inputs: { ...INPUT.inputs, rounds: 3 } }))).toMatch(/2 discussion rounds/);
+    // The layer enforces these at approval and estimate (tests/research/layer.test.ts); the console writes them there.
+    const caps = (await db<{ value: { planCaps: Record<string, unknown> } }>("select value from admin.platform_settings where key = 'research'"))[0].value.planCaps;
+    expect(caps.growth).toEqual({ maxPersonas: 10, maxRounds: 2 });
+    expect((await db("select 1 from platform.audit_log where action = 'research.settings_changed'")).length).toBeGreaterThan(0);
     expect(err(await Research.createExperiment(lead, meta, { ...INPUT, inputs: { ...INPUT.inputs, options: ["A", "B", "C"] } }))).toMatch(/2 ads/);
     // Ads per test applies to the Ad model only.
     ok(await Research.createExperiment(lead, meta, { ...INPUT, modelType: "scenario_simulation", inputs: { ...INPUT.inputs, options: ["$49", "$99", "$149"] } }));

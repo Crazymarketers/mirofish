@@ -17,6 +17,7 @@ import * as Ledger from "@/modules/billing/ledger";
 import * as Reg from "@/modules/integrations/registry";
 import { setWebhookSecret } from "@/modules/integrations";
 import { matchAudit, type AuditFilter } from "./audit-filter";
+import { ResearchSettingsSchema, researchSettings } from "./research-settings";
 
 export type Meta = { ip: string; userAgent: string };
 export type Result = { ok: true; message: string; data?: Record<string, unknown> } | { ok: false; error: string };
@@ -491,6 +492,29 @@ export function setRoutingRule(actor: Actor, meta: Meta, input: { rule: "failove
     await log(q, meta, { action: "routing.rule_changed", reason: name, field: name, before: p.on ? "Off" : "On", after: p.on ? "On" : "Off" });
     return ok(`${name} ${p.on ? "on" : "off"}`);
   });
+}
+
+// ---------- Research settings (prepare fee, plan caps) ----------
+
+/** Changes the platform's research settings. Every change is audited with the before and after values. */
+export function setResearchSettings(actor: Actor, meta: Meta, input: Partial<z.input<typeof ResearchSettingsSchema>>) {
+  return run(actor, "plans.manage", async (q) => {
+    await writeResearchSettings(q, actor, meta, input);
+    return ok("Research settings saved");
+  });
+}
+
+/**
+ * The same change inside a caller's platform transaction (the research console saves a plan's focus group size and
+ * rounds here together with its other research limits). The caller has already checked a platform permission.
+ */
+export async function writeResearchSettings(q: Queryable, actor: Actor, meta: Meta, input: Partial<z.input<typeof ResearchSettingsSchema>>) {
+  const cur = await researchSettings(q);
+  const next = ResearchSettingsSchema.parse({ ...cur, ...input });
+  await q.query(`insert into admin.platform_settings(key, value, updated_by) values ('research', $1, $2)
+    on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`, [next, actor.userId]);
+  await log(q, meta, { action: "research.settings_changed", reason: "Research settings", field: "Research settings",
+    before: JSON.stringify(cur).slice(0, 400), after: JSON.stringify(next).slice(0, 400) });
 }
 
 // ---------- Support access ----------

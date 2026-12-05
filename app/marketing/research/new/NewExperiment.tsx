@@ -1,11 +1,10 @@
 "use client";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import type { ResearchModel } from "@/modules/research/models";
 import type { WorkspaceLimits } from "@/modules/research";
-import { num } from "@/shared/format";
-import { runExperiment, saveExperiment } from "../actions";
+import { saveExperiment } from "../actions";
+import { PrepareAndRun, type Phase } from "../../experiments/PrepareAndRun";
 
 const STEPS = ["Brief", "Audience", "Inputs", "Personas", "Cost", "Run"] as const;
 type Step = 0 | 1 | 2 | 3 | 4 | 5;
@@ -16,11 +15,10 @@ const LIMITS = { options: 6, segments: 8, questions: 8 };
 /**
  * The new experiment wizard. Steps 1–3 are checked here as the person types (blur) and again on the server when the draft
  * is saved; the draft is saved on leaving Inputs, so nothing is lost if they stop at the review steps.
- * Persona review and the credit estimate are filled in by the shared research layer when it lands; until then those steps
- * say what will happen, and never show made-up personas or prices.
+ * After that the shared research layer takes over (PrepareAndRun): build the focus group, review and approve it, see the
+ * most it will cost, run. The rail follows along: Personas while building and reviewing, Cost once approved.
  */
-export function NewExperiment({ model: start, models, limits, consentPath }: { model: ResearchModel; models: ResearchModel[]; limits: WorkspaceLimits; consentPath: string }) {
-  const router = useRouter();
+export function NewExperiment({ model: start, models, limits, consentPath, canApprove }: { model: ResearchModel; models: ResearchModel[]; limits: WorkspaceLimits; consentPath: string; canApprove: boolean }) {
   const [model, setModel] = useState(start);
   const [step, setStep] = useState<Step>(0);
   const [f, setF] = useState<Form>({ brief: "", who: "", industries: "", sizes: "", locations: "", titles: "", options: "", segments: "", questions: "",
@@ -33,6 +31,7 @@ export function NewExperiment({ model: start, models, limits, consentPath }: { m
   const set = <K extends keyof Form>(k: K, v: Form[K]) => { setF({ ...f, [k]: v }); setErr({ ...err, [k]: undefined, form: undefined }); if (id) setId(null); };
   const maxOptions = model.optionsAreAds ? Math.min(LIMITS.options, limits.maxAdsPerTest) : LIMITS.options;
   const left = Math.max(0, limits.maxExperimentsMonth - limits.usedThisMonth);
+  const onPhase = useCallback((p: Phase) => setStep(p === "cost" ? 4 : 3), []);
 
   function check(s: Step): Partial<Record<keyof Form, string>> {
     const e: Partial<Record<keyof Form, string>> = {};
@@ -75,15 +74,6 @@ export function NewExperiment({ model: start, models, limits, consentPath }: { m
     }
     setStep((step + 1) as Step);
   }
-  async function runIt() {
-    if (!id) return;
-    setBusy(true);
-    const r = await runExperiment(id).catch(() => ({ ok: false as const, error: "That didn’t go through. The experiment is saved; try running it again." }));
-    setBusy(false);
-    if (!r.ok) { setErr({ form: r.error }); setNeedsConsent("field" in r && r.field === "consent"); return; }
-    router.push(`/marketing/experiments/${id}`);
-  }
-
   const field = (k: keyof Form, label: string, help: string, el: "input" | "textarea" = "input", required = false) => (
     <div className="field">
       <label htmlFor={`f-${k}`}>{label}{required ? "" : <span className="muted"> (optional)</span>}</label>
@@ -119,7 +109,7 @@ export function NewExperiment({ model: start, models, limits, consentPath }: { m
             <b aria-hidden="true">{i < step ? "✓" : i + 1}</b>{l}{i < step && <span className="sr-only"> (done)</span>}</li>))}
       </ol>
 
-      <form className="panel pad stack s16" noValidate onSubmit={(e) => { e.preventDefault(); if (step < 5) void next(); else void runIt(); }} aria-busy={busy}>
+      <form className="panel pad stack s16" noValidate onSubmit={(e) => { e.preventDefault(); if (step < 3) void next(); }} aria-busy={busy}>
         {step === 0 && <>
           <h2 className="h2">What do you want to find out?</h2>
           <div className="opts" role="group" aria-label="Research model">{models.map((m) => (
@@ -144,38 +134,15 @@ export function NewExperiment({ model: start, models, limits, consentPath }: { m
             {number("rounds", "Discussion rounds", limits.maxRounds, `1 to ${limits.maxRounds} on your plan.`)}
           </div>
         </>}
-        {step === 3 && <>
-          <h2 className="h2">Review the panel</h2>
-          <p style={{ margin: 0 }}>A panel of <b>{f.personas}</b> simulated people, built from your audience and your own sales history:</p>
-          <ul className="small" style={{ margin: 0 }}>
-            <li>{f.who}</li>
-            {lines(f.industries).length > 0 && <li>Industries: {lines(f.industries).join(", ")}</li>}
-            {lines(f.locations).length > 0 && <li>Locations: {lines(f.locations).join(", ")}</li>}
-            {lines(f.titles).length > 0 && <li>Job titles: {lines(f.titles).join(", ")}</li>}
-          </ul>
-          <div className="notice" role="note"><span className="grow">Each persona will be shown here to edit, remove or add to before you approve the panel. Until that arrives, the panel is built when the run starts, from the audience above.</span></div>
-        </>}
-        {step === 4 && <>
-          <h2 className="h2">What it uses</h2>
-          <div className="kpis k3">
-            <div className="kpi"><span className="eyebrow">Experiments left this month</span><b className="num">{num(left)}</b><span className="delta">this one uses 1 of {num(limits.maxExperimentsMonth)}</span></div>
-            <div className="kpi"><span className="eyebrow">Panel</span><b className="num">{f.personas}</b><span className="delta">personas · {f.rounds} {f.rounds === 1 ? "round" : "rounds"}</span></div>
-            <div className="kpi"><span className="eyebrow">Credits</span><b className="num">—</b><span className="delta">estimate shown before you run, once research billing is on</span></div>
-          </div>
-        </>}
-        {step === 5 && <>
-          <h2 className="h2">Ready to run</h2>
-          <p style={{ margin: 0 }}>The test runs in the background and takes a few minutes. You can leave this page; progress and results stay in Experiments.</p>
-          <p className="small muted" style={{ margin: 0 }}>Results come from a simulated audience. Treat them as a guide to test with real customers, not a promise of what they’ll do.</p>
-        </>}
+        {step >= 3 && id && <PrepareAndRun id={id} status="draft" canApprove={canApprove} onPhase={onPhase} />}
 
         {err.form && <p className="ferr" role="alert">{err.form}{needsConsent && <> <Link href={`${consentPath}?next=${encodeURIComponent("/marketing/research/new?model=" + model.key)}`}>Read and accept the simulation notice</Link>.</>}</p>}
-        <div className="row">
+        {step < 3 && <div className="row">
           {step > 0 && <button className="btn ghost" type="button" disabled={busy} onClick={() => { setErr({}); setStep((step - 1) as Step); }}>Back</button>}
           <span className="sp" />
-          {id && step < 5 && <span className="small muted" role="status">Draft saved</span>}
-          <button className="btn lime" type="submit" disabled={busy}>{busy ? (step === 5 ? "Starting…" : "Saving…") : step === 2 ? "Save and review panel" : step === 5 ? "Run experiment" : "Continue"}</button>
-        </div>
+          <span className="small muted">{left} of {limits.maxExperimentsMonth} experiments left this month</span>
+          <button className="btn lime" type="submit" disabled={busy}>{busy ? "Saving…" : step === 2 ? "Save and build focus group" : "Continue"}</button>
+        </div>}
       </form>
       </div>
     </div>

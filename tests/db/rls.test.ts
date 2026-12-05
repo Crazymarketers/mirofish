@@ -127,7 +127,7 @@ describe("tenant isolation (row-level security)", () => {
 
   it("a business can read research engines and plan limits but never change them", async () => {
     await expect(withTenant(asA(), (q) =>
-      q.query("insert into research.plan_limits(plan_key, max_experiments_month, max_personas, max_rounds, max_ads_per_test) values ('growth', 9999, 200, 5, 20)"))).rejects.toThrow(/row-level security/);
+      q.query("insert into research.plan_limits(plan_key, max_experiments_month, max_ads_per_test) values ('growth', 9999, 20)"))).rejects.toThrow(/row-level security/);
     const upd = await withTenant(asA(), (q) => q.query("update research.engines set enabled = false"));
     expect(upd.rowCount).toBe(0);
     const read = await withTenant(asA(), (q) => q.query("select key from research.engines"));

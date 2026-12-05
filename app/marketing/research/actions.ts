@@ -14,8 +14,30 @@ export async function saveExperiment(input: Parameters<typeof Research.createExp
   revalidatePath("/marketing/experiments");
   return r;
 }
-export async function runExperiment(id: string) {
-  const r = await Research.run(await who(), await requestMeta(), id);
+/** Starts gathering evidence and drafting the focus group (the shared research layer does the work in the background). */
+export async function prepareExperiment(id: string) {
+  const r = await Research.prepare(await who(), await requestMeta(), id);
+  revalidatePath(`/marketing/experiments/${id}`);
+  return r;
+}
+export async function experimentStatus(id: string) {
+  return Research.getStatus(await who(), id);
+}
+export async function focusGroup(id: string) {
+  return Research.focusGroupFor(await who(), id);
+}
+/** Marketing lead or owner only: the research module checks research.approve. */
+export async function approveGroup(id: string) {
+  const r = await Research.approveFocusGroup(await who(), await requestMeta(), id);
+  revalidatePath(`/marketing/experiments/${id}`);
+  return r;
+}
+export async function costEstimate(id: string) {
+  return Research.estimateCost(await who(), id);
+}
+/** Runs with the estimate the person saw; if the cost has changed since, the module refuses and saves the new one. */
+export async function runExperiment(id: string, acceptedEstimateId: string) {
+  const r = await Research.run(await who(), await requestMeta(), id, { acceptedEstimateId });
   revalidatePath(`/marketing/experiments/${id}`);
   return r;
 }

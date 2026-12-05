@@ -81,6 +81,8 @@ export const USAGE_KINDS: Record<string, { label: string; unit: string; units: s
   sms: { label: "Texts", unit: "text part", units: "text parts" },
   number: { label: "Phone numbers", unit: "number month", units: "number months" },
   ai: { label: "AI summaries and drafts", unit: "request", units: "requests" },
+  research_tokens: { label: "Research runs", unit: "1,000 tokens", units: "1,000 tokens" },
+  research_prepare: { label: "Research preparation", unit: "experiment", units: "experiments" },
   other: { label: "Other", unit: "item", units: "items" },
 };
 export const usageKind = (op: string) => USAGE_KINDS[op] ?? USAGE_KINDS.other;
