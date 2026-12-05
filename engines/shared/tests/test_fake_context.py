@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 import sample_scenarios
 from engine_service.testing import fake_context
 

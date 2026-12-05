@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """A standalone mock LLM (OpenAI format) for running an engine's own tests without a real model or key.
 
 python -m engine_service.mockserver --port 8099

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Scenarios used only by the shared kit's tests. Module level so spawned child processes can import them."""
 import time
 

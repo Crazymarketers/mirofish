@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """TinyTroupe engine service (HTTP only; ProveAndLaunch never imports this)."""
 import os
 from pathlib import Path

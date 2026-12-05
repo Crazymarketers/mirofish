@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Starts a real service process with secrets in its environment (as compose does) and runs parent_environ.
 
 Used by test_child_cannot_read_parent_environ. Prints the run's JSON body.

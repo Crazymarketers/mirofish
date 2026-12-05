@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Token estimates for replies that come back without a usage block."""
 from __future__ import annotations
 

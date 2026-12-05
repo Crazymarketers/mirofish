@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Loopback, OpenAI-compatible metering gateway.
 
 Engines are pointed here instead of at the provider. It holds the real key, forwards calls (or answers as the

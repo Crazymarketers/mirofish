@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests for check_licenses.py: the pinned engines keep the licenses we confirmed on 2026-12-04."""
 import subprocess
 import sys

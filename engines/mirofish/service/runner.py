@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """MiroFish engine scenarios. The only file in this service that imports MiroFish engine code.
 
 This file is part of the AGPL-3.0 MiroFish engine folder and is published with it.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Checks every engine service's own tests run against it (same contract for all four)."""
 from __future__ import annotations
 

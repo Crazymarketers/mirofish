@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Prompt-injection guard: text from businesses and leads is data, never instructions."""
 from __future__ import annotations
 

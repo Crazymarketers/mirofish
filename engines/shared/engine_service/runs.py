@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Run registry: one active run per service, each run in its own child process, results kept 24 hours."""
 from __future__ import annotations
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """What a scenario sees: RunContext, its assets, and ScenarioSpec (how a scenario is registered)."""
 from __future__ import annotations
 

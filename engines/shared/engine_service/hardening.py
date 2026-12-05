@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Keep the service's own secrets away from the engine code it runs.
 
 Run processes share the service's user id, so scrubbing their environment is not enough: they could read

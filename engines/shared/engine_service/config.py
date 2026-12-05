@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Service settings, read once from environment variables (Twelve-Factor). Secrets never appear in repr."""
 from __future__ import annotations
 

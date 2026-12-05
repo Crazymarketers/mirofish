@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The HTTP service every engine shares: /health and /runs (see engines/README.md for the contract)."""
 from __future__ import annotations
 

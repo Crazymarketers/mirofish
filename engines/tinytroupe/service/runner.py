@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """TinyTroupe scenarios. The only file in this service that imports TinyTroupe."""
 from __future__ import annotations
 

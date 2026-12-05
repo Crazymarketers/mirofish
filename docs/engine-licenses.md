@@ -20,8 +20,20 @@ businesses or salespeople.
 Each engine folder has a `PINNED` file with the same URL, tag and commit. Moving a pin means changing that file and the
 submodule or copy, re-running that engine's tests, and updating this table.
 
-Our wrappers (`engines/<engine>/service/`) and the shared kit (`engines/shared/`) are ProveAndLaunch code. The MiroFish
-engine wrapper sits inside the AGPL folder and is published with it.
+## Our own code (decided by the owner, 2026-12-05)
+
+| Code | Licence | Files |
+|---|---|---|
+| MiroFish engine wrapper, `engines/mirofish/service/` | AGPL-3.0-only, to match the engine it sits beside | `LICENSE`, `SPDX-License-Identifier: AGPL-3.0-only` in each Python file |
+| TinyTroupe, Concordia and AgentSociety wrappers, `engines/<engine>/service/` | Apache-2.0 | `LICENSE`, `NOTICE`, `SPDX-License-Identifier: Apache-2.0` in each Python file |
+| Shared engine service kit, `engines/shared/` | Apache-2.0 | `LICENSE`, `NOTICE`, `license` in `pyproject.toml`, SPDX lines |
+| `engines/scripts/`, `engines/docker-compose.yml` and the engine CI workflow | Apache-2.0 (SPDX lines on the scripts) | |
+| Everything else: the ProveAndLaunch app | Proprietary, all rights reserved | `LICENSE.md` at the top of the repo; `"license": "UNLICENSED"` in `package.json` |
+
+The shared kit is Apache-2.0 so the same code can run in all four services: Apache-2.0 code may be combined into the
+AGPL-3.0 MiroFish engine service, and that combined service is distributed under the AGPL-3.0. The kit was not
+part of the owner's decision; Apache-2.0 matches the three Apache wrappers and is the one licence that works with
+all four services. The public repository makes the code visible, but `LICENSE.md` grants no rights to the app.
 
 ## TinyTroupe (MIT)
 

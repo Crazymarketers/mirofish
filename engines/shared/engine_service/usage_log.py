@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """JSON-line logs on stdout. Never pass prompts, completions or keys in here."""
 from __future__ import annotations
 

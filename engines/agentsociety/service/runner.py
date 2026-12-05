@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """AgentSociety (agentsociety2) scenarios. The only file in this service that imports agentsociety2."""
 from __future__ import annotations
 

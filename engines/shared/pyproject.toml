@@ -1,5 +1,6 @@
 [project]
 name = "engine-service"
+license = { text = "Apache-2.0" }
 version = "1.0.0"
 description = "ProveAndLaunch shared kit for research engine services: HTTP contract, runs, metering gateway, mock model"
 requires-python = ">=3.11"

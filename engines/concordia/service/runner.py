@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Concordia scenarios. The only file in this service that imports Concordia."""
 from __future__ import annotations
 

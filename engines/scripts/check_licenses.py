@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Check that each pinned research engine still carries the license confirmed on 2026-12-04.
 
 Usage: python -I engines/scripts/check_licenses.py [engines_dir]   (exit 0 = all good)

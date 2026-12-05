@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """MiroFish engine service (AGPL-3.0, published with engines/mirofish). HTTP only; ProveAndLaunch never imports it."""
 import os
 from pathlib import Path

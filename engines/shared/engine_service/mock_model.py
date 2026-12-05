@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Free stand-in model: short fixed replies in the OpenAI format."""
 from __future__ import annotations
 
