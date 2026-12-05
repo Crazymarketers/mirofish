@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from ..core import GOAL_WEIGHTS, overall_score, run_ad_test, split_groups
+from ..core import _num, GOAL_WEIGHTS, overall_score, run_ad_test, split_groups
 from ..inputs import AdTestInputs
 from ..prompts import fence_ad
 from .fakes import Asset, FakeAgents, FakeContext
@@ -168,3 +168,12 @@ def test_ad_text_is_fenced_as_an_ad_not_instructions():
 def test_missing_asset_fails_loudly(tmp_path):
     with pytest.raises(ValueError):
         run_ad_test(inputs(), FakeContext(assets=[]), FakeAgents())
+
+
+def test_model_scores_that_are_not_finite_become_zero():
+    assert [_num(x) for x in ("NaN", "inf", float("nan"), "-Infinity", "7", 42, None)] == [0.0, 0.0, 0.0, 0.0, 7.0, 10.0, 0.0]
+
+
+def test_result_is_strict_json(tmp_path):
+    doc = run_ad_test(inputs(), ctx(tmp_path), FakeAgents())
+    json.dumps(doc, allow_nan=False)

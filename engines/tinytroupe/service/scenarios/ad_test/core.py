@@ -16,6 +16,7 @@ Output: the EngineAdResult document read by the app's mapping (modules/research/
 from __future__ import annotations
 
 import json
+import math
 import random
 from collections import Counter, defaultdict
 from typing import Any, Protocol
@@ -54,10 +55,12 @@ def overall_score(dims: dict[str, float], goal: str) -> float:
 
 
 def _num(v: Any, hi: float = 10.0) -> float:
+    """A score from the model, clamped. NaN and infinity become 0: the engine service refuses non-strict JSON."""
     try:
-        return max(0.0, min(hi, float(v)))
+        f = float(v)
     except (TypeError, ValueError):
         return 0.0
+    return max(0.0, min(hi, f)) if math.isfinite(f) else 0.0
 
 
 def _short(v: Any, n: int) -> str:
