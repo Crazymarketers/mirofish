@@ -26,7 +26,7 @@ async function refreshOnly(ids: string[]) {
   return S.refreshSignalSearches({ max: 50 });
 }
 
-let t: string, other: string, rep: Actor, rep2: Actor, owner: Actor, cmo: Actor, otherRep: Actor;
+let t: string, other: string, rep: Actor, rep2: Actor, owner: Actor, mkt: Actor, otherRep: Actor;
 const BOOKKEEPERS = { industry: "Property management" as const, location: "TX", hiringFor: ["bookkeeper"] };
 
 async function business(label: string) {
@@ -47,7 +47,7 @@ beforeAll(async () => {
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   rep2 = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  mkt = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   otherRep = { userId: await makeUser(other, "sales"), tenantId: other, role: "sales" };
 });
 afterEach(() => setMockProspectsDown(false));
@@ -56,11 +56,11 @@ beforeEach(async () => { await db("delete from sales.saved_searches where create
 
 describe("permissions (checked on the server)", () => {
   it("refuses anyone without the sales workspace", async () => {
-    await expect(S.saveSignalSearch(cmo, meta, { name: "x", filters: BOOKKEEPERS })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.signalSearches(cmo)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.unreadNotifications(cmo)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.addMatchesToList(cmo, meta, { searchId: randomUUID() })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.deleteSignalSearch(cmo, meta, { searchId: randomUUID() })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.saveSignalSearch(mkt, meta, { name: "x", filters: BOOKKEEPERS })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.signalSearches(mkt)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.unreadNotifications(mkt)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.addMatchesToList(mkt, meta, { searchId: randomUUID() })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.deleteSignalSearch(mkt, meta, { searchId: randomUUID() })).rejects.toBeInstanceOf(ForbiddenError);
   });
   it("keeps a saved search private to the person who saved it, and inside its business", async () => {
     const id = await saved(rep);

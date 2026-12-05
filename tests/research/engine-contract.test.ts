@@ -4,9 +4,12 @@ import { ENGINE_FACTORIES } from "@/modules/research/engine";
 import { EngineNotFound, type EngineOptions, type ResearchEngine } from "@/modules/research/contract";
 import { fakeEngineOptions } from "../helpers/fake-engine";
 import {
-  MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, MarketInputsSchema, ReactionInputsSchema, businessView, validateResult, ResearchResultSchema, runShape,
-  type ExperimentInputs, type ModelType, type MarketInputs, type ReactionInputs,
+  MODEL_TYPES, STATUSES, PROTOCOL, AudienceSchema, InputsSchema, MarketInputsSchema, ReactionInputsSchema, businessView, validateResult, ResearchResultSchema, runShape,
+  type ExperimentInputs, type Inputs, type MarketInputs, type ModelType, type ReactionInputs, type RunPlan,
 } from "@/modules/research/types";
+import { checkTranscript } from "@/modules/research/protocol";
+import { protocolFor } from "@/modules/research/profiles";
+import { segmentsFor, spread } from "@/modules/research/personas";
 
 /**
  * Every engine adapter must turn a brief into a valid standard ResearchResult, for every research model it supports,
@@ -17,6 +20,8 @@ const audience = AudienceSchema.parse({
   industries: ["Dental clinics"], companySizes: ["11–50"], locations: ["Texas"], jobTitles: ["Practice owner", "Office manager"],
 });
 const inputs = InputsSchema.parse({ options: ["$99 a month, cancel any time", "$899 a year, two months free"], personaCount: 12, rounds: 2 });
+const BRIEF = "We sell an AI receptionist that answers missed calls for dental clinics and books appointments straight into their calendar.";
+const ENGINE_NAMES = /tinytroupe|concordia|mirofish|agentsociety|\bmock\b/i;
 const reactionInputs = ReactionInputsSchema.parse({
   announcementType: "price_rise", rounds: 3, personaCount: 30,
   stakeholders: [{ kind: "customers", label: "Existing clients", weight: "high" }, { kind: "employees", label: "Front-desk staff" }, { kind: "media", label: "Local press", weight: "low" }],
@@ -31,14 +36,33 @@ const marketInputs = MarketInputsSchema.parse({
 /** A valid input for every model, so each adapter is run through every model it supports. */
 export const SAMPLE_INPUTS: Record<ModelType, ExperimentInputs> = { buyer_panel: inputs, scenario_simulation: inputs, reaction: reactionInputs, market: marketInputs };
 const GENERIC: readonly ModelType[] = ["buyer_panel", "scenario_simulation"];
-const BRIEF = "We sell an AI receptionist that answers missed calls for dental clinics and books appointments straight into their calendar.";
-const ENGINE_NAMES = /tinytroupe|concordia|mirofish|agentsociety|\bmock\b/i;
+
+/** A run plan as the research layer builds it: approved persona records, evidence, protocol and token cap. */
+function planFor(tenantId: string, modelType: ModelType, inp: ExperimentInputs = SAMPLE_INPUTS[modelType], personas = runShape(modelType, inp).personaCount): RunPlan {
+  const groups = spread(personas, segmentsFor(audience, inp, modelType));
+  const groupOf = (i: number) => { let n = i; for (const g of groups) { if (n < g.count) return g.name; n -= g.count; } return groups[0].name; };
+  return {
+    tenantId, modelType, brief: BRIEF, audience, inputs: inp,
+    focusGroup: {
+      groups,
+      personas: Array.from({ length: personas }, (_, i) => ({
+        key: `P${String(i + 1).padStart(2, "0")}`, segment: groupOf(i), label: `Persona ${i + 1}`, role: i % 2 ? "Office manager" : "Practice owner",
+        demographics: { ageBand: "35–50", location: "Texas", companySize: "11–50", industry: "Dental clinics" }, income: "$70k–$110k a year",
+        needs: ["Fewer missed calls"], habits: ["Asks peers"], objections: ["Price"], evidenceRefs: ["E1"],
+      })),
+    },
+    evidence: [{ ref: "E1", title: "Dental practice market report", snippet: "", kind: "web", publishedAt: "2026-10-01" }, { ref: "E2", title: "Your sales history", snippet: "", kind: "business_data", publishedAt: null }],
+    grounding: [],
+    protocol: protocolFor(inp, personas, modelType),
+    limits: { maxTokens: 400_000 },
+  };
+}
 
 /** A clock the test moves by hand, so a run finishes without waiting. */
 function clock() { let t = Date.UTC(2026, 11, 4, 12); return { now: () => t, advance: (ms: number) => { t += ms; } }; }
 
 async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId: string, model: ModelType) {
-  const id = await e.createExperiment(tenantId, model, BRIEF, audience, SAMPLE_INPUTS[model]);
+  const id = await e.createExperiment(planFor(tenantId, model));
   const ref = { tenantId, experimentId: id };
   await e.run(ref);
   const seen: { status: string; percent: number }[] = [];
@@ -78,7 +102,8 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
         for (const s of seen) { expect(s.percent).toBeGreaterThanOrEqual(0); expect(s.percent).toBeLessThanOrEqual(100); }
         expect(new Set(seen.map((s) => s.status)).size).toBeGreaterThan(2);
 
-        const raw = await engine.getResults(ref);
+        const out = await engine.getResults(ref);
+        const raw = out.result;
         const v = validateResult(raw);
         expect(v.ok ? [] : v.issues).toEqual([]);
         const r = ResearchResultSchema.parse(raw);
@@ -107,6 +132,14 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
           for (const m of r.market!.markets) expect(m.reasons.length).toBeGreaterThan(0);
           expect(r.buyerProfile!.locations.length).toBeGreaterThan(0);
         }
+        // The run protocol, the same for every engine: all five stages, every persona alone first, the critic, interviews.
+        const plan = planFor(tenantId, model);
+        const t = checkTranscript(out.transcript, { personaKeys: plan.focusGroup.personas.map((p) => p.key), rounds: plan.protocol.rounds });
+        expect(t.ok ? [] : t.issues).toEqual([]);
+        // It stays under the token cap the business accepted.
+        expect(r.runMetadata.tokens.total).toBeLessThanOrEqual(plan.limits.maxTokens);
+        // Its stages are the protocol's stages.
+        for (const s of seen) if (s.status !== "complete" && s.status !== "queued") expect(PROTOCOL).toContain(s.status);
       });
     }
 
@@ -118,12 +151,14 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
     const generic = engine.modelTypes.find((m) => GENERIC.includes(m));
     it.skipIf(!generic)("scores per segment when no options are given", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, generic!, BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
+      const segIn: Inputs = InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] });
+      const p = planFor(tenantId, generic!, segIn);
+      const id = await engine.createExperiment({ ...p, focusGroup: { ...p.focusGroup, groups: [{ name: "Solo practices", count: 10 }, { name: "Groups of 3+ clinics", count: 10 }] } });
       const ref = { tenantId, experimentId: id };
       await engine.run(ref);
       c.advance(3_600_000);
       expect((await engine.getStatus(ref)).status).toBe("complete");
-      const r = ResearchResultSchema.parse(await engine.getResults(ref));
+      const r = ResearchResultSchema.parse((await engine.getResults(ref)).result);
       expect(r.scores.map((s) => s.kind)).toEqual(["segment", "segment"]);
       expect(r.scores.map((s) => s.label)).toEqual(["Solo practices", "Groups of 3+ clinics"]);
     });
@@ -139,7 +174,7 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
 
     it("refuses results before the run is complete", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, SAMPLE_INPUTS[engine.modelTypes[0]]);
+      const id = await engine.createExperiment(planFor(tenantId, engine.modelTypes[0]));
       await engine.run({ tenantId, experimentId: id });
       await expect(engine.getResults({ tenantId, experimentId: id })).rejects.toThrow();
     });
@@ -152,7 +187,7 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
 
     it("what a business sees never names the engine, its commit, the LLM model or our cost", async () => {
       const { ref } = await runToEnd(engine, c, randomUUID(), engine.modelTypes[0]);
-      const view = businessView(ResearchResultSchema.parse(await engine.getResults(ref)));
+      const view = businessView(ResearchResultSchema.parse((await engine.getResults(ref)).result));
       expect(view.runMetadata).not.toHaveProperty("engine");
       expect(view.runMetadata).not.toHaveProperty("engineCommit");
       expect(view.runMetadata).not.toHaveProperty("llmModel");
@@ -170,7 +205,7 @@ describe("ResearchResult validation", () => {
     const c = clock();
     const e = ENGINE_FACTORIES.mock({ now: c.now });
     const { ref } = await runToEnd(e, c, randomUUID(), "buyer_panel");
-    return structuredClone(await e.getResults(ref)) as J;
+    return structuredClone((await e.getResults(ref)).result) as J;
   }
   const issues = (raw: unknown) => { const v = validateResult(raw); return v.ok ? [] : v.issues; };
 
@@ -210,7 +245,7 @@ describe("mock engine: Reaction and Market", () => {
     const c = clock();
     const e = ENGINE_FACTORIES.mock({ now: c.now });
     const { ref } = await runToEnd(e, c, randomUUID(), "market");
-    const r = ResearchResultSchema.parse(await e.getResults(ref));
+    const r = ResearchResultSchema.parse((await e.getResults(ref)).result);
     const bases = r.market!.markets.flatMap((m) => [...m.reasons.map((x) => x.basis), ...Object.values(m.dimensions).map((d) => d.basis), ...m.economicRisks.map((x) => x.basis)]);
     expect(new Set(bases)).toEqual(new Set(["ai_judgement"]));
     expect(r.market!.markets.every((m) => m.figures.length === 0)).toBe(true);
@@ -222,16 +257,16 @@ describe("mock engine: Reaction and Market", () => {
     const e = ENGINE_FACTORIES.mock({ now: c.now });
     const b2c = MarketInputsSchema.parse({ ...marketInputs, product: { ...marketInputs.product, sells: "b2c" } });
     const tenantId = randomUUID();
-    const id = await e.createExperiment(tenantId, "market", BRIEF, audience, b2c);
+    const id = await e.createExperiment(planFor(tenantId, "market", b2c));
     c.advance(3_600_000);
-    const r = ResearchResultSchema.parse(await e.getResults({ tenantId, experimentId: id }));
+    const r = ResearchResultSchema.parse((await e.getResults({ tenantId, experimentId: id })).result);
     expect(r.buyerProfile).toBeNull();
   });
 
   it("keeps the engine id small: seed documents are not carried in it", async () => {
     const e = ENGINE_FACTORIES.mock();
     const big = ReactionInputsSchema.parse({ ...reactionInputs, seedDocuments: [{ title: "Long", text: "x".repeat(20_000) }] });
-    const id = await e.createExperiment(randomUUID(), "reaction", BRIEF, audience, big);
+    const id = await e.createExperiment(planFor(randomUUID(), "reaction", big, 20));
     expect(id.length).toBeLessThan(4000);
   });
 });

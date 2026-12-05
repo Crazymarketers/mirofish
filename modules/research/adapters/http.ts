@@ -1,5 +1,5 @@
-import { EngineNotConfigured, EngineNotFound, type EngineContext, type EngineOptions, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
-import { STAGES, type Audience, type ExperimentInputs, type ModelType, type ResearchResultInput, type Stage } from "../types";
+import { EngineNotConfigured, EngineNotFound, type EngineOptions, type EngineOutput, type EngineRef, type EngineStatus, type ResearchEngine } from "../contract";
+import { STAGES, type ModelType, type ResearchResultInput, type RunPlan, type Stage, type TranscriptInput } from "../types";
 
 /**
  * The client for the engine services (one FastAPI service per engine; see the engine services design, "Contract
@@ -14,7 +14,6 @@ import { STAGES, type Audience, type ExperimentInputs, type ModelType, type Rese
 const TIMEOUT_MS = 10_000;
 /** A run's time budget on the engine: the module stops runs after 2 hours too. */
 export const MAX_SECONDS = 7200;
-const DEFAULT_MAX_TOKENS = 2_000_000;
 /**
  * Engine services carry a bearer token, so they are reached over https, except on this machine or on a private service
  * name with no dots (a container network, never the public internet).
@@ -29,9 +28,13 @@ export function engineUrlOk(u: string): boolean {
 
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** What a scenario returns in `result`: the research (a ResearchResult without runMetadata) and facts about the run. */
+/**
+ * What a scenario returns in `result`: the research (a ResearchResult without runMetadata), the protocol transcript
+ * (speakers are persona keys, "critic" or "moderator"), and facts about the run.
+ */
 type ScenarioAnswer = {
   research: Omit<ResearchResultInput, "runMetadata">;
+  transcript: TranscriptInput;
   meta: { model_type: string; engine_commit: string; llm_model: string; persona_count: number; rounds: number; duration_ms: number };
 };
 type RunView = {
@@ -45,8 +48,6 @@ export type HttpEngineConfig = {
   scenario: string;
   /** Env var holding the service's base URL. */
   urlEnv: string;
-  /** Last step on the way out, for model-specific checks (Market replaces figures with its own). */
-  finish?: (r: ResearchResultInput) => Promise<ResearchResultInput>;
 };
 
 export class EngineHttpError extends Error { constructor(public status: number) { super(`Research engine answered HTTP ${status}`); } }
@@ -84,18 +85,19 @@ export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): Resear
     key: cfg.key,
     modelTypes: [cfg.modelType],
 
-    async createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: ExperimentInputs, ctx: EngineContext = {}) {
-      if (modelType !== cfg.modelType) throw new Error(`Engine "${cfg.key}" doesn't run ${modelType}`);
-      const maxTokens = ctx.maxTokens ?? (Number(process.env.RESEARCH_MAX_TOKENS_DEFAULT) || DEFAULT_MAX_TOKENS);
+    async createExperiment(plan: RunPlan) {
+      if (plan.modelType !== cfg.modelType) throw new Error(`Engine "${cfg.key}" doesn't run ${plan.modelType}`);
+      if (!(plan.limits.maxTokens > 0)) throw new Error("No token cap for this run");
+      // The approved focus group (persona keys only, never our ids), the evidence without links, the protocol and, for
+      // Market, our public figures. The token cap is the estimate the business accepted.
       const { data } = await call<{ run_id?: unknown }>("POST", "/runs", null, {
-        tenant_id: tenantId, scenario: cfg.scenario, start: false,
+        tenant_id: plan.tenantId, scenario: cfg.scenario, start: false,
         inputs: {
-          brief, audience, inputs,
-          ...(ctx.figures ? { figures: ctx.figures } : {}),
-          ...(ctx.yearlyUsd !== undefined ? { yearlyUsd: ctx.yearlyUsd } : {}),
-          ...(ctx.affordability ? { affordability: ctx.affordability } : {}),
+          brief: plan.brief, audience: plan.audience, inputs: plan.inputs,
+          focus_group: plan.focusGroup, evidence: plan.evidence, grounding: plan.grounding, protocol: plan.protocol,
+          ...(plan.market ? { market: plan.market } : {}),
         },
-        limits: { max_tokens: maxTokens, max_seconds: MAX_SECONDS },
+        limits: { max_tokens: plan.limits.maxTokens, max_seconds: MAX_SECONDS },
       });
       const id = data?.run_id;
       if (typeof id !== "string" || !RUN_ID.test(id)) throw new Error("The research engine didn't return a run id");
@@ -112,7 +114,7 @@ export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): Resear
       return statusOf(data);
     },
 
-    async getResults(ref) {
+    async getResults(ref): Promise<EngineOutput> {
       const { data } = await call<RunView>("GET", runPath(ref), ref.tenantId);
       const s = statusOf(data);
       if (s.status !== "complete") throw new Error("The run hasn't finished yet");
@@ -124,7 +126,7 @@ export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): Resear
       if (a.meta.model_type !== cfg.modelType) throw new Error("The research engine returned another model's result");
       let r: ResearchResultInput = {
         ...a.research,
-        // Engines don't browse: a link they supply could point anywhere, so it is dropped. Our own sources are added after.
+        // Engines don't browse: a link they supply could point anywhere, so it is dropped. The module lists our own sources.
         evidence: Array.isArray(a.research.evidence) ? a.research.evidence.map((e) => ({ ...e, url: null })) : a.research.evidence,
         runMetadata: {
           modelType: cfg.modelType,
@@ -142,7 +144,8 @@ export function httpEngine(cfg: HttpEngineConfig, o: EngineOptions = {}): Resear
       if (data!.status === "stopped" && r.confidence) {
         r = { ...r, confidence: { level: "low", reasons: [...(r.confidence.reasons ?? []).slice(0, 4), "The run hit its budget and stopped early, so this result is partial."] } };
       }
-      return cfg.finish ? cfg.finish(r) : r;
+      // The transcript is checked against the protocol by the module; a missing one fails that check.
+      return { result: r, transcript: (a.transcript ?? { stages: [] }) as TranscriptInput };
     },
 
     async cancel(ref) {

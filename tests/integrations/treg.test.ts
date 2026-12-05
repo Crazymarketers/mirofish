@@ -224,3 +224,30 @@ describe("when Treg refuses", () => {
     await expect(p).rejects.toMatchObject({ kind: "timeout" });
   });
 });
+
+describe("evidence for research runs (market web search and academic papers)", () => {
+  const WEB = { output: { results: [
+    { title: "US dental practice market 2026", url: "https://market.example/dental", snippet: "Market size and growth", published_date: "2026-09-01" },
+    { title: "No link at all" }, { title: "Bad link", url: "javascript:alert(1)" },
+  ] }, _treg: { charged_micro: 1000 } };
+  const PAPERS = { output: { results: [{ name: "Patient no-shows and call handling", link: "https://papers.example/1", abstract: "<p>We study</p> missed calls", publication_date: "2025-03-14" }] } };
+
+  it("reads web results and papers as dated rows with links, dropping rows without a safe link", () => {
+    expect(readResearch("web", WEB)).toEqual([{ kind: "web", title: "US dental practice market 2026", url: "https://market.example/dental", at: "2026-09-01", value: null, snippet: "Market size and growth" }]);
+    const p = readResearch("papers", PAPERS);
+    expect(p).toHaveLength(1);
+    expect(p[0]).toMatchObject({ kind: "papers", title: "Patient no-shows and call handling", url: "https://papers.example/1", at: "2025-03-14" });
+    expect(p[0].snippet).not.toMatch(/<p>/);
+  });
+
+  it("asks Treg's routed web and paper search with a capped query, never the full brief", async () => {
+    script = [ok(WEB, 1000), ok(PAPERS, 990)];
+    const long = "dental clinics missed calls market size ".repeat(10);
+    await adapter().research!({ kind: "web", query: long }, { signal: sig() });
+    await adapter().research!({ kind: "papers", query: "missed calls dental" }, { signal: sig() });
+    expect(calls.map((c) => c.url.replace(/^https:\/\/[^/]+/, ""))).toEqual(["/call/treg.web.search", "/call/treg.web.search.publications"]);
+    expect((calls[0].body!.q as string).length).toBeLessThanOrEqual(120);
+    expect(calls[1].body).toEqual({ q: "missed calls dental", limit: 8 });
+    expect(await adapter().research!({ kind: "web", query: "x" }, { signal: sig() })).toEqual({ value: [], units: 0 });
+  });
+});

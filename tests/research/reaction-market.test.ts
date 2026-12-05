@@ -6,10 +6,12 @@ import { mockEngine } from "@/modules/research/adapters/mock";
 import { mirofishEngine } from "@/modules/research/adapters/mirofish";
 import { agentsocietyEngine } from "@/modules/research/adapters/agentsociety";
 import { setFiguresFetchForTests } from "@/modules/research/figures";
+import { setEvidenceSourcesForTests } from "@/modules/research/evidence";
+import { PUBLIC_FIGURES_SOURCE } from "@/modules/research/reaction-market";
 import { ForbiddenError } from "@/modules/identity/errors";
 import type { Actor } from "@/modules/identity/permissions";
 import { withPlatform, withTenant } from "@/shared/db/tenant";
-import { PLATFORM_ACTOR, makeTenant, makeUser } from "../helpers/fixtures";
+import { PLATFORM_ACTOR, acceptDisclaimer, makeTenant, makeUser } from "../helpers/fixtures";
 import { fakeEngineOptions } from "../helpers/fake-engine";
 
 const meta = { ip: "203.0.113.9", userAgent: "vitest" };
@@ -56,14 +58,19 @@ function worldBank() {
   return { f, urls };
 }
 
-let acme: string, beta: string, owner: Actor, cmo: Actor, rep: Actor, betaOwner: Actor;
+let acme: string, beta: string, owner: Actor, lead: Actor, rep: Actor, betaOwner: Actor;
+const mine: string[] = [];
 let clock: { t: number };
 const ENV = ["RESEARCH_MIROFISH_URL", "RESEARCH_AGENTSOCIETY_URL", "ENGINE_SERVICE_TOKEN", "RESEARCH_REACTION_LIVE"] as const;
 const saved: Record<string, string | undefined> = {};
 
 async function business(label: string) {
   const id = await makeTenant(`${label} ${randomUUID().slice(0, 4)}`);
+  mine.push(id);
   await db("insert into billing.accounts(tenant_id) values ($1)", [id]);
+  await db("insert into billing.credit_ledger(tenant_id, delta, reason, kind) values ($1, 1000000, 'Test credits', 'opening')", [id]);
+  // Reaction needs at least 20 people and 3 rounds: the enterprise plan allows 200 and 5.
+  await db("update identity.tenants set plan_key = 'enterprise' where id = $1", [id]);
   return id;
 }
 async function finishAll() {
@@ -73,9 +80,21 @@ async function finishAll() {
     clock.t += 600_000;
   }
 }
-async function runToEnd(actor: Actor, input: Record<string, unknown>) {
+/** Created, prepared (evidence and personas) and the focus group approved: ready to run. */
+async function approved(actor: Actor, input: Record<string, unknown>) {
   const id = ok(await Research.createExperiment(actor, meta, input as never)).experimentId;
-  ok(await Research.run(actor, meta, id));
+  ok(await Research.prepare(actor, meta, id));
+  await finishAll();
+  ok(await Research.approveFocusGroup(owner, meta, id));
+  return id;
+}
+async function startRun(actor: Actor, id: string) {
+  const est = ok(await Research.estimateCost(actor, id));
+  ok(await Research.run(actor, meta, id, { acceptedEstimateId: est.estimateId }));
+}
+async function runToEnd(actor: Actor, input: Record<string, unknown>) {
+  const id = await approved(actor, input);
+  await startRun(actor, id);
   await finishAll();
   return id;
 }
@@ -84,22 +103,27 @@ beforeAll(async () => {
   for (const k of ENV) saved[k] = process.env[k];
   acme = await business("Acme Bookkeeping");
   owner = { userId: await makeUser(acme, "owner"), tenantId: acme, role: "owner" };
-  cmo = { userId: await makeUser(acme, "cmo"), tenantId: acme, role: "cmo" };
+  lead = { userId: await makeUser(acme, "marketing_lead"), tenantId: acme, role: "marketing_lead" };
   rep = { userId: await makeUser(acme, "sales"), tenantId: acme, role: "sales" };
   beta = await business("Beta Co");
   betaOwner = { userId: await makeUser(beta, "owner"), tenantId: beta, role: "owner" };
+  await acceptDisclaimer(owner, lead, betaOwner);
   Research.setJobTimingForTests({ pollMs: 0, retryMs: 0 });
+  Research.setJobTenantsForTests(mine);
 });
 beforeEach(() => {
   clock = { t: Date.now() };
   setEngineForTests(mockEngine({ now: () => clock.t }));
   setFiguresFetchForTests(worldBank().f);
+  // No web searches in tests: the World Bank figures (faked above) are the only evidence source.
+  setEvidenceSourcesForTests([PUBLIC_FIGURES_SOURCE]);
 });
 afterEach(() => {
   setEngineForTests(null);
+  setEvidenceSourcesForTests(null);
   for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
 });
-afterAll(() => { Research.setJobTimingForTests(null); setFiguresFetchForTests(null); });
+afterAll(() => { Research.setJobTimingForTests(null); Research.setJobTenantsForTests(null); setFiguresFetchForTests(null); });
 
 describe("routing", () => {
   beforeEach(() => { setEngineForTests(null); for (const k of ENV) delete process.env[k]; });
@@ -133,9 +157,9 @@ describe("routing", () => {
 });
 
 describe("Scenario C: a price-rise announcement", () => {
-  it("produces stakeholder reactions and a timeline for the CMO", async () => {
-    const id = await runToEnd(cmo, REACTION);
-    const r = ok(await Research.getResults(cmo, id));
+  it("produces stakeholder reactions and a timeline for the marketing lead", async () => {
+    const id = await runToEnd(lead, REACTION);
+    const r = ok(await Research.getResults(lead, id));
     expect(r.reaction!.announcementType).toBe("price_rise");
     expect(r.reaction!.groups.map((g) => g.label)).toEqual(REACTION.inputs.stakeholders.map((g) => g.label));
     expect(r.reaction!.timeline).toHaveLength(5);
@@ -166,8 +190,8 @@ describe("Scenario C: a price-rise announcement", () => {
 
 describe("Scenario D: three markets compared", () => {
   it("ranks the markets with reasons on the demo engine", async () => {
-    const id = await runToEnd(cmo, MARKET);
-    const r = ok(await Research.getResults(cmo, id));
+    const id = await runToEnd(lead, MARKET);
+    const r = ok(await Research.getResults(lead, id));
     expect(r.market!.markets.map((m) => m.rank)).toEqual([1, 2, 3]);
     expect(r.market!.markets.map((m) => m.name).sort()).toEqual(["Ghana", "Kenya", "Lagos"]);
     for (const m of r.market!.markets) {
@@ -181,11 +205,15 @@ describe("Scenario D: three markets compared", () => {
     const opts = fakeEngineOptions();
     setEngineForTests(agentsocietyEngine(opts));
     const id = await runToEnd(owner, MARKET);
-    const sent = opts.fake.requests[0].body as { inputs: { figures: { countryCode: string; figures: unknown[] }[] } };
-    expect(sent.inputs.figures.map((f) => f.countryCode)).toEqual(["KE", "NG", "GH"]);
-    expect(sent.inputs.figures[0].figures.length).toBeGreaterThan(0);
+    const sent = opts.fake.requests[0].body as { inputs: { market: Research.MarketContext; evidence: { ref: string; title: string }[] } };
+    expect(sent.inputs.market.markets.map((m) => m.countryCode)).toEqual(["KE", "NG", "GH"]);
+    expect(sent.inputs.market.markets[0].figures.length).toBeGreaterThan(0);
+    // Each market points at its country's World Bank item, numbered like any other evidence.
+    const kenya = sent.inputs.market.markets[0];
+    expect(sent.inputs.evidence.find((e) => e.ref === kenya.evidenceId)!.title).toBe("World Bank, World Development Indicators: Country KE");
     const r = ok(await Research.getResults(owner, id));
     expect(r.evidence.filter((e) => e.kind === "dataset").map((e) => e.title)).toContain("World Bank, World Development Indicators: Country KE");
+    expect(r.market!.markets.find((m) => m.name === "Kenya")!.reasons.find((x) => x.basis === "figure")!.evidenceId).toBe(kenya.evidenceId);
     expect(r.market!.markets.find((m) => m.name === "Lagos")!.figures.every((f) => f.countryLevel)).toBe(true);
     expect(r.market!.markets.flatMap((m) => m.reasons).some((x) => x.basis === "figure")).toBe(true);
   });
@@ -232,7 +260,7 @@ describe("results are checked against what the business asked", () => {
     setEngineForTests(agentsocietyEngine(opts));
     const id = await runToEnd(owner, MARKET);
     expect(ok(await Research.getResults(owner, id)).market!.price).toEqual({ amount: 49, currency: "USD", period: "monthly", yearlyUsd: 588 });
-    expect((opts.fake.requests[0].body as { inputs: { yearlyUsd: number } }).inputs.yearlyUsd).toBe(588);
+    expect((opts.fake.requests[0].body as { inputs: { market: { yearlyUsd: number } } }).inputs.market.yearlyUsd).toBe(588);
   });
 
   it("fails a Reaction result whose groups aren't the stakeholders asked about", async () => {
@@ -252,21 +280,21 @@ describe("an engine that isn't set up", () => {
     const opts = fakeEngineOptions();
     const engine = mirofishEngine(opts);
     setEngineForTests({ ...engine, run: async () => { throw new (await import("@/modules/research/contract")).EngineNotConfigured(); } });
-    const id = ok(await Research.createExperiment(owner, meta, REACTION as never)).experimentId;
-    ok(await Research.run(owner, meta, id));
+    const id = await approved(owner, REACTION);
+    await startRun(owner, id);
     await Research.runResearchJobs(1);
     expect(ok(await Research.getStatus(owner, id)).status).toBe("failed");
   });
 
   it("fails the run straight away with a plain message, without retrying or falling back to demo data", async () => {
+    const id = await approved(owner, REACTION);
     setEngineForTests(mirofishEngine(fakeEngineOptions({ notConfigured: true })));
-    const id = ok(await Research.createExperiment(owner, meta, REACTION as never)).experimentId;
-    ok(await Research.run(owner, meta, id));
+    await startRun(owner, id);
     await Research.runResearchJobs(1);
     const s = ok(await Research.getStatus(owner, id));
     expect(s.status).toBe("failed");
     expect(s.error).toBe("The research run couldn’t finish. Try running it again.");
-    const jobs = await db<{ attempts: number; status: string }>("select attempts, status from research.jobs where experiment_id = $1", [id]);
+    const jobs = await db<{ attempts: number; status: string }>("select attempts, status from research.jobs where experiment_id = $1 and operation = 'start'", [id]);
     expect(jobs).toEqual([{ attempts: 1, status: "done" }]);
   });
 });

@@ -1,5 +1,4 @@
-import type { Audience, ExperimentInputs, ModelType, Stage, ResearchResultInput } from "./types";
-import type { CountryFigures } from "./figures";
+import type { ModelType, ResearchResultInput, RunPlan, Stage, TranscriptInput } from "./types";
 
 /**
  * The one contract every research engine adapter implements, whether it is the mock below or, later, an HTTP client for
@@ -14,16 +13,24 @@ export interface ResearchEngine {
   /** Internal engine id (mock, tinytroupe, concordia, mirofish, agentsociety). Never shown to a business. */
   readonly key: string;
   readonly modelTypes: readonly ModelType[];
-  /** Sets the experiment up on the engine and returns the engine's own id for it. Nothing runs yet. */
-  createExperiment(tenantId: string, modelType: ModelType, brief: string, audience: Audience, inputs: ExperimentInputs, ctx?: EngineContext): Promise<string>;
+  /**
+   * Sets the experiment up on the engine and returns the engine's own id for it. Nothing runs yet. The plan carries the
+   * approved focus group (persona records), the evidence, the protocol settings and the token cap (shared research layer).
+   */
+  createExperiment(plan: RunPlan): Promise<string>;
   /** Starts the run. Returns as soon as the engine has accepted it; the work happens on the engine. */
   run(ref: EngineRef): Promise<void>;
   getStatus(ref: EngineRef): Promise<EngineStatus>;
-  /** Only once getStatus says complete. The answer is checked against ResearchResultSchema before it is stored. */
-  getResults(ref: EngineRef): Promise<ResearchResultInput>;
+  /**
+   * Only once getStatus says complete. The result is checked against ResearchResultSchema and the transcript against the
+   * run protocol (protocol.ts) before anything is stored.
+   */
+  getResults(ref: EngineRef): Promise<EngineOutput>;
   /** Stops the run. Safe to call more than once, or after the run has finished. */
   cancel(ref: EngineRef): Promise<void>;
 }
+
+export type EngineOutput = { result: ResearchResultInput; transcript: TranscriptInput };
 
 /** An engine's experiment id, always with the business it belongs to. */
 export type EngineRef = { tenantId: string; experimentId: string };
@@ -31,15 +38,6 @@ export type EngineStatus =
   | { status: "queued" | Stage; percent: number }
   | { status: "complete"; percent: 100 }
   | { status: "failed"; percent: number; error: string };
-
-/** What the background job adds for a run: public figures for Market, and the token cap from the cost estimate. */
-export type EngineContext = {
-  figures?: CountryFigures[];
-  /** Market: the price in US dollars a year, and per country the yearly price as a share of GDP per person (null: unknown). */
-  yearlyUsd?: number | null;
-  affordability?: Record<string, number | null>;
-  maxTokens?: number;
-};
 
 /** The engine has no such experiment for this business. */
 export class EngineNotFound extends Error { constructor() { super("No such experiment on this engine"); } }

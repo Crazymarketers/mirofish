@@ -1,0 +1,6 @@
+import { LEARNING_LABEL } from "@/modules/learning/labels";
+
+/** The line shown wherever learning is shown: what the platform changes from real results, and what it doesn't. */
+export function LearningLabel() {
+  return <div className="notice syn" role="note"><span className="grow">{LEARNING_LABEL}</span></div>;
+}

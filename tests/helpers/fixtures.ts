@@ -13,7 +13,7 @@ export async function makeTenant(name = "Tenant " + randomUUID().slice(0, 6)) {
   });
 }
 
-export async function makeUser(tenantId: string | null, role: "super_admin" | "owner" | "cmo" | "sales", email?: string) {
+export async function makeUser(tenantId: string | null, role: import("@/modules/identity/permissions").Role, email?: string) {
   return withPlatform(PLATFORM_ACTOR, async (q) => {
     const r = await q.query<{ id: string }>(
       "insert into identity.users(tenant_id, email, name, role, password_hash, status) values ($1, $2, $3, $4, 'x', 'active') returning id",
@@ -77,7 +77,25 @@ export async function twoTenants() {
       await q.query("insert into integrations.texting_registrations(tenant_id, details_ct, updated_by) values ($1, 'x', $2)", [t, u]);
       const rx = (await q.query<{ id: string }>("insert into research.experiments(tenant_id, created_by, model_type, brief, audience) values ($1, $2, 'buyer_panel', 'A test brief that is long enough', '{}') returning id", [t, u])).rows[0].id;
       await q.query("insert into research.jobs(tenant_id, experiment_id, operation, status) values ($1, $2, 'start', 'done')", [t, rx]);
+      await q.query("insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, 1, $3)", [t, u, "0".repeat(64)]);
+      await q.query("insert into sales.playbooks(tenant_id, experiment_id, list_id, title) values ($1, $2, $3, 'Test playbook')", [t, rx, li]);
+      await q.query("insert into ads.campaign_drafts(tenant_id, experiment_id, option_label, headline, body, created_by) values ($1, $2, 'A', 'H', 'B', $3)", [t, rx, u]);
+      await q.query("insert into ads.receipts(tenant_id, event_id) values ($1, $2)", [t, Math.floor(Math.random() * 1e9)]);
+      await q.query("insert into learning.experiments(tenant_id, experiment_id, model_type) values ($1, $2, 'buyer_panel')", [t, rx]);
+      await q.query("insert into learning.signals(tenant_id, event_id, experiment_id, lead_id, kind, at) values ($1, $2, $3, $4, 'call_made', now())", [t, Math.floor(Math.random() * 1e9), rx, ld]);
+      await q.query("insert into learning.phrases(tenant_id, event_id, experiment_id, lead_id, outcome, category, phrase, at) values ($1, $2, $3, $4, 'not_now', 'timing', 'later', now())", [t, Math.floor(Math.random() * 1e9), rx, ld]);
+      await q.query("insert into learning.ad_campaigns(tenant_id, campaign_id, experiment_id, option_label) values ($1, $2, $3, 'A')", [t, randomUUID(), rx]);
+      await q.query("insert into learning.ad_results(tenant_id, event_id, campaign_id, experiment_id, impressions, clicks, conversions, period_end) values ($1, $2, $3, $4, 1, 0, 0, now())", [t, Math.floor(Math.random() * 1e9), randomUUID(), rx]);
+      await q.query("insert into learning.accuracy(tenant_id, experiment_id, model_type, dimension, label) values ($1, $2, 'buyer_panel', 'top_objection', 'waiting')", [t, rx]);
+      await q.query("insert into learning.changes(tenant_id, model_type, text) values ($1, 'buyer_panel', 'Test change')", [t]);
+      await q.query("insert into learning.grounding_state(tenant_id, model_type) values ($1, 'buyer_panel')", [t]);
+      await q.query("insert into learning.manual_signals(tenant_id, experiment_id, dimension, actual, observation, observed_at, recorded_by) values ($1, $2, 'price_accepted', '$79', 'Test observation', current_date, $3)", [t, rx, u]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
+      const ap = (await q.query<{ id: string }>("insert into marketing.approvals(tenant_id, kind, title, submitted_by) values ($1, 'ad_copy', 'Test copy', $2) returning id", [t, u])).rows[0].id;
+      await q.query("insert into marketing.approval_events(tenant_id, approval_id, actor_user_id, action) values ($1, $2, $3, 'submitted')", [t, ap, u]);
+      await q.query("insert into marketing.budgets(tenant_id, monthly_credits, updated_by) values ($1, 500, $2)", [t, u]);
+      await q.query("insert into marketing.spend(tenant_id, credits, actor_user_id) values ($1, 5, $2)", [t, u]);
+      await q.query("insert into marketing.notifications(tenant_id, user_id, kind, approval_id) values ($1, $2, 'approval_waiting', $3)", [t, u, ap]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
     await q.query("insert into privacy.opt_outs(kind, hash, masked, source) values ('email', $1, 'te•••@example.test', 'console')", [randomUUID().replace(/-/g, "").padEnd(64, "0")]);
@@ -122,4 +140,15 @@ export function oneAtATime<Q extends { query: (...a: never[]) => Promise<unknown
     try { return await q.query(...a); } finally { busy = false; }
   }) as Q["query"];
   return out;
+}
+
+/** Records that each person accepted the current AI simulation disclaimer, so research tests can create and run experiments. */
+export async function acceptDisclaimer(...people: { userId: string; tenantId: string | null }[]) {
+  const { DISCLAIMER } = await import("@/modules/disclaimer/text");
+  const { fingerprint } = await import("@/modules/disclaimer/fingerprint");
+  await withPlatform(PLATFORM_ACTOR, async (q) => {
+    for (const p of people) await q.query(
+      "insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, $3, $4) on conflict do nothing",
+      [p.tenantId, p.userId, DISCLAIMER.version, fingerprint()]);
+  });
 }

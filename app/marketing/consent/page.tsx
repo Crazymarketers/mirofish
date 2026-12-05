@@ -1,0 +1,15 @@
+import type { Metadata } from "next";
+import { ConsentScreen } from "@/components/research/ConsentScreen";
+import { can } from "@/modules/identity/permissions";
+import { requireActor } from "@/shared/security/request-context";
+import { safeNext } from "@/app/app/research/consent/next";
+
+export const metadata: Metadata = { title: "AI simulation disclaimer" };
+
+/** First-run consent for the marketing roles. Same screen and server rules as /app/research/consent; its own server check. */
+export default async function Page({ searchParams }: { searchParams: Promise<{ next?: string | string[] }> }) {
+  const next = safeNext((await searchParams).next, "/marketing");
+  const me = await requireActor("business.read_own", { signIn: "/sign-in" });
+  const actor = can(me, "research.workspace", { tenantId: me.tenantId }) ? me : null;
+  return <ConsentScreen actor={actor} next={next} self="/marketing/consent" />;
+}

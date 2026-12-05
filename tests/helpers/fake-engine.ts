@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mockEngine } from "@/modules/research/adapters/mock";
-import type { ModelType } from "@/modules/research/types";
+import { PROTOCOL, type MarketContext, type ModelType, type RunPlan } from "@/modules/research/types";
 
 /**
  * A fake engine service speaking the engine services HTTP contract (POST /runs with start:false, /start, /cancel,
@@ -10,7 +10,7 @@ import type { ModelType } from "@/modules/research/types";
 export const FAKE_TOKEN = "fake-engine-service-token-0123456789abcdef";
 export const FAKE_URL = "http://engine-service";
 
-type Run = { id: string; tenant: string; scenario: string; body: Record<string, unknown>; status: string; polls: number; result?: unknown; partial: boolean };
+type Run = { id: string; tenant: string; scenario: string; body: Record<string, unknown>; maxTokens: number; status: string; polls: number; result?: unknown; partial: boolean };
 export type FakeEngineOptions = {
   /** Answer 503 not_configured on create (the MiroFish engine without an approved Zep setup). */
   notConfigured?: boolean;
@@ -27,28 +27,31 @@ const SCENARIO_MODEL: Record<string, ModelType> = { reaction: "reaction", market
 export function fakeEngine(o: FakeEngineOptions = {}) {
   const runs = new Map<string, Run>();
   const requests: { method: string; url: string; headers: Record<string, string>; body: unknown }[] = [];
-  const phases = o.phases ?? ["building_personas", "individual_evaluation", "group_discussion", "adversarial_review", "interviews", "synthesising"];
+  const phases = o.phases ?? [...PROTOCOL];
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
   async function answer(run: Run) {
     const model = SCENARIO_MODEL[run.scenario];
     let t = 0;
     const m = mockEngine({ now: () => t, durationMs: 1 });
-    const b = run.body as { brief: string; audience: never; inputs: never; figures?: { countryCode: string; evidence: { id: string } | null }[] };
-    const id = await m.createExperiment(run.tenant, model, b.brief, b.audience, b.inputs);
+    const b = run.body as Pick<RunPlan, "brief" | "audience" | "inputs" | "evidence" | "grounding" | "protocol"> & { focus_group: RunPlan["focusGroup"]; market?: MarketContext };
+    const plan: RunPlan = { tenantId: run.tenant, modelType: model, brief: b.brief, audience: b.audience, inputs: b.inputs, focusGroup: b.focus_group, evidence: b.evidence,
+      grounding: b.grounding, protocol: b.protocol, limits: { maxTokens: run.maxTokens }, ...(b.market ? { market: b.market } : {}) };
+    const id = await m.createExperiment(plan);
     t = 10;
-    const r = structuredClone(await m.getResults({ tenantId: run.tenant, experimentId: id })) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const out = await m.getResults({ tenantId: run.tenant, experimentId: id });
+    const r = structuredClone(out.result) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
     const meta = r.runMetadata;
     delete r.runMetadata;
     // A real market scenario cites the figures it was given.
-    if (model === "market" && b.figures) {
+    if (model === "market" && b.market) {
       for (const mk of r.market.markets) {
-        const f = b.figures.find((x) => x.countryCode === mk.countryCode);
-        if (f?.evidence) mk.reasons.unshift({ text: "Internet use and income support uptake at this price.", basis: "figure", evidenceId: f.evidence.id });
+        const f = b.market.markets.find((x) => x.countryCode === mk.countryCode);
+        if (f?.evidenceId) mk.reasons.unshift({ text: "Internet use and income support uptake at this price.", basis: "figure", evidenceId: f.evidenceId });
       }
     }
     o.tamper?.(r);
-    return { research: r, meta: { model_type: model, engine_commit: "985f89f49acb", llm_model: "fake-llm-1", persona_count: meta.personaCount, rounds: meta.rounds, duration_ms: 4200 } };
+    return { research: r, transcript: out.transcript, meta: { model_type: model, engine_commit: "985f89f49acb", llm_model: "fake-llm-1", persona_count: meta.personaCount, rounds: meta.rounds, duration_ms: 4200 } };
   }
 
   const fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
@@ -63,7 +66,7 @@ export function fakeEngine(o: FakeEngineOptions = {}) {
     if (method === "POST" && url.pathname === "/runs") {
       if (o.notConfigured) return json(503, { error: "not_configured" });
       if (!SCENARIO_MODEL[body.scenario]) return json(422, { error: "unknown_scenario" });
-      const run: Run = { id: randomUUID(), tenant: body.tenant_id, scenario: body.scenario, body: body.inputs, status: body.start === false ? "created" : "queued", polls: 0, partial: false };
+      const run: Run = { id: randomUUID(), tenant: body.tenant_id, scenario: body.scenario, body: body.inputs, maxTokens: body.limits?.max_tokens ?? 0, status: body.start === false ? "created" : "queued", polls: 0, partial: false };
       runs.set(run.id, run);
       return json(202, { run_id: run.id });
     }

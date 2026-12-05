@@ -1,0 +1,76 @@
+import { MODEL_TYPES, PROTOCOL, runShape, type ExperimentInputs, type ModelType } from "./types";
+
+/**
+ * What each research model tells the shared layer about itself: how to estimate a run's work before it starts, how big
+ * a focus group it accepts, and how many discussion rounds. Model threads (Ad test, Idea test, Reaction, Market) register
+ * their own profile with registerModelProfile; the four current models use the default below.
+ *
+ * Estimates are ceilings: the engine is stopped at the estimated tokens, so a business never pays more than it accepted.
+ */
+
+/** The run as it will happen: who is in the focus group and how the protocol is set. */
+export type PlanShape = { personas: number; groups: number; rounds: number; interviews: number; questions: number; options: number; evidence: number };
+export type WorkEstimate = { llmCalls: number; tokens: number };
+export type ModelProfile = {
+  estimate: (inputs: ExperimentInputs, plan: PlanShape) => WorkEstimate;
+  /** Focus group size the model accepts. step: the size must be a multiple of it (B2B buying groups of 3, say). */
+  panel: { min: number; max: number; step?: number };
+  maxRounds: number;
+};
+
+/** Head-room on every estimate, so a normal run finishes under it. */
+export const SAFETY_MARGIN = 1.25;
+
+/**
+ * Token sizes per call (estimates; tune from real runs in the console): each persona judges each option alone, speaks
+ * once per discussion round, the critic challenges and the leaders answer, interviews take three questions each, and
+ * synthesis reads it all.
+ */
+export const TOKENS = { individual: 1800, discussion: 2500, critic: 3000, interview: 1500, synthesis: 8000, evidence: 120 } as const;
+
+export function defaultEstimate(_inputs: ExperimentInputs, p: PlanShape): WorkEstimate {
+  const options = Math.max(1, p.options);
+  const calls = {
+    individual: p.personas * options,
+    discussion: p.personas * p.rounds,
+    critic: 2 + options,
+    interview: p.interviews * Math.max(3, p.questions),
+    synthesis: 2,
+  };
+  const raw = calls.individual * TOKENS.individual + calls.discussion * TOKENS.discussion + calls.critic * TOKENS.critic
+    + calls.interview * TOKENS.interview + calls.synthesis * (TOKENS.synthesis + p.evidence * TOKENS.evidence);
+  const llmCalls = Object.values(calls).reduce((a, b) => a + b, 0);
+  return { llmCalls, tokens: Math.ceil((raw * SAFETY_MARGIN) / 1000) * 1000 };
+}
+
+export const DEFAULT_PROFILE: ModelProfile = { estimate: defaultEstimate, panel: { min: 5, max: 200 }, maxRounds: 5 };
+
+const profiles = new Map<string, ModelProfile>(MODEL_TYPES.map((m) => [m, DEFAULT_PROFILE]));
+
+export function registerModelProfile(modelType: string, p: ModelProfile): void {
+  if (!/^[a-z_]{2,40}$/.test(modelType)) throw new Error("A model type is lowercase, like buyer_panel");
+  if (p.panel.min < 1 || p.panel.max < p.panel.min || (p.panel.step ?? 1) < 1) throw new Error("Panel limits are the wrong way round");
+  profiles.set(modelType, p);
+}
+export const profileFor = (m: ModelType | string): ModelProfile => profiles.get(m) ?? DEFAULT_PROFILE;
+
+/** How many personas are interviewed: one in ten, at least one and at most five. */
+export const interviewsFor = (personas: number) => Math.min(5, Math.max(1, Math.ceil(personas / 10)));
+
+/** Discussion groups of about five. */
+export const groupsFor = (personas: number) => Math.max(1, Math.ceil(personas / 5));
+
+/** The protocol settings for a run. Rounds and questions come from the model's own inputs (runShape). */
+export const protocolFor = (inputs: ExperimentInputs, personas: number, modelType: ModelType = "buyer_panel") => {
+  const shape = runShape(modelType, inputs);
+  return { stages: PROTOCOL, rounds: shape.rounds, interviews: interviewsFor(personas), questions: shape.questions };
+};
+
+/** Why a focus group of this size can't run with this model, or null when it can. */
+export function panelProblem(m: ModelType | string, size: number): string | null {
+  const { panel } = profileFor(m);
+  if (size < panel.min) return `This research needs at least ${panel.min} personas in the focus group.`;
+  if (size > panel.max) return `This research takes up to ${panel.max} personas in the focus group.`;
+  if (panel.step && size % panel.step !== 0) return `This research needs the focus group in multiples of ${panel.step}.`;
+  return null;
+}
