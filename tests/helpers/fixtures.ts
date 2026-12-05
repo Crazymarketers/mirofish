@@ -77,6 +77,7 @@ export async function twoTenants() {
       await q.query("insert into integrations.texting_registrations(tenant_id, details_ct, updated_by) values ($1, 'x', $2)", [t, u]);
       const rx = (await q.query<{ id: string }>("insert into research.experiments(tenant_id, created_by, model_type, brief, audience) values ($1, $2, 'buyer_panel', 'A test brief that is long enough', '{}') returning id", [t, u])).rows[0].id;
       await q.query("insert into research.jobs(tenant_id, experiment_id, operation, status) values ($1, $2, 'start', 'done')", [t, rx]);
+      await q.query("insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, 1, $3)", [t, u, "0".repeat(64)]);
       await q.query("insert into sales.playbooks(tenant_id, experiment_id, list_id, title) values ($1, $2, $3, 'Test playbook')", [t, rx, li]);
       await q.query("insert into ads.campaign_drafts(tenant_id, experiment_id, option_label, headline, body, created_by) values ($1, $2, 'A', 'H', 'B', $3)", [t, rx, u]);
       await q.query("insert into ads.receipts(tenant_id, event_id) values ($1, $2)", [t, Math.floor(Math.random() * 1e9)]);
@@ -134,4 +135,15 @@ export function oneAtATime<Q extends { query: (...a: never[]) => Promise<unknown
     try { return await q.query(...a); } finally { busy = false; }
   }) as Q["query"];
   return out;
+}
+
+/** Records that each person accepted the current AI simulation disclaimer, so research tests can create and run experiments. */
+export async function acceptDisclaimer(...people: { userId: string; tenantId: string | null }[]) {
+  const { DISCLAIMER } = await import("@/modules/disclaimer/text");
+  const { fingerprint } = await import("@/modules/disclaimer/fingerprint");
+  await withPlatform(PLATFORM_ACTOR, async (q) => {
+    for (const p of people) await q.query(
+      "insert into disclaimer.acceptances(tenant_id, user_id, version, text_sha256) values ($1, $2, $3, $4) on conflict do nothing",
+      [p.tenantId, p.userId, DISCLAIMER.version, fingerprint()]);
+  });
 }
