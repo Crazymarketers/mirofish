@@ -23,7 +23,7 @@ const INPUT = {
   inputs: { options: ["$99 a month", "$899 a year"], personaCount: 10, rounds: 2 },
 };
 
-let t: string, o: string, owner: Actor, cmo: Actor, rep: Actor, otherOwner: Actor, admin: Actor;
+let t: string, o: string, owner: Actor, mlead: Actor, rep: Actor, otherOwner: Actor, admin: Actor;
 let clock: { t: number };
 
 /** The mock engine on a hand-moved clock, counting every call, so we can prove nothing runs in the request. */
@@ -70,13 +70,13 @@ async function finishAll() {
 beforeAll(async () => {
   t = await business("Research Co");
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  mlead = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   o = await business("Rival Co");
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
   // Everyone who runs research here has accepted the AI simulation disclaimer; "the disclaimer" below tests without it.
-  for (const a of [owner, cmo, otherOwner]) await accept(a);
+  for (const a of [owner, mlead, otherOwner]) await accept(a);
 });
 beforeEach(async () => {
   clock = { t: Date.now() };
@@ -104,18 +104,18 @@ describe("the AI simulation disclaimer", () => {
   });
 
   it("a person who hasn't accepted it can't create or run an experiment, and is told to accept it", async () => {
-    const newCmo: Actor = { userId: await makeUser(dTenant, "cmo"), tenantId: dTenant, role: "cmo" };
-    const r = refusal(await Research.createExperiment(newCmo, meta, INPUT));
+    const newLead: Actor = { userId: await makeUser(dTenant, "marketing_lead"), tenantId: dTenant, role: "marketing_lead" };
+    const r = refusal(await Research.createExperiment(newLead, meta, INPUT));
     expect(r).toMatchObject({ field: "consent" });
     expect(r.error).toMatch(/disclaimer/i);
     const id = await created(dOwner);
-    expect(refusal(await Research.prepare(newCmo, meta, id))).toMatchObject({ field: "consent" });
-    expect(refusal(await Research.run(newCmo, meta, id))).toMatchObject({ field: "consent" });
+    expect(refusal(await Research.prepare(newLead, meta, id))).toMatchObject({ field: "consent" });
+    expect(refusal(await Research.run(newLead, meta, id))).toMatchObject({ field: "consent" });
     expect(await db("select status from research.experiments where id = $1", [id])).toEqual([{ status: "draft" }]);
     expect(engine.calls).toEqual([]);
-    await accept(newCmo);
+    await accept(newLead);
     Research.setJobTenantsForTests([dTenant]);
-    expect((await Research.run(newCmo, meta, id, await ready(newCmo, id))).ok).toBe(true);
+    expect((await Research.run(newLead, meta, id, await ready(newLead, id))).ok).toBe(true);
   });
 
   it("asks again after the wording changes: nothing new runs until the new version is accepted", async () => {
@@ -141,8 +141,8 @@ describe("creating an experiment", () => {
     expect(ev).toEqual([{ type: "research.experiment_created", tenant_id: t, payload: { experimentId: id, modelType: "buyer_panel" } }]);
   });
 
-  it("a CMO can create one too", async () => {
-    expect(ok(await Research.getStatus(cmo, await created(cmo))).status).toBe("draft");
+  it("a marketing lead can create one too", async () => {
+    expect(ok(await Research.getStatus(mlead, await created(mlead))).status).toBe("draft");
   });
 
   it.each([
@@ -267,7 +267,7 @@ describe("running in the background", () => {
     expect(r.runMetadata).not.toHaveProperty("engine");
     expect(r.runMetadata).not.toHaveProperty("llmModel");
     expect(JSON.stringify(r)).not.toMatch(/\bmock\b|tinytroupe|concordia|mirofish|agentsociety/i);
-    expect(ok(await Research.getResults(cmo, id)).verdict).toBe(r.verdict);
+    expect(ok(await Research.getResults(mlead, id)).verdict).toBe(r.verdict);
     const ev = await db<{ type: string }>("select type from platform.events_outbox where payload->>'experimentId' = $1 order by id", [id]);
     expect(ev.map((e) => e.type)).toEqual(["research.experiment_created", "research.focus_group_proposed", "research.focus_group_approved", "research.experiment_queued",
       "research.prediction_recorded", "research.experiment_completed"]);
@@ -437,7 +437,7 @@ describe("cancelling", () => {
 
 describe("listing and the buyer profile hand-off", () => {
   it("lists the business's experiments, newest first, without briefs from elsewhere", async () => {
-    const a = await created(), b = await created(cmo);
+    const a = await created(), b = await created(mlead);
     const list = ok(await Research.listExperiments(owner));
     expect(list.slice(0, 2).map((x) => x.id)).toEqual([b, a]);
     expect(list[0]).toMatchObject({ modelType: "buyer_panel", modelName: "Buyer panel", status: "draft" });

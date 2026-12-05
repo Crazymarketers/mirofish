@@ -96,7 +96,7 @@ async function runToEnd(actor: Actor, id: string) {
 beforeAll(async () => {
   t = await business("Layer Co");
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  cmo = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   o = await business("Other Co");
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };

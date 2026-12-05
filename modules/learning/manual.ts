@@ -58,7 +58,7 @@ export async function recordManualSignal(actor: Actor, meta: Meta, input: z.inpu
   }
   const v = parsed.data;
   const tenantId = actor.tenantId!;
-  return withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" | "cmo" }, async (q): Promise<Result<{ id: string }>> => {
+  return withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" }, async (q): Promise<Result<{ id: string }>> => {
     const p = await predictionFor(q, v.experimentId);
     if (!p) return { ok: false, error: NOT_FOUND, field: "experimentId" };
     if (!(MANUAL_MODELS as readonly string[]).includes(p.modelType)) return { ok: false, error: WRONG_MODEL, field: "experimentId" };

@@ -99,7 +99,7 @@ export async function learningPage(actor: Actor, opts: { experimentId?: string }
     let selected: LearningPage["selected"] = null;
     if (pick) {
       const [pvr, ins, ch] = await Promise.all([predictionVsReality(actor, pick.experimentId), insight(actor, pick.experimentId), learnedChanges(actor, { experimentId: pick.experimentId })]);
-      const entries = await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => manualEntries(q, actor.tenantId!, pick.experimentId));
+      const entries = await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, (q) => manualEntries(q, actor.tenantId!, pick.experimentId));
       selected = {
         experimentId: pick.experimentId, name: pick.name, modelName: pick.modelName,
         rows: unwrap(pvr).map((r) => ({ dimension: r.dimension, dimensionLabel: DIMENSION_LABEL[r.dimension], predicted: r.predicted, actual: r.actual, label: r.label, labelText: LABEL_TEXT[r.label], basedOn: basedOnText(r.basedOn) })),

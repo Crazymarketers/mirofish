@@ -4,7 +4,7 @@ import { withTenant, type TenantContext } from "@/shared/db/tenant";
 import { audit } from "@/shared/security/audit";
 import { decryptConnection, encryptConnection } from "@/shared/security/crypto";
 import { publish } from "@/shared/events/outbox";
-import { assertCan, type Actor } from "@/modules/identity/permissions";
+import { assertCan, BUSINESS_ROLES, type Actor, type BusinessRole } from "@/modules/identity/permissions";
 import { getAdapter } from "./catalog";
 import { ProviderError, type FailureKind } from "./errors";
 
@@ -73,7 +73,7 @@ export async function disconnect(q: Queryable, actor: Actor, providerKey: string
 async function contextOf(q: Queryable): Promise<TenantContext> {
   const r = (await q.query<{ t: string | null; u: string | null; r: string | null }>("select app.current_tenant() t, app.current_user_id() u, app.current_role() r")).rows[0];
   if (!r?.t || !r.u) throw new ProviderError("auth", "A business's account needs a business context");
-  return { tenantId: r.t, userId: r.u, role: (r.r === "owner" || r.r === "cmo" ? r.r : "sales") };
+  return { tenantId: r.t, userId: r.u, role: ((BUSINESS_ROLES as readonly string[]).includes(r.r ?? "") ? r.r : "sales") as BusinessRole };
 }
 
 /**

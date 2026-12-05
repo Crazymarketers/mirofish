@@ -1,7 +1,7 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { assertCan, canAssignRole, type Actor, type Permission } from "@/modules/identity/permissions";
+import { assertCan, canAssignRole, type Actor, type Permission, type BusinessRole } from "@/modules/identity/permissions";
 import { withPlatform } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
@@ -189,7 +189,7 @@ export function changeOwner(actor: Actor, meta: Meta, input: { tenantId: string;
     const t = await tenant(q, p.tenantId);
     if (p.typed.trim() !== t.name) refuse(`Type “${t.name}” exactly to confirm.`);
     const u = (await Dir.getUser(q, p.newOwnerId)) ?? refuse("That person isn’t in this business any more.");
-    const next = { id: u.id, name: u.name, role: u.role as "owner" | "cmo" | "sales", tenant_id: u.tenantId, status: u.status };
+    const next = { id: u.id, name: u.name, role: u.role as BusinessRole, tenant_id: u.tenantId, status: u.status };
     // Super admins may act across businesses, so check the person is in *this* one.
     if (next.tenant_id !== t.id) refuse("That person isn’t in your business");
     const owners = await Dir.listOwners(q, t.id);

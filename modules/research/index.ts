@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assertCan, type Actor, type Permission } from "@/modules/identity/permissions";
+import { onApproved } from "@/modules/marketing";
 import { assertWritable, ReadOnlyAccount } from "@/modules/billing/standing";
 import * as Ledger from "@/modules/billing/ledger";
 import { priceBook } from "@/modules/admin/console";
@@ -91,7 +92,7 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>, perm: Per
   assertCan(actor, perm, { tenantId: actor.tenantId });
   const tenantId = actor.tenantId!;
   try {
-    return await withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => fn({ q, tenantId, userId: actor.userId, actor }));
+    return await withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" }, (q) => fn({ q, tenantId, userId: actor.userId, actor }));
   } catch (e) {
     if (e instanceof Refusal) return e.field ? { ok: false, error: e.message, field: e.field } : { ok: false, error: e.message };
     if (e instanceof z.ZodError) {
@@ -433,7 +434,7 @@ export async function run(actor: Actor, meta: Meta, experimentId: string, accept
       await L.saveEstimate(c.q, c.tenantId, e.id, est);
       refuse(`The cost has changed. This run will cost up to ${est.credits} credits. Check it and run again.`);
     }
-    // The Marketing department's budget gate plugs in here once that module lands (PR 37): marketing.checkRunBudget(q, actor,
+    // The Marketing department's budget gate plugs in here (the Marketing thread wires it): marketing.checkRunBudget(q, actor,
     // est.credits, { approvalId }); over budget → marketing.submitForApproval and stop; after the hold,
     // marketing.recordResearchSpend (negative credits on refunds). Members may run; only over-budget runs need a lead.
     if ((await Ledger.balance(c.q, c.tenantId)) < est.credits) refuse(`This run needs up to ${est.credits} credits and your business doesn’t have enough. Top up and try again.`);
@@ -498,7 +499,7 @@ const NO_BUYERS = "This experiment found no buyers to send to sales.";
 export async function sendBuyerProfile(actor: Actor, meta: Meta, experimentId: string): Promise<Result<{ experimentId: string }>> {
   assertCan(actor, "marketing.approve", { tenantId: actor.tenantId });
   try {
-    return await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" | "cmo" }, async (q) => {
+    return await withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, async (q) => {
       await sendBuyerProfileIn(q, actor, experimentId, meta);
       return ok({ experimentId }, "Buyer profile sent to sales. A draft buyer list will be ready to review shortly.");
     });
@@ -821,3 +822,9 @@ export async function runResearchJobs(max = 10): Promise<{ done: number; failed:
   }
   return { done, failed };
 }
+
+// A member's buyer profile reaches sales once a marketing lead (or the owner) approves it in the approvals inbox.
+// Runs inside the decision's transaction, as the person who decided.
+onApproved("buyer_profile", async (q, a, decider) => {
+  if (a.experimentId) await sendBuyerProfileIn(q, decider, a.experimentId);
+});

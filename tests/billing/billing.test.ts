@@ -214,8 +214,8 @@ describe("customer portal", () => {
   it("is for owners only, checked on the server", async () => {
     const b = await business("Portal Perms");
     await expect(B.openPortal(b.rep, meta)).rejects.toBeInstanceOf(ForbiddenError);
-    const cmo: Actor = { userId: await makeUser(b.t, "cmo"), tenantId: b.t, role: "cmo" };
-    await expect(B.openPortal(cmo, meta)).rejects.toBeInstanceOf(ForbiddenError);
+    const mkt: Actor = { userId: await makeUser(b.t, "marketing_lead"), tenantId: b.t, role: "marketing_lead" };
+    await expect(B.openPortal(mkt, meta)).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it("says payments aren't connected without a Stripe key", async () => {

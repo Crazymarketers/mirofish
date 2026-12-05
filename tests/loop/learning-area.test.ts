@@ -32,7 +32,7 @@ const BASE = {
 const NOTE = "Customer said it is too pricey for a clinic our size, call me back on 512 555 0142";
 
 let t: string, o: string;
-let owner: Actor, cmo: Actor, rep: Actor, otherCmo: Actor, otherOwner: Actor, admin: Actor;
+let owner: Actor, mlead: Actor, rep: Actor, otherLead: Actor, otherOwner: Actor, admin: Actor;
 let clock: { t: number };
 let panel: string, reaction: string, market: string, other: string;
 let leadsA: string[] = [];
@@ -52,9 +52,9 @@ async function completed(actor: Actor, modelType: string) {
 }
 /** Sends the buyer profile, approves the drafted list, and adds n research leads owned by `who`. */
 async function soldFrom(experimentId: string, who: Actor, n: number) {
-  ok(await Research.sendBuyerProfile(cmo.tenantId === who.tenantId ? cmo : otherCmo, meta, experimentId));
+  ok(await Research.sendBuyerProfile(mlead.tenantId === who.tenantId ? mlead : otherLead, meta, experimentId));
   await drain();
-  const lead = cmo.tenantId === who.tenantId ? cmo : otherCmo;
+  const lead = mlead.tenantId === who.tenantId ? mlead : otherLead;
   const l = ok(await Sales.pendingResearchLists(lead)).find((p) => p.experimentId === experimentId)!;
   ok(await Sales.approveResearchList(lead, meta, l.listId));
   await drain();
@@ -79,24 +79,24 @@ beforeAll(async () => {
   Research.setJobTimingForTests({ pollMs: 0, retryMs: 0 });
   t = await business("Learning Co");
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  mlead = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   o = await business("Other Learning Co");
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
-  otherCmo = { userId: await makeUser(o, "cmo"), tenantId: o, role: "cmo" };
+  otherLead = { userId: await makeUser(o, "marketing_lead"), tenantId: o, role: "marketing_lead" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
-  await acceptDisclaimer(owner, cmo, otherOwner, otherCmo);
-  panel = await completed(cmo, "buyer_panel");
-  reaction = await completed(cmo, "social_reaction");
-  market = await completed(cmo, "market_simulation");
-  other = await completed(otherCmo, "buyer_panel");
+  await acceptDisclaimer(owner, mlead, otherOwner, otherLead);
+  panel = await completed(mlead, "buyer_panel");
+  reaction = await completed(mlead, "social_reaction");
+  market = await completed(mlead, "market_simulation");
+  other = await completed(otherLead, "buyer_panel");
   leadsA = await soldFrom(panel, rep, 8);
 });
 afterAll(() => { setEngineForTests(null); Research.setJobTimingForTests(null); });
 
 describe("the Learning page", () => {
   it("lists this company's experiments with their loop stages and carries the label", async () => {
-    const p = ok(await learningPage(cmo, {}));
+    const p = ok(await learningPage(mlead, {}));
     expect(p.label).toBe(LEARNING_LABEL);
     expect(LEARNING_LABEL).toBe("ProveAndLaunch updates your company's personas and evidence from real results. It doesn't retrain the underlying AI models.");
     expect(p.label).not.toMatch(/mirofish|tinytroupe|concordia|agentsociety/i);
@@ -113,24 +113,24 @@ describe("the Learning page", () => {
   });
 
   it("an outcome tag on a call shows up in the right experiment's Learning view within one sync cycle", async () => {
-    const before = ok(await learningPage(cmo, { experimentId: panel })).selected!;
+    const before = ok(await learningPage(mlead, { experimentId: panel })).selected!;
     expect(before.insight.hidden).toBe(true);
     for (const leadId of leadsA.slice(0, 6)) ok(await Sales.logActivity(rep, meta, { leadId, kind: "call", outcome: "too_expensive", notes: NOTE }));
     // One run of the scheduled job.
     await dispatchEvents();
-    const after = ok(await learningPage(cmo, { experimentId: panel })).selected!;
+    const after = ok(await learningPage(mlead, { experimentId: panel })).selected!;
     expect(after.insight.hidden).toBe(false);
     expect(after.insight.headline).toMatch(/100% said too expensive/);
     expect(after.rows.find((r) => r.dimension === "top_objection")!.actual).toBe("Price");
     // Not in the other experiments of this company.
-    const r = ok(await learningPage(cmo, { experimentId: reaction })).selected!;
+    const r = ok(await learningPage(mlead, { experimentId: reaction })).selected!;
     expect(r.insight.leadsTagged).toBe(0);
-    const calls = ok(await learningPage(cmo, {})).sources.find((s) => s.source === "calls")!;
+    const calls = ok(await learningPage(mlead, {})).sources.find((s) => s.source === "calls")!;
     expect(calls.count).toBeGreaterThanOrEqual(0);
   });
 
   it("marketing never sees an individual call, lead, rep or note", async () => {
-    const page = JSON.stringify(ok(await learningPage(cmo, { experimentId: panel })));
+    const page = JSON.stringify(ok(await learningPage(mlead, { experimentId: panel })));
     for (const id of [...leadsA, rep.userId]) expect(page).not.toContain(id);
     expect(page).not.toContain("512 555 0142");
     expect(page).not.toContain(NOTE);
@@ -138,15 +138,15 @@ describe("the Learning page", () => {
   });
 
   it("another company never sees any of it", async () => {
-    const theirs = ok(await learningPage(otherCmo, {}));
+    const theirs = ok(await learningPage(otherLead, {}));
     expect(theirs.experiments.map((e) => e.experimentId)).not.toContain(panel);
     expect(JSON.stringify(theirs)).not.toMatch(/too expensive/i);
-    expect(err(await learningPage(otherCmo, { experimentId: panel }))).toMatch(/doesn’t exist/);
+    expect(err(await learningPage(otherLead, { experimentId: panel }))).toMatch(/doesn’t exist/);
     expect(ok(await learningPage(otherOwner, {})).changes).toEqual([]);
   });
 
   it("each prediction row has a plain label and what it rests on", async () => {
-    const s = ok(await learningPage(cmo, { experimentId: panel })).selected!;
+    const s = ok(await learningPage(mlead, { experimentId: panel })).selected!;
     expect(s.rows.map((r) => r.dimension)).toEqual(["top_objection", "best_segment", "winning_ad", "price_accepted", "best_market"]);
     const obj = s.rows[0];
     expect(obj.dimensionLabel).toBe("Top objection");
@@ -174,7 +174,7 @@ describe("manual signals", () => {
     observation: "Most sign-ups after launch chose the monthly plan; nobody asked for the yearly one.", metric: "sign-ups", value: 42, observedAt: "2026-11-30", ...over });
 
   it("a marketing lead logs a post-launch observation for a Reaction experiment: stored, audited, published without the text, scored", async () => {
-    const id = ok(await recordManualSignal(cmo, meta, good(reaction))).id;
+    const id = ok(await recordManualSignal(mlead, meta, good(reaction))).id;
     const audit = await db<{ action: string; metadata: Record<string, unknown> }>("select action, metadata from platform.audit_log where tenant_id = $1 and target_id = $2", [t, id]);
     expect(audit.map((a) => a.action)).toContain("learning.manual_signal_recorded");
     expect(JSON.stringify(audit)).not.toContain("monthly plan");
@@ -182,7 +182,7 @@ describe("manual signals", () => {
     expect(ev).toHaveLength(1);
     expect(ev[0].payload).toEqual({ experimentId: reaction, dimension: "price_accepted", metric: "sign-ups", value: 42, observedAt: "2026-11-30" });
     await dispatchEvents();
-    const s = ok(await learningPage(cmo, { experimentId: reaction })).selected!;
+    const s = ok(await learningPage(mlead, { experimentId: reaction })).selected!;
     const price = s.rows.find((r) => r.dimension === "price_accepted")!;
     expect(price.actual).toBe("$99 a month");
     expect(price.predicted).toBeTruthy();
@@ -190,33 +190,33 @@ describe("manual signals", () => {
     expect(price.basedOn).toMatch(/1 manual entry/);
     expect(s.manual.allowed).toBe(true);
     expect(s.manual.entries[0]).toMatchObject({ dimension: "price_accepted", actual: "$99 a month", value: 42 });
-    expect(ok(await learningPage(cmo, {})).sources.find((x) => x.source === "manual")!.count).toBeGreaterThanOrEqual(1);
+    expect(ok(await learningPage(mlead, {})).sources.find((x) => x.source === "manual")!.count).toBeGreaterThanOrEqual(1);
   });
 
   it("best market for a Market experiment matches the predicted best segment when they agree", async () => {
-    const predicted = ok(await learningPage(cmo, { experimentId: market })).selected!.rows.find((r) => r.dimension === "best_market")!.predicted!;
+    const predicted = ok(await learningPage(mlead, { experimentId: market })).selected!.rows.find((r) => r.dimension === "best_market")!.predicted!;
     expect(predicted).toBeTruthy();
     ok(await recordManualSignal(owner, meta, good(market, { dimension: "best_market", actual: predicted, metric: undefined, value: undefined })));
     await dispatchEvents();
-    expect(ok(await learningPage(cmo, { experimentId: market })).selected!.rows.find((r) => r.dimension === "best_market")!.label).toBe("match");
+    expect(ok(await learningPage(mlead, { experimentId: market })).selected!.rows.find((r) => r.dimension === "best_market")!.label).toBe("match");
   });
 
   it("only Reaction and Market experiments take manual signals; bad input is explained", async () => {
-    expect(err(await recordManualSignal(cmo, meta, good(panel)))).toMatch(/Social reaction and Market simulation/);
-    expect(ok(await learningPage(cmo, { experimentId: panel })).selected!.manual.allowed).toBe(false);
-    expect(err(await recordManualSignal(cmo, meta, good(reaction, { observation: "short" })))).toMatch(/at least 10/);
-    expect(err(await recordManualSignal(cmo, meta, good(reaction, { observedAt: "2999-01-01" })))).toMatch(/future/);
-    expect(err(await recordManualSignal(cmo, meta, good(reaction, { dimension: "top_objection" })))).toMatch(/price accepted or best market/i);
-    expect(err(await recordManualSignal(cmo, meta, good(other)))).toMatch(/doesn’t exist/);
-    expect(err(await recordManualSignal(otherCmo, meta, good(reaction)))).toMatch(/doesn’t exist/);
+    expect(err(await recordManualSignal(mlead, meta, good(panel)))).toMatch(/Social reaction and Market simulation/);
+    expect(ok(await learningPage(mlead, { experimentId: panel })).selected!.manual.allowed).toBe(false);
+    expect(err(await recordManualSignal(mlead, meta, good(reaction, { observation: "short" })))).toMatch(/at least 10/);
+    expect(err(await recordManualSignal(mlead, meta, good(reaction, { observedAt: "2999-01-01" })))).toMatch(/future/);
+    expect(err(await recordManualSignal(mlead, meta, good(reaction, { dimension: "top_objection" })))).toMatch(/price accepted or best market/i);
+    expect(err(await recordManualSignal(mlead, meta, good(other)))).toMatch(/doesn’t exist/);
+    expect(err(await recordManualSignal(otherLead, meta, good(reaction)))).toMatch(/doesn’t exist/);
   });
 
   it("is capped per business per hour", async () => {
     const { HOURLY_LIMIT } = await import("@/modules/learning/manual");
     const have = (await db<{ n: number }>("select count(*)::int n from learning.manual_signals where tenant_id = $1", [t]))[0].n;
     await db(`insert into learning.manual_signals(tenant_id, experiment_id, dimension, actual, observation, observed_at, recorded_by)
-      select $1, $2, 'price_accepted', '$99 a month', 'Filler entry for the limit test', current_date, $3 from generate_series(1, $4)`, [t, reaction, cmo.userId, Math.max(0, HOURLY_LIMIT - have)]);
-    expect(err(await recordManualSignal(cmo, meta, good(reaction)))).toMatch(/last hour/);
+      select $1, $2, 'price_accepted', '$99 a month', 'Filler entry for the limit test', current_date, $3 from generate_series(1, $4)`, [t, reaction, mlead.userId, Math.max(0, HOURLY_LIMIT - have)]);
+    expect(err(await recordManualSignal(mlead, meta, good(reaction)))).toMatch(/last hour/);
   });
 
   it("a salesperson can't read manual signals in the database", async () => {
@@ -233,7 +233,7 @@ describe("owner card", () => {
     expect(typeof c.revenueInfluencedCents).toBe("number");
     expect(Array.isArray(c.trend)).toBe(true);
     expect(c.label).toBe(LEARNING_LABEL);
-    await expect(ownerCard(cmo)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(ownerCard(mlead)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });
 
