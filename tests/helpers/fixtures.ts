@@ -88,6 +88,7 @@ export async function twoTenants() {
       await q.query("insert into learning.accuracy(tenant_id, experiment_id, model_type, dimension, label) values ($1, $2, 'buyer_panel', 'top_objection', 'waiting')", [t, rx]);
       await q.query("insert into learning.changes(tenant_id, model_type, text) values ($1, 'buyer_panel', 'Test change')", [t]);
       await q.query("insert into learning.grounding_state(tenant_id, model_type) values ($1, 'buyer_panel')", [t]);
+      await q.query("insert into learning.manual_signals(tenant_id, experiment_id, dimension, actual, observation, observed_at, recorded_by) values ($1, $2, 'price_accepted', '$79', 'Test observation', current_date, $3)", [t, rx, u]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);
