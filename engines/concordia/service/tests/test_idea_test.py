@@ -148,6 +148,9 @@ def test_b2b_run_end_to_end():
   assert agg["objections"][0]["label"] == "Price"
   assert len(out["personas"]) == 12 and all(p["role"] for p in out["personas"])
   assert out["meta"]["llm_model"] == "fake-model"
+  json.dumps(out, allow_nan=False)  # the engine service fails a run whose result isn't strict JSON
+  for part in ctx.partials:
+    json.dumps(part, allow_nan=False)
   assert ctx.partials and ctx.partials[-1]["stages_completed"][-1] == "interviews"  # saved once retention was done
   if os.environ.get("UPDATE_FIXTURE") == "1":
     FIXTURE.write_text(json.dumps(out, indent=1) + "\n")
