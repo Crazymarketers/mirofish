@@ -5,12 +5,12 @@ import type { ResearchModel } from "@/modules/research/models";
 import type { WorkspaceLimits } from "@/modules/research";
 import { saveExperiment } from "../actions";
 import { PrepareAndRun, type Phase } from "../../experiments/PrepareAndRun";
+import { DEFAULTS, ModelInputs, blankInputs, checkInputs, toInputs, type Inputs } from "./ModelInputs";
 
 const STEPS = ["Brief", "Audience", "Inputs", "Personas", "Cost", "Run"] as const;
 type Step = 0 | 1 | 2 | 3 | 4 | 5;
-type Form = { brief: string; who: string; industries: string; sizes: string; locations: string; titles: string; options: string; segments: string; questions: string; personas: number; rounds: number };
+type Form = { brief: string; who: string; industries: string; sizes: string; locations: string; titles: string; inputs: string };
 const lines = (s: string) => s.split(/\n|,/).map((x) => x.trim()).filter(Boolean);
-const LIMITS = { options: 6, segments: 8, questions: 8 };
 
 /**
  * The new experiment wizard. Steps 1–3 are checked here as the person types (blur) and again on the server when the draft
@@ -21,15 +21,16 @@ const LIMITS = { options: 6, segments: 8, questions: 8 };
 export function NewExperiment({ model: start, models, limits, consentPath, canApprove }: { model: ResearchModel; models: ResearchModel[]; limits: WorkspaceLimits; consentPath: string; canApprove: boolean }) {
   const [model, setModel] = useState(start);
   const [step, setStep] = useState<Step>(0);
-  const [f, setF] = useState<Form>({ brief: "", who: "", industries: "", sizes: "", locations: "", titles: "", options: "", segments: "", questions: "",
-    personas: Math.min(20, limits.maxPersonas), rounds: Math.min(2, limits.maxRounds) });
+  const [f, setF] = useState<Form>({ brief: "", who: "", industries: "", sizes: "", locations: "", titles: "", inputs: "" });
+  const fresh = (k: ResearchModel["key"]): Inputs => ({ ...blankInputs(), personas: Math.min(DEFAULTS[k].personas, limits.maxPersonas), rounds: Math.min(DEFAULTS[k].rounds, limits.maxRounds) });
+  const [inp, setInp] = useState<Inputs>(() => fresh(start.key));
+  const caps = { personas: limits.maxPersonas, rounds: limits.maxRounds, ads: Math.min(20, limits.maxAdsPerTest) };
   const [err, setErr] = useState<Partial<Record<keyof Form | "form", string>>>({});
   const [busy, setBusy] = useState(false);
   const [id, setId] = useState<string | null>(null);
   /** The person hasn't accepted the AI simulation notice yet (the research module refuses with field "consent"). */
   const [needsConsent, setNeedsConsent] = useState(false);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => { setF({ ...f, [k]: v }); setErr({ ...err, [k]: undefined, form: undefined }); if (id) setId(null); };
-  const maxOptions = model.optionsAreAds ? Math.min(LIMITS.options, limits.maxAdsPerTest) : LIMITS.options;
   const left = Math.max(0, limits.maxExperimentsMonth - limits.usedThisMonth);
   const onPhase = useCallback((p: Phase) => setStep(p === "cost" ? 4 : 3), []);
 
@@ -37,22 +38,12 @@ export function NewExperiment({ model: start, models, limits, consentPath, canAp
     const e: Partial<Record<keyof Form, string>> = {};
     if (s === 0 && f.brief.trim().length < 20) e.brief = "Describe what you want to find out in at least 20 characters.";
     if (s === 1 && f.who.trim().length < 10) e.who = "Describe who the audience is in at least 10 characters.";
-    if (s === 2) {
-      const n = lines(f.options).length;
-      if (n > maxOptions) e.options = `Up to ${maxOptions} ${model.optionsAreAds ? "ads on your plan" : "options"}.`;
-      if (model.key === "market" && n < 2) e.options = "Add at least two markets to compare.";
-      if (model.key === "idea" && n > 0 && n < 3) e.options = "Test at least three price points, or leave this empty.";
-      if (lines(f.segments).length > LIMITS.segments) e.segments = `Up to ${LIMITS.segments} segments.`;
-      if (lines(f.questions).length > LIMITS.questions) e.questions = `Up to ${LIMITS.questions} questions.`;
-      if (f.personas < 5 || f.personas > limits.maxPersonas) e.personas = `Choose between 5 and ${limits.maxPersonas} personas.`;
-      if (f.rounds < 1 || f.rounds > limits.maxRounds) e.rounds = `Choose between 1 and ${limits.maxRounds} rounds.`;
-    }
+    if (s === 2) { const m = checkInputs(model.key, inp, caps); if (m) e.inputs = m; }
     return e;
   }
   /** Server field names (e.g. "inputs.personaCount") onto this form's fields. */
   const FIELD: Record<string, [keyof Form, Step]> = { brief: ["brief", 0], "audience.description": ["who", 1], "audience.industries": ["industries", 1], "audience.locations": ["locations", 1],
-    "audience.jobTitles": ["titles", 1], "audience.companySizes": ["sizes", 1], "inputs.options": ["options", 2], "inputs.segments": ["segments", 2], "inputs.questions": ["questions", 2],
-    "inputs.personaCount": ["personas", 2], "inputs.rounds": ["rounds", 2] };
+    "audience.jobTitles": ["titles", 1], "audience.companySizes": ["sizes", 1] };
 
   async function next() {
     const e = check(step);
@@ -62,11 +53,11 @@ export function NewExperiment({ model: start, models, limits, consentPath, canAp
       const r = await saveExperiment({
         modelType: model.modelType, brief: f.brief,
         audience: { description: f.who, industries: lines(f.industries), companySizes: lines(f.sizes), locations: lines(f.locations), jobTitles: lines(f.titles) },
-        inputs: { options: lines(f.options), segments: lines(f.segments), questions: lines(f.questions), personaCount: f.personas, rounds: f.rounds },
-      }).catch(() => ({ ok: false as const, error: "That didn’t go through. Nothing was saved. Try again." }));
+        inputs: toInputs(model.key, inp),
+      } as Parameters<typeof saveExperiment>[0]).catch(() => ({ ok: false as const, error: "That didn’t go through. Nothing was saved. Try again." }));
       setBusy(false);
       if (!r.ok) {
-        const m = "field" in r && r.field ? FIELD[r.field] : undefined;
+        const m = "field" in r && r.field ? (r.field.startsWith("inputs") ? (["inputs", 2] as [keyof Form, Step]) : FIELD[r.field]) : undefined;
         if (m) { setStep(m[1]); setErr({ [m[0]]: r.error }); } else { setErr({ form: r.error }); setNeedsConsent("field" in r && r.field === "consent"); }
         return;
       }
@@ -86,16 +77,6 @@ export function NewExperiment({ model: start, models, limits, consentPath, canAp
       {err[k] && <p className="ferr" id={`f-${k}-e`} role="alert">{err[k]}</p>}
     </div>
   );
-  const number = (k: "personas" | "rounds", label: string, max: number, help: string) => (
-    <div className="field" style={{ maxWidth: 220 }}>
-      <label htmlFor={`f-${k}`}>{label}</label>
-      <input id={`f-${k}`} className="input num" type="number" min={k === "personas" ? 5 : 1} max={max} value={f[k]} onChange={(e) => set(k, Number(e.target.value))}
-        aria-invalid={!!err[k]} aria-describedby={`f-${k}-h${err[k] ? ` f-${k}-e` : ""}`} />
-      <span className="help" id={`f-${k}-h`}>{help}</span>
-      {err[k] && <p className="ferr" id={`f-${k}-e`} role="alert">{err[k]}</p>}
-    </div>
-  );
-
   return (
     <div className="stack s16">
       <div className="ti-h">
@@ -113,7 +94,7 @@ export function NewExperiment({ model: start, models, limits, consentPath, canAp
         {step === 0 && <>
           <h2 className="h2">What do you want to find out?</h2>
           <div className="opts" role="group" aria-label="Research model">{models.map((m) => (
-            <button key={m.key} type="button" className={"opt" + (m.key === model.key ? " on" : "")} aria-pressed={m.key === model.key} onClick={() => { setModel(m); setId(null); }}><b>{m.name}</b><span className="small muted">{m.question}</span></button>))}</div>
+            <button key={m.key} type="button" className={"opt" + (m.key === model.key ? " on" : "")} aria-pressed={m.key === model.key} onClick={() => { setModel(m); setInp(fresh(m.key)); setId(null); }}><b>{m.name}</b><span className="small muted">{m.question}</span></button>))}</div>
           {field("brief", "Brief", "What you sell or plan to do, and the decision this test should help you make. Plain words work best.", "textarea", true)}
         </>}
         {step === 1 && <>
@@ -125,14 +106,9 @@ export function NewExperiment({ model: start, models, limits, consentPath, canAp
           {field("titles", "Job titles", "e.g. Practice owner, Office manager")}
         </>}
         {step === 2 && <>
-          <h2 className="h2">What should they compare?</h2>
-          {field("options", model.optionsLabel, `${model.optionsHint}. Up to ${maxOptions}.`, "textarea", model.key === "market")}
-          {field("segments", "Segments to compare", "Groups within your audience, one per line, e.g. “Clinics with 1–10 staff”.", "textarea")}
-          {field("questions", "Questions for the interviews", "What you want asked in the follow-up interviews, one per line.", "textarea")}
-          <div className="row" style={{ gap: 16, flexWrap: "wrap" }}>
-            {number("personas", "Personas", limits.maxPersonas, `5 to ${limits.maxPersonas} on your plan. More personas, steadier results.`)}
-            {number("rounds", "Discussion rounds", limits.maxRounds, `1 to ${limits.maxRounds} on your plan.`)}
-          </div>
+          <h2 className="h2">{model.key === "ad" ? "Which ads should they judge?" : model.key === "idea" ? "How will it be sold?" : model.key === "reaction" ? "Who hears it, and where?" : "Which markets, for what?"}</h2>
+          <ModelInputs model={model} i={inp} caps={caps} set={(p) => { setInp({ ...inp, ...p }); setErr({ ...err, inputs: undefined, form: undefined }); if (id) setId(null); }} />
+          {err.inputs && <p className="ferr" role="alert">{err.inputs}</p>}
         </>}
         {step >= 3 && id && <PrepareAndRun id={id} status="draft" canApprove={canApprove} onPhase={onPhase} />}
 

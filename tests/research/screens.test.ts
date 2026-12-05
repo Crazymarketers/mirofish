@@ -31,6 +31,12 @@ const INPUT = {
   inputs: { options: ["$99 a month", "$899 a year"], segments: ["Dental clinics 11–50 staff"], personaCount: 10, rounds: 2 },
 };
 
+/** An Ad test with n text ads. */
+const AD_INPUT = (n: number) => ({
+  modelType: "ad_test" as const, brief: INPUT.brief, audience: INPUT.audience,
+  inputs: { goal: "clicks" as const, ads: Array.from({ length: n }, (_, k) => ({ id: `ad-${k + 1}`, name: `Ad ${k + 1}`, format: "text" as const, headline: `Never miss a patient call, take ${k + 1}` })) },
+});
+
 let t: string, o: string;
 let owner: Actor, lead: Actor, member: Actor, rep: Actor, otherLead: Actor, otherOwner: Actor, admin: Actor;
 let clock: { t: number };
@@ -98,10 +104,11 @@ afterEach(() => { setEngineForTests(null); Research.setJobTimingForTests(null); 
 
 describe("the research models", () => {
   it("are Ad, Idea, Reaction and Market, each with its one plain question and no engine name", () => {
+    expect(RESEARCH_MODELS.map((m) => m.modelType)).toEqual(["ad_test", "idea_test", "reaction", "market"]);
     expect(RESEARCH_MODELS.map((m) => [m.name, m.question])).toEqual([
       ["Ad", "What should we say?"], ["Idea", "What should we build?"], ["Reaction", "What happens if we act?"], ["Market", "Where should we grow?"],
     ]);
-    const shown = JSON.stringify(RESEARCH_MODELS.map(({ name, question, description, optionsLabel, optionsHint }) => ({ name, question, description, optionsLabel, optionsHint }))).toLowerCase();
+    const shown = JSON.stringify(RESEARCH_MODELS.map(({ name, question, description }) => ({ name, question, description }))).toLowerCase();
     for (const engine of ["tinytroupe", "concordia", "mirofish", "agentsociety", "mock"]) expect(shown).not.toContain(engine);
   });
 });
@@ -197,10 +204,10 @@ describe("tenant isolation", () => {
 describe("library, compare and progress", () => {
   it("library searches the brief and filters by model and status", async () => {
     const id = await completed(lead, { ...INPUT, brief: "A brand new walnut furniture subscription for small offices in Leeds, delivered monthly." });
-    const draft = ok(await Research.createExperiment(lead, meta, { ...INPUT, modelType: "market_simulation" })).experimentId;
+    const draft = ok(await Research.createExperiment(lead, meta, AD_INPUT(2))).experimentId;
     expect(ok(await Research.library(lead, { search: "walnut" })).map((e) => e.id)).toEqual([id]);
-    expect(ok(await Research.library(lead, { model: "market_simulation" })).map((e) => e.id)).toContain(draft);
-    expect(ok(await Research.library(lead, { model: "market_simulation" })).map((e) => e.id)).not.toContain(id);
+    expect(ok(await Research.library(lead, { model: "ad" })).map((e) => e.id)).toContain(draft);
+    expect(ok(await Research.library(lead, { model: "ad" })).map((e) => e.id)).not.toContain(id);
     expect(ok(await Research.library(lead, { status: "draft" })).every((e) => e.status === "draft")).toBe(true);
     // Search text is a plain filter, not SQL.
     expect(ok(await Research.library(lead, { search: "%' or 1=1 --" }))).toEqual([]);
@@ -247,7 +254,7 @@ describe("engines", () => {
     const rows = await Console.engines(admin);
     const mock = rows.find((r) => r.key === "mock")!;
     expect(mock).toMatchObject({ enabled: true, health: { state: "ok" } });
-    expect(mock.models.length).toBe(4);
+    expect(mock.models.length).toBe(5); // every model runs on the demo engine until its service is configured
     expect(mock.runs30d).toBeGreaterThan(0);
     expect(mock.failureRate).toBeGreaterThanOrEqual(0);
     expect(typeof mock.avgRunMs).toBe("number");
@@ -323,9 +330,10 @@ describe("plan limits", () => {
     const caps = (await db<{ value: { planCaps: Record<string, unknown> } }>("select value from admin.platform_settings where key = 'research'"))[0].value.planCaps;
     expect(caps.growth).toEqual({ maxPersonas: 10, maxRounds: 2 });
     expect((await db("select 1 from platform.audit_log where action = 'research.settings_changed'")).length).toBeGreaterThan(0);
-    expect(err(await Research.createExperiment(lead, meta, { ...INPUT, inputs: { ...INPUT.inputs, options: ["A", "B", "C"] } }))).toMatch(/2 ads/);
+    expect(err(await Research.createExperiment(lead, meta, AD_INPUT(3)))).toMatch(/2 ads/);
+    ok(await Research.createExperiment(lead, meta, AD_INPUT(2)));
     // Ads per test applies to the Ad model only.
-    ok(await Research.createExperiment(lead, meta, { ...INPUT, modelType: "scenario_simulation", inputs: { ...INPUT.inputs, options: ["$49", "$99", "$149"] } }));
+    ok(await Research.createExperiment(lead, meta, { ...INPUT, inputs: { ...INPUT.inputs, options: ["$49", "$99", "$149"] } }));
   });
 
   it("rejects limits outside sensible bounds", async () => {

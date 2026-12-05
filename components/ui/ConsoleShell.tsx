@@ -100,8 +100,10 @@ export function ConsoleShell({ user, openAlerts, health, search, children }: {
           <header className="top">
             <div className="stack s4"><span className="eyebrow">Platform console · production (demo)</span><b>{title}</b></div>
             <span className="sp" />
-            <div className="sr">
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a business, partner or page" aria-label="Find a business, partner or page"
+            <div className="sr" role="search">
+              {/* type=search and a plain name keep the browser from treating this as an address field and autofilling it. */}
+              <input type="search" name="console-find" id="console-find" autoComplete="off" autoCorrect="off" spellCheck={false}
+                value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a business, partner or page" aria-label="Find a business, partner or page"
                 onKeyDown={(e) => { if (e.key === "Escape") setQ(""); }} />
               {q.trim() && (
                 <div className="srx">

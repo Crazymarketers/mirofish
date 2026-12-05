@@ -48,8 +48,8 @@ export type EngineRow = {
   runs30d: number; failed30d: number; failureRate: number; avgRunMs: number | null; costPerRunCents: number | null; updatedAt: Date;
 };
 
-/** Where an engine service lives: RESEARCH_ENGINE_<KEY>_URL (private network address). The mock is built in. */
-const urlFor = (key: string) => process.env[`RESEARCH_ENGINE_${key.toUpperCase()}_URL`] ?? "";
+/** Where an engine service lives: RESEARCH_<KEY>_URL, the same variable its adapter uses. The mock is built in. */
+const urlFor = (key: string) => process.env[`RESEARCH_${key.toUpperCase()}_URL`] ?? "";
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 let http: Fetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(3000) });
 /** Tests only: replace the health check's fetch (null puts the real one back). */
@@ -59,7 +59,7 @@ async function health(key: string): Promise<EngineRow["health"]> {
   const checkedAt = new Date();
   if (key === "mock") return { state: "ok", checkedAt, detail: "Built in" };
   const base = urlFor(key);
-  if (!base) return { state: "not_connected", checkedAt, detail: `Set RESEARCH_ENGINE_${key.toUpperCase()}_URL to connect it` };
+  if (!base) return { state: "not_connected", checkedAt, detail: `Set RESEARCH_${key.toUpperCase()}_URL to connect it` };
   try {
     const r = await http(new URL("/health", base).toString(), { headers: { accept: "application/json" } });
     return r.ok ? { state: "ok", checkedAt, detail: "Answering" } : { state: "down", checkedAt, detail: `Health check answered ${r.status}` };

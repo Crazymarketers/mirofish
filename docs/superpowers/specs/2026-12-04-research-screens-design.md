@@ -33,7 +33,7 @@ Sales has no research navigation, and every research function refuses a salesper
 ### Super admin (`/console/research`, new nav item "Research engines")
 
 - **Engines**: one row per engine (TinyTroupe, Concordia, MiroFish engine, AgentSociety 2, plus the mock while it routes
-  models). Status (on/off), health (from the engine service's `/health` when `RESEARCH_ENGINE_<KEY>_URL` is set, else
+  models). Status (on/off), health (from the engine service's `/health` when `RESEARCH_<KEY>_URL` (the adapter's own variable) is set, else
   "Not connected"), pinned version, previous version, queue length, average run time, failure rate and cost per run over
   the last 30 days. Actions: turn off / on (with a reason, audited), roll back to the previous pinned version (audited).
 - **Usage by business** (this month, selectable month): experiments, tokens, cost, credits charged, margin

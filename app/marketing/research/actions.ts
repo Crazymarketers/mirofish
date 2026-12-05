@@ -14,6 +14,14 @@ export async function saveExperiment(input: Parameters<typeof Research.createExp
   revalidatePath("/marketing/experiments");
   return r;
 }
+/** An Ad test image. Type and size are checked on the server by the research module (PNG, JPEG or WebP, up to 1.5 MB). */
+export async function uploadAdImageAction(fd: FormData) {
+  const f = fd.get("image");
+  if (!(f instanceof File) || f.size === 0) return { ok: false as const, error: "Choose an image to upload." };
+  if (f.size > 2_000_000) return { ok: false as const, error: "Each image can be up to 1.5 MB." };
+  return Research.uploadAdImage(await who(), await requestMeta(), { bytes: new Uint8Array(await f.arrayBuffer()) });
+}
+
 /** Starts gathering evidence and drafting the focus group (the shared research layer does the work in the background). */
 export async function prepareExperiment(id: string) {
   const r = await Research.prepare(await who(), await requestMeta(), id);
