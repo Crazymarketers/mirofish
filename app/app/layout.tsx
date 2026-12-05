@@ -14,6 +14,8 @@ export default async function BusinessLayout({ children }: { children: ReactNode
     // Salespeople work in the sales app; the owner pages stay owner-only.
     const me = await requireActor("business.read_own", { signIn: "/sign-in" });
     if (can(me, "sales.workspace", { tenantId: me.tenantId })) redirect("/sales");
+    // The Marketing department works in the marketing workspace.
+    if (can(me, "marketing.workspace", { tenantId: me.tenantId })) redirect("/marketing");
   }
   if (!actor) return <div className="pc bx" style={{ minHeight: "100vh", padding: "40px 16px", background: "#F8F7F4" }}><main id="main"><OwnerOnly /></main></div>;
   const s = await asOwner(actor, (q, t) => shell(q, t, actor.userId));

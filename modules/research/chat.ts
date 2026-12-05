@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import type { Actor } from "@/modules/identity/permissions";
 import { assertWritable } from "@/modules/billing/standing";
+import * as Ledger from "@/modules/billing/ledger";
 import { assertCurrentConsent } from "@/modules/disclaimer";
 import { withSystem } from "@/shared/db/tenant";
 import { audit } from "@/shared/security/audit";
@@ -24,6 +25,8 @@ export const MAX_QUESTION = 500;
 /** Questions per experiment per day. */
 export const DAILY_QUESTIONS = 20;
 /** "Everyone" asks this many personas at most, so a group question has a known, small cost. */
+/** Price-book operation persona-chat credits are charged under (one unit per persona asked). */
+const CHAT_OP = "research_tokens";
 export const GROUP_SIZE = 6;
 const MAX_PICKED = 10;
 
@@ -57,7 +60,9 @@ export function askPersonas(actor: Actor, meta: Meta, experimentId: string, inpu
     if (p.acceptedCredits !== credits) refuse(`This question costs ${credits} credit${credits === 1 ? "" : "s"}. Check the cost and send it again.`, "acceptedCredits");
     if ((await O.chatsSince(c.q, c.tenantId, e.id, new Date(Date.now() - 86_400_000))) >= DAILY_QUESTIONS)
       refuse(`You’ve asked ${DAILY_QUESTIONS} questions about this run today. Try again tomorrow.`);
+    if ((await Ledger.balance(c.q, c.tenantId)) < credits) refuse("Your business doesn’t have enough credits for this question. Top up and try again.");
     const chatId = await O.insertChat(c.q, c.tenantId, { experimentId: e.id, askedBy: c.userId, personaIds: p.personaIds === "all" ? null : p.personaIds, question: p.question, credits });
+    await Ledger.addEntry(c.q, { tenantId: c.tenantId, delta: -credits, reason: "Research: follow-up question", kind: "usage", actorUserId: c.userId, op: CHAT_OP, units: credits });
     await O.enqueueAsk(c.q, c.tenantId, e.id, chatId);
     // The question is the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.persona_chat_asked", targetType: "research_experiment", targetId: e.id, ip: meta.ip, userAgent: meta.userAgent,
@@ -104,7 +109,12 @@ export async function answerChat(tenantId: string, chatId: string): Promise<void
   });
 }
 
-/** The question couldn't be answered. STAND-IN: the shared research layer will refund its credits here. */
+/** The question couldn't be answered: marked failed and its credits refunded in full (once). */
 export async function failChat(tenantId: string, chatId: string): Promise<void> {
-  await withSystem(tenantId, (q) => O.finishChat(q, tenantId, chatId, { status: "failed" }));
+  await withSystem(tenantId, async (q) => {
+    const chat = await O.getChat(q, tenantId, chatId, true);
+    if (!chat || chat.status !== "pending") return;
+    await O.finishChat(q, tenantId, chatId, { status: "failed" });
+    if (chat.credits > 0) await Ledger.addEntry(q, { tenantId, delta: chat.credits, reason: "Research: follow-up question couldn’t be answered", kind: "refund", actorUserId: null, op: CHAT_OP });
+  });
 }

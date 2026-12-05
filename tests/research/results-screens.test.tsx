@@ -1,26 +1,16 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { mockEngine } from "@/modules/research/adapters/mock";
-import { businessView, validateResult, type BusinessResult } from "@/modules/research/types";
+import { mockResult } from "../helpers/mock-result";
+import { businessView, type BusinessResult } from "@/modules/research/types";
 import { Evidence, Objections, OpinionShift, Reactions, Recommendations, Scoreboard, Verdict } from "@/app/marketing/experiments/[experimentId]/results/Sections";
 
 const TENANT = "22222222-2222-4222-8222-222222222222";
 let r: BusinessResult;
 
-beforeAll(async () => {
-  const clock = { t: 1_000_000 };
-  const e = mockEngine({ durationMs: 1000, now: () => clock.t });
-  const id = await e.createExperiment(TENANT, "social_reaction", "We sell an AI receptionist for dental clinics in Texas.",
-    { description: "Owners of dental clinics", industries: ["Dental clinics"], companySizes: [], locations: ["Texas"], jobTitles: ["Practice owner"] },
-    { options: ["$99 a month", "$899 a year"], segments: ["Texas clinic owners", "Office managers"], questions: [], personaCount: 20, rounds: 3 });
-  clock.t += 5000;
-  const v = validateResult(await e.getResults({ tenantId: TENANT, experimentId: id }));
-  if (!v.ok) throw new Error(v.issues.join("; "));
-  r = businessView(v.result);
-});
+beforeAll(async () => { r = businessView(await mockResult(TENANT, "reaction", 3)); });
 
 const all = () => renderToStaticMarkup(<>
-  <Verdict r={r} trackRecord="Social reaction: 7 of 10 past predictions matched" />
+  <Verdict r={r} trackRecord="Reaction: 7 of 10 past predictions matched" />
   <Scoreboard r={r} />
   <Reactions r={r} filters={{}} base="/marketing/experiments/x/results" interactive />
   <OpinionShift r={r} />
@@ -36,7 +26,7 @@ describe("results page sections", () => {
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(html).toContain("Confidence: Low");
-    expect(html).toContain("Track record: Social reaction: 7 of 10");
+    expect(html).toContain("Track record: Reaction: 7 of 10");
   });
   it("never shows an engine name, our LLM or our cost", () => {
     const html = all().toLowerCase();

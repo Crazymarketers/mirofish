@@ -2,7 +2,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { acceptDisclaimer } from "./actions";
+import { acceptDisclaimer } from "@/app/app/research/consent/actions";
 
 /** First-run consent: the full disclaimer, one unticked box, one button. The server decides; this only collects the tick. */
 export function ConsentStep({ version, checkbox, full, next }: { version: number; checkbox: string; full: readonly string[]; next: string }) {

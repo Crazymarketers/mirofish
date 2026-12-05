@@ -38,7 +38,7 @@ export function NextSteps({ experimentId, base, can, buyer, adModel, winner, goa
           <Link className="btn ghost" href={`${base}/print`} target="_blank" rel="noopener">Export PDF<span className="sr-only"> (opens a print view in a new tab)</span></Link>
         </div>
         {!buyer.sendable && buyer.reason && can.sendToSales && <span id="buyer-why" className="small muted">{buyer.reason}</span>}
-        {!can.outcome && <span className="small muted">Desired outcomes and follow-ups are run by your marketing lead.</span>}
+        {!can.outcome && <span className="small muted">Desired outcomes and follow-ups are run by your marketing team.</span>}
         {msg && <div className={`notice ${msg.ok ? "lime" : "alert"}`} role={msg.ok ? "status" : "alert"}>{msg.text}</div>}
       </div>
     </section>

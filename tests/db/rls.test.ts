@@ -57,6 +57,12 @@ const TENANT_TABLES = [
   "learning.accuracy",
   "learning.changes",
   "learning.grounding_state",
+  "learning.manual_signals",
+  "marketing.approvals",
+  "marketing.approval_events",
+  "marketing.budgets",
+  "marketing.spend",
+  "marketing.notifications",
 ];
 const PLATFORM_ONLY = [
   "integrations.providers",
@@ -127,6 +133,13 @@ describe("tenant isolation (row-level security)", () => {
     await expect(withTenant(asA(), (q) =>
       q.query("insert into admin.price_book(version, unit_price_cents, note, starts) values (999, 1, 'x', 'now')"))).rejects.toThrow(/row-level security/);
     const upd = await withTenant(asA(), (q) => q.query("update admin.operation_prices set credits = 0.01"));
+    expect(upd.rowCount).toBe(0);
+  });
+
+  it("a business can read the public figures cache but never change it", async () => {
+    await expect(withTenant(asA(), (q) =>
+      q.query("insert into research.public_figures(country_code, indicator, value, year, fetched_at) values ('ZZ', 'X', 1, 2024, now())"))).rejects.toThrow(/row-level security|permission denied/);
+    const upd = await withTenant(asA(), (q) => q.query("update research.public_figures set value = 0"));
     expect(upd.rowCount).toBe(0);
   });
 
@@ -211,7 +224,7 @@ describe("database roles and RLS coverage", () => {
     try {
       const r = await c.query(`
         select table_schema || '.' || table_name as t from information_schema.tables
-        where table_schema in ('identity','platform','admin','billing','integrations','business','sales','ai','privacy','research','ads','learning') and table_type = 'BASE TABLE'
+        where table_schema in ('identity','platform','admin','billing','integrations','business','sales','ai','privacy','research','ads','learning','marketing') and table_type = 'BASE TABLE'
           and table_schema || '.' || table_name not in ('identity.tenants','admin.plans','admin.incidents','admin.incident_updates','integrations.providers','integrations.provider_keys',
             -- Platform-wide by design; writes are platform-only (checked below in 'platform-only tables').
             'admin.price_book','admin.operation_prices','admin.platform_settings','platform.queues',
@@ -222,7 +235,9 @@ describe("database roles and RLS coverage", () => {
             -- Where each event consumer has read up to: platform-only, no tenant data (listed in PLATFORM_ONLY).
             'platform.event_cursors',
             -- The national Do Not Call registry and its import log: platform-wide, fingerprints only (listed in PLATFORM_ONLY).
-            'integrations.national_dnc','integrations.dnc_imports')
+            'integrations.national_dnc','integrations.dnc_imports',
+            -- World Bank figures per country (Market research): public data, readable by all, written only by the platform (checked above).
+            'research.public_figures')
           and not exists (select 1 from information_schema.columns c where c.table_schema = tables.table_schema and c.table_name = tables.table_name and c.column_name = 'tenant_id')`);
       expect(r.rows.map((x) => x.t)).toEqual([]);
     } finally {

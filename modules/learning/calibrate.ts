@@ -4,6 +4,7 @@ import { publish } from "@/shared/events/outbox";
 import { predictionFor, type Prediction } from "@/modules/research";
 import { adStats, MIN_GROUP, SCORE_CONTACTED, SCORE_IMPRESSIONS, segmentMatches, statsFor, type Stats } from "./aggregate";
 import { categorise, CATEGORY_LABEL, type Category } from "./categories";
+import { latestManual, MANUAL_MODELS } from "./manual-store";
 
 /**
  * Prediction vs reality. Each time a signal arrives for an experiment, its predictions are compared again with what really
@@ -57,14 +58,32 @@ function adVerdict(p: Prediction, a: Awaited<ReturnType<typeof adStats>>): Verdi
   return { dimension: "winning_ad", segment: "", predicted, actual, label, score: SCORE[label], sample: impressions, basedOn };
 }
 
-/** Manual-signal dimensions (Reaction and Market): recorded by hand on the Learning screen, not scored from sales yet. */
-const manual = (dimension: Dimension): Verdict => ({ dimension, segment: "", predicted: null, actual: null, label: "waiting", score: null, sample: 0, basedOn: [{ source: "manual", count: 0 }] });
+/**
+ * Manual-signal dimensions (Reaction and Market): the latest entry a marketing lead logged on the
+ * Learning page is the "actual". Accepted price is compared with the option the model scored highest (second best =
+ * partial); best market with the predicted best segments. Other models, or no entry yet: waiting / not used.
+ */
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9$€£%]+/g, " ").trim();
+function manualVerdict(dimension: "price_accepted" | "best_market", p: Prediction, entry: { actual: string; count: number } | undefined): Verdict {
+  const basedOn = [{ source: "manual", count: entry?.count ?? 0 }];
+  const allowed = (MANUAL_MODELS as readonly string[]).includes(p.modelType);
+  const options = [...p.optionScores].sort((x, y) => y.score - x.score).map((o) => o.label);
+  const predictedList = dimension === "price_accepted" ? options : p.bestSegments;
+  const predicted = predictedList[0] ?? null;
+  if (!allowed || !predicted) return { dimension, segment: "", predicted, actual: null, label: "not_used", score: null, sample: 0, basedOn };
+  if (!entry) return { dimension, segment: "", predicted, actual: null, label: "waiting", score: null, sample: 0, basedOn };
+  const same = (a: string, b: string) => (dimension === "best_market" ? segmentMatches(a, b) : norm(a) === norm(b));
+  const label: Label = same(predicted, entry.actual) ? "match" : predictedList.slice(1, 2).some((x) => same(x, entry.actual)) ? "partial" : "miss";
+  return { dimension, segment: "", predicted, actual: entry.actual, label, score: SCORE[label], sample: entry.count, basedOn };
+}
 
 export async function verdictsFor(q: Queryable, tenantId: string, experimentId: string): Promise<Verdict[]> {
   const p = await predictionFor(q, experimentId);
   if (!p) return [];
   const s = await statsFor(q, tenantId, experimentId);
-  const out = [objectionVerdict(p, s), segmentVerdict(p, s), adVerdict(p, await adStats(q, tenantId, experimentId)), manual("price_accepted"), manual("best_market")];
+  const m = await latestManual(q, tenantId, experimentId);
+  const out = [objectionVerdict(p, s), segmentVerdict(p, s), adVerdict(p, await adStats(q, tenantId, experimentId)),
+    manualVerdict("price_accepted", p, m.get("price_accepted")), manualVerdict("best_market", p, m.get("best_market"))];
   // Per segment: the top objection where a segment alone has enough results to score.
   const perSeg = (await q.query<{ segment: string }>(`select segment from learning.signals where tenant_id = $1 and experiment_id = $2 and segment <> ''
     group by segment having count(distinct lead_id) filter (where kind <> 'lead_added' and kind <> 'stage_changed') >= $3`, [tenantId, experimentId, SCORE_CONTACTED])).rows;

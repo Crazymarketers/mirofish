@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { assertCan, type Actor } from "@/modules/identity/permissions";
+import { assertCan, type Actor, type Role } from "@/modules/identity/permissions";
 import { withTenant } from "@/shared/db/tenant";
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
@@ -43,7 +43,7 @@ async function hasAccepted(q: Queryable, tenantId: string, userId: string, versi
 async function asResearcher<T>(actor: Actor, fn: (q: Queryable, tenantId: string) => Promise<T>): Promise<T> {
   assertCan(actor, "research.workspace", { tenantId: actor.tenantId });
   const tenantId = actor.tenantId!;
-  return withTenant({ tenantId, userId: actor.userId, role: actor.role as "owner" | "cmo" }, (q) => fn(q, tenantId));
+  return withTenant({ tenantId, userId: actor.userId, role: actor.role as Exclude<Role, "super_admin"> }, (q) => fn(q, tenantId));
 }
 
 /** Whether the signed-in person still has to accept the current version. */

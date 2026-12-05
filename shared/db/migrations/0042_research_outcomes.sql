@@ -84,7 +84,7 @@ create index on research.persona_chats(tenant_id, experiment_id, created_at);
 
 -- The job queue answers persona chats too.
 alter table research.jobs drop constraint if exists jobs_operation_check;
-alter table research.jobs add constraint jobs_operation_check check (operation in ('start','poll','cancel','ask'));
+alter table research.jobs add constraint jobs_operation_check check (operation in ('prepare','start','poll','cancel','ask'));
 alter table research.jobs add column chat_id uuid;
 
 do $$

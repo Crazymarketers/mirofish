@@ -1,0 +1,4 @@
+gdm-concordia==2.4.0
+pydantic>=2,<3
+pytest>=8
+numpy

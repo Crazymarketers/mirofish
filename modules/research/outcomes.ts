@@ -7,7 +7,8 @@ import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
 import * as R from "./repo";
 import * as O from "./repo-outcomes";
-import { checkRunBudget, estimateRunCredits, planRoundLimit } from "./ports";
+import { checkRunBudget, planRoundLimit } from "./ports";
+import { creditBalance, queueVariantRun, variantRunCredits } from "./index";
 import { tx, refuse, ok, type Ctx, type Result } from "./tx";
 import { isFinal, type Lever, type Status } from "./types";
 import {
@@ -41,7 +42,11 @@ export type GoalView = {
   canRun: boolean; canApprove: boolean;
 };
 
-const runInputs = (e: R.Experiment) => ({ personaCount: e.inputs.personaCount, rounds: e.inputs.rounds });
+/** Up to this many credits for a round of `n` changes on `base` (one run each, same panel as the base run). */
+async function roundCredits(c: Ctx, base: R.Experiment, n: number): Promise<number | null> {
+  const one = await variantRunCredits(c.q, c.tenantId, base.id);
+  return one === null ? null : one * n;
+}
 
 /** Measures a finished experiment against the goal's target and stores it on the variant. */
 async function measureInto(c: Ctx, target: Target, v: O.Variant): Promise<void> {
@@ -59,7 +64,9 @@ async function propose(c: Ctx, goal: O.Goal, roundNo: number, proposedBy: string
   if (!be?.result) return false;
   const changes = proposeChanges(be.result, vs.map((v) => v.change ?? "").filter(Boolean), CHANGES_PER_ROUND);
   if (!changes.length) return false;
-  const roundId = await O.insertRound(c.q, c.tenantId, { goalId: goal.id, round: roundNo, status: "proposed", estimateCredits: changes.length * estimateRunCredits(runInputs(be)), proposedBy });
+  const credits = await roundCredits(c, be, changes.length);
+  if (credits === null) return false;
+  const roundId = await O.insertRound(c.q, c.tenantId, { goalId: goal.id, round: roundNo, status: "proposed", estimateCredits: credits, proposedBy });
   for (const ch of changes) await O.insertVariant(c.q, c.tenantId, { goalId: goal.id, roundId, lever: ch.lever, change: ch.change, proposal: ch.proposal, parentVariantId: best.id, experimentId: null });
   return true;
 }
@@ -157,25 +164,23 @@ export function approveRound(actor: Actor, meta: Meta, goalId: string, input: z.
     const parent = vs[0]?.parentVariantId ? (await O.variants(c.q, c.tenantId, goal.id)).find((v) => v.id === vs[0].parentVariantId) : null;
     const base = parent?.experimentId ? await R.get(c.q, c.tenantId, parent.experimentId) : null;
     if (!base) refuse("The version these changes build on is missing. Stop this target and set a new one.");
-    const credits = p.keep.length * estimateRunCredits(runInputs(base!));
-    if (credits !== p.acceptedCredits) refuse(`This round now costs up to ${credits} credits. Check the estimate and say yes again.`, "acceptedCredits");
-    if ((await checkRunBudget(c.q, actor, credits)) === "needs_approval") refuse("This round is over your marketing budget. Ask your marketing lead to approve it.");
+    // Serialise per business (the same lock as any run), so two clicks can't both pass the limits or spend the same credits.
     await c.q.query("select pg_advisory_xact_lock(hashtextextended('research.active:' || $1, 0))", [c.tenantId]);
+    const credits = (await roundCredits(c, base!, p.keep.length)) ?? refuse("The run these changes build on has no approved focus group, so it can’t be varied.");
+    if (credits !== p.acceptedCredits) refuse(`This round now costs up to ${credits} credits. Check the estimate and say yes again.`, "acceptedCredits");
+    if ((await checkRunBudget(c.q, actor, credits)) === "needs_approval") refuse("This round is over your marketing budget. Ask the business owner to raise it, then try again.");
     if ((await R.countActive(c.q, c.tenantId)) + p.keep.length > MAX_ACTIVE)
       refuse(`Your business can have up to ${MAX_ACTIVE} research runs going at once. Wait for one to finish, or try fewer changes.`);
+    if ((await creditBalance(c.q, c.tenantId)) < credits) refuse(`This round needs up to ${credits} credits and your business doesn’t have enough. Top up and try again.`);
     const experiments: string[] = [];
     for (const v of vs) {
       const included = p.keep.includes(v.id);
       const proposal = p.proposals[v.id] ?? v.proposal ?? v.change ?? "";
       if (!included) { await O.updateVariant(c.q, c.tenantId, v.id, { included: false }); continue; }
       const next = applyChange({ brief: base!.brief, audience: base!.audience }, { lever: v.lever ?? "message", change: v.change ?? proposal, proposal });
-      const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: base!.modelType, brief: next.brief, audience: next.audience, inputs: base!.inputs, parentId: base!.id });
-      await R.markQueued(c.q, c.tenantId, id);
-      await R.enqueue(c.q, c.tenantId, { experimentId: id, operation: "start", maxAttempts: 5 });
-      await O.updateVariant(c.q, c.tenantId, v.id, { included: true, proposal, experimentId: id });
-      await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: base!.modelType } });
-      await publish(c.q, { type: "research.experiment_queued", payload: { experimentId: id } });
-      experiments.push(id);
+      const run = await queueVariantRun(c.q, actor, base!, next);
+      await O.updateVariant(c.q, c.tenantId, v.id, { included: true, proposal, experimentId: run.experimentId });
+      experiments.push(run.experimentId);
     }
     await O.setRound(c.q, c.tenantId, round.id, { status: "running", estimateCredits: credits, approvedBy: c.userId });
     await audit(c.q, { action: "research.outcome_round_approved", targetType: "research_outcome", targetId: goal.id, ip: meta.ip, userAgent: meta.userAgent,

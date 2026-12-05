@@ -1,21 +1,13 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { mockEngine } from "@/modules/research/adapters/mock";
+import { mockResult } from "../helpers/mock-result";
 import { businessView, validateResult, type BusinessResult, type ResearchResult } from "@/modules/research/types";
 import * as V from "@/modules/research/results-view";
 import * as T from "@/modules/research/outcome-target";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
-const AUD = { description: "Owners of independent dental clinics", industries: ["Dental clinics"], companySizes: [], locations: ["Texas"], jobTitles: ["Practice owner", "Office manager"] };
 
-async function result(modelType: "buyer_panel" | "social_reaction" = "buyer_panel", inputs: Partial<{ options: string[]; segments: string[]; rounds: number }> = {}): Promise<ResearchResult> {
-  const clock = { t: 1_000_000 };
-  const e = mockEngine({ durationMs: 1000, now: () => clock.t });
-  const id = await e.createExperiment(TENANT, modelType, "We sell an AI receptionist for dental clinics in Texas.", AUD,
-    { options: ["$99 a month", "$899 a year"], segments: ["Texas clinic owners", "Office managers"], questions: [], personaCount: 20, rounds: 2, ...inputs });
-  clock.t += 5000;
-  const v = validateResult(await e.getResults({ tenantId: TENANT, experimentId: id }));
-  if (!v.ok) throw new Error(v.issues.join("; "));
-  return v.result;
+async function result(modelType: "buyer_panel" | "reaction" = "buyer_panel", inputs: { rounds?: number } = {}): Promise<ResearchResult> {
+  return mockResult(TENANT, modelType, inputs.rounds ?? 2);
 }
 
 let r: ResearchResult, b: BusinessResult;
@@ -34,8 +26,8 @@ describe("the mock fills the results page additions, and they pass the contract"
     expect(r.recommendations.every((x) => x.lever)).toBe(true);
     expect(r.opinionShift?.map((x) => x.label)).toEqual(["Before discussion", "After discussion"]);
   });
-  it("the Social reaction model sends a timeline across rounds", async () => {
-    const s = await result("social_reaction", { rounds: 4 });
+  it("the Reaction model sends a timeline across rounds", async () => {
+    const s = await result("reaction", { rounds: 4 });
     expect(s.opinionShift?.length).toBe(5);
     expect(s.opinionShift?.map((x) => x.round)).toEqual([0, 1, 2, 3, 4]);
   });
@@ -125,7 +117,7 @@ describe("desired-outcome targets", () => {
   it("backlash is not low while a serious objection is common", () => {
     const x = JSON.parse(JSON.stringify(b)) as BusinessResult;
     x.personaReactions.forEach((p) => (p.finalStance = "yes"));
-    x.objections = [{ rank: 1, label: "Data", detail: "Where it goes", frequency: 0.5, severity: "high" }];
+    x.objections = [{ rank: 1, label: "Data", detail: "Where it goes", frequency: 0.5, severity: "high", evidenceIds: [] }];
     expect(T.measure({ kind: "backlash_low", maxNegativePercent: 10 }, x)).toMatchObject({ ok: true, met: false, value: 0 });
     x.objections[0].frequency = 0.1;
     expect(T.measure({ kind: "backlash_low", maxNegativePercent: 10 }, x)).toMatchObject({ ok: true, met: true });
