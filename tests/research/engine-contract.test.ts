@@ -1,8 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { ENGINE_FACTORIES } from "@/modules/research/engine";
+import { fakeEngineService } from "./fakes/engine-service";
 import { EngineNotFound, type ResearchEngine } from "@/modules/research/contract";
-import { MODEL_TYPES, STATUSES, AudienceSchema, InputsSchema, businessView, validateResult, ResearchResultSchema, type ModelType } from "@/modules/research/types";
+import { IdeaTestInputsSchema, priceLabel } from "@/modules/research/models/idea-test/inputs";
+import { MODEL_TYPES, STATUSES, PROTOCOL, AudienceSchema, InputsSchema, businessView, panelView, validateResult, ResearchResultSchema, type ExperimentInputs, type ModelType, type RunPlan } from "@/modules/research/types";
+import { checkTranscript } from "@/modules/research/protocol";
+import { protocolFor } from "@/modules/research/profiles";
 
 /**
  * Every engine adapter must turn a brief into a valid standard ResearchResult, for every research model it supports,
@@ -13,14 +17,40 @@ const audience = AudienceSchema.parse({
   industries: ["Dental clinics"], companySizes: ["11–50"], locations: ["Texas"], jobTitles: ["Practice owner", "Office manager"],
 });
 const inputs = InputsSchema.parse({ options: ["$99 a month, cancel any time", "$899 a year, two months free"], personaCount: 12, rounds: 2 });
+const ideaInputs = (market: "b2b" | "b2c") => IdeaTestInputsSchema.parse({
+  problem: "Dental clinics lose bookings when nobody answers the phone during busy hours.", market,
+  pricing: { proposedPrice: 99, model: "subscription_monthly" },
+  alternatives: [{ name: "Answering service", kind: "competitor", price: "$250 a month" }],
+  features: ["Books straight into the calendar", "Text replies"], personaCount: 12,
+});
+const inputsFor = (model: ModelType, market: "b2b" | "b2c" = "b2b") => (model === "idea_test" ? ideaInputs(market) : inputs);
 const BRIEF = "We sell an AI receptionist that answers missed calls for dental clinics and books appointments straight into their calendar.";
 const ENGINE_NAMES = /tinytroupe|concordia|mirofish|agentsociety|\bmock\b/i;
+
+/** A run plan as the research layer builds it: approved persona records, evidence, protocol and token cap. */
+function planFor(tenantId: string, modelType: ModelType, inp: ExperimentInputs = inputsFor(modelType), personas = inp.personaCount): RunPlan {
+  return {
+    tenantId, modelType, brief: BRIEF, audience, inputs: inp,
+    focusGroup: {
+      groups: [{ name: "Practice owner", count: Math.ceil(personas / 2) }, { name: "Office manager", count: Math.floor(personas / 2) }],
+      personas: Array.from({ length: personas }, (_, i) => ({
+        key: `P${String(i + 1).padStart(2, "0")}`, segment: i % 2 ? "Office manager" : "Practice owner", label: `Persona ${i + 1}`, role: i % 2 ? "Office manager" : "Practice owner",
+        demographics: { ageBand: "35–50", location: "Texas", companySize: "11–50", industry: "Dental clinics" }, income: "$70k–$110k a year",
+        needs: ["Fewer missed calls"], habits: ["Asks peers"], objections: ["Price"], evidenceRefs: ["E1"],
+      })),
+    },
+    evidence: [{ ref: "E1", title: "Dental practice market report", snippet: "", kind: "web", publishedAt: "2026-10-01" }, { ref: "E2", title: "Your sales history", snippet: "", kind: "business_data", publishedAt: null }],
+    grounding: [],
+    protocol: protocolFor(panelView(inp), personas),
+    limits: { maxTokens: 400_000 },
+  };
+}
 
 /** A clock the test moves by hand, so a run finishes without waiting. */
 function clock() { let t = Date.UTC(2026, 11, 4, 12); return { now: () => t, advance: (ms: number) => { t += ms; } }; }
 
-async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId: string, model: ModelType) {
-  const id = await e.createExperiment(tenantId, model, BRIEF, audience, inputs);
+async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId: string, model: ModelType, market: "b2b" | "b2c" = "b2b") {
+  const id = await e.createExperiment(planFor(tenantId, model, inputsFor(model, market)));
   const ref = { tenantId, experimentId: id };
   await e.run(ref);
   const seen: { status: string; percent: number }[] = [];
@@ -36,7 +66,10 @@ async function runToEnd(e: ResearchEngine, c: ReturnType<typeof clock>, tenantId
 for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
   describe(`research engine adapter: ${key}`, () => {
     const c = clock();
-    const engine = factory({ now: c.now });
+    // HTTP adapters talk to an in-memory engine service on the same clock; the mock ignores it.
+    const svc = fakeEngineService({ now: c.now });
+    const engine = factory({ now: c.now, fetch: svc.fetch, url: svc.url, token: svc.token });
+    const general = engine.modelTypes.find((m) => m !== "idea_test");
 
     it("declares at least one research model, all of them real ones", () => {
       expect(engine.modelTypes.length).toBeGreaterThan(0);
@@ -57,18 +90,48 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
         for (const s of seen) { expect(s.percent).toBeGreaterThanOrEqual(0); expect(s.percent).toBeLessThanOrEqual(100); }
         expect(new Set(seen.map((s) => s.status)).size).toBeGreaterThan(2);
 
-        const raw = await engine.getResults(ref);
+        const out = await engine.getResults(ref);
+        const raw = out.result;
         const v = validateResult(raw);
         expect(v.ok ? [] : v.issues).toEqual([]);
         const r = ResearchResultSchema.parse(raw);
         expect(r.runMetadata.modelType).toBe(model);
         expect(r.runMetadata.engine).toBe(engine.key);
         expect(r.runMetadata.personaCount).toBe(inputs.personaCount);
-        // Scores are per option when options were given.
-        expect(r.scores.map((s) => s.label)).toEqual(expect.arrayContaining(inputs.options));
+        // Scores are per option when options were given (per tested price for an Idea test).
+        const options = model === "idea_test" ? ideaInputs("b2b").pricing.pricePoints.map((p) => priceLabel(p, "USD", "subscription_monthly")) : inputs.options;
+        expect(r.scores.map((s) => s.label)).toEqual(expect.arrayContaining(options));
         expect(r.scores.every((s) => s.kind === "option")).toBe(true);
         expect(r.buyerProfile.jobTitles.length).toBeGreaterThan(0);
+        expect(!!r.ideaTest).toBe(model === "idea_test");
+        // The run protocol, the same for every engine: all five stages, every persona alone first, the critic, interviews.
+        const plan = planFor(tenantId, model);
+        const t = checkTranscript(out.transcript, { personaKeys: plan.focusGroup.personas.map((p) => p.key), rounds: plan.protocol.rounds });
+        expect(t.ok ? [] : t.issues).toEqual([]);
+        // It stays under the token cap the business accepted.
+        expect(r.runMetadata.tokens.total).toBeLessThanOrEqual(plan.limits.maxTokens);
+        // Its stages are the protocol's stages.
+        for (const s of seen) if (s.status !== "complete" && s.status !== "queued") expect(PROTOCOL).toContain(s.status);
       });
+    }
+
+    if (engine.modelTypes.includes("idea_test")) {
+      for (const market of ["b2b", "b2c"] as const) {
+        it(`idea_test (${market}): returns a consistent Idea test section`, async () => {
+          const { ref } = await runToEnd(engine, c, randomUUID(), "idea_test", market);
+          const r = ResearchResultSchema.parse((await engine.getResults(ref)).result);
+          const x = r.ideaTest!;
+          expect(x.market).toBe(market);
+          expect(x.pricing.points.map((p) => p.price)).toEqual(ideaInputs(market).pricing.pricePoints);
+          expect(x.pricing.points.map((p) => p.price)).toContain(x.pricing.recommendedPrice);
+          expect(x.retention.horizonMonths).toBe(12);
+          expect(x.retention.measure).toBe("still_paying");
+          expect(x.buyingGroup === null).toBe(market === "b2c");
+          if (market === "b2b") expect(x.buyingGroup!.accounts).toBe(4);
+          expect(x.featurePriorities.map((f) => f.feature)).toEqual(expect.arrayContaining(["Books straight into the calendar", "Text replies"]));
+          expect(x.predictions.recommendedPrice).toBe(x.pricing.recommendedPrice);
+        });
+      }
     }
 
     it("returns the same result for the same experiment every time", async () => {
@@ -76,14 +139,16 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
       expect(await engine.getResults(ref)).toEqual(await engine.getResults(ref));
     });
 
-    it("scores per segment when no options are given", async () => {
+    it.skipIf(!general)("scores per segment when no options are given", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] }));
+      const segIn = InputsSchema.parse({ segments: ["Solo practices", "Groups of 3+ clinics"] });
+      const p = planFor(tenantId, general!, segIn);
+      const id = await engine.createExperiment({ ...p, focusGroup: { ...p.focusGroup, groups: [{ name: "Solo practices", count: 10 }, { name: "Groups of 3+ clinics", count: 10 }] } });
       const ref = { tenantId, experimentId: id };
       await engine.run(ref);
       c.advance(3_600_000);
       expect((await engine.getStatus(ref)).status).toBe("complete");
-      const r = ResearchResultSchema.parse(await engine.getResults(ref));
+      const r = ResearchResultSchema.parse((await engine.getResults(ref)).result);
       expect(r.scores.map((s) => s.kind)).toEqual(["segment", "segment"]);
       expect(r.scores.map((s) => s.label)).toEqual(["Solo practices", "Groups of 3+ clinics"]);
     });
@@ -99,7 +164,7 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
 
     it("refuses results before the run is complete", async () => {
       const tenantId = randomUUID();
-      const id = await engine.createExperiment(tenantId, engine.modelTypes[0], BRIEF, audience, inputs);
+      const id = await engine.createExperiment(planFor(tenantId, engine.modelTypes[0]));
       await engine.run({ tenantId, experimentId: id });
       await expect(engine.getResults({ tenantId, experimentId: id })).rejects.toThrow();
     });
@@ -112,7 +177,7 @@ for (const [key, factory] of Object.entries(ENGINE_FACTORIES)) {
 
     it("what a business sees never names the engine, its commit, the LLM model or our cost", async () => {
       const { ref } = await runToEnd(engine, c, randomUUID(), engine.modelTypes[0]);
-      const view = businessView(ResearchResultSchema.parse(await engine.getResults(ref)));
+      const view = businessView(ResearchResultSchema.parse((await engine.getResults(ref)).result));
       expect(view.runMetadata).not.toHaveProperty("engine");
       expect(view.runMetadata).not.toHaveProperty("engineCommit");
       expect(view.runMetadata).not.toHaveProperty("llmModel");
@@ -130,7 +195,7 @@ describe("ResearchResult validation", () => {
     const c = clock();
     const e = ENGINE_FACTORIES.mock({ now: c.now });
     const { ref } = await runToEnd(e, c, randomUUID(), "buyer_panel");
-    return structuredClone(await e.getResults(ref)) as J;
+    return structuredClone((await e.getResults(ref)).result) as J;
   }
   const issues = (raw: unknown) => { const v = validateResult(raw); return v.ok ? [] : v.issues; };
 

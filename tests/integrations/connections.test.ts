@@ -15,7 +15,7 @@ const KEY = "TestCalendar";
 let refreshes = 0;
 let refreshFails: false | "auth" | "server" = false;
 const db = <T = Record<string, unknown>>(sql: string, args: unknown[] = []) => withPlatform(PLATFORM_ACTOR, async (q) => (await q.query(sql, args)).rows as T[]);
-let a: string, b: string, ownerA: Actor, ownerB: Actor, salesA: Actor, cmoA: Actor;
+let a: string, b: string, ownerA: Actor, ownerB: Actor, salesA: Actor, mktA: Actor;
 const as = <T>(actor: Actor, fn: Parameters<typeof withTenant<T>>[1]) => withTenant({ tenantId: actor.tenantId!, userId: actor.userId, role: actor.role as "owner" }, fn);
 const save = (actor: Actor, token: string, expiresInMs = 3600_000) => as(actor, (q) => Conn.saveConnection(q, actor, {
   providerKey: KEY, accountLabel: "Front desk calendar", accessToken: token, refreshToken: "refresh-" + token, expiresAt: new Date(Date.now() + expiresInMs), scopes: ["calendar.events"] }));
@@ -36,7 +36,7 @@ beforeAll(async () => {
   ownerA = { userId: await makeUser(a, "owner"), tenantId: a, role: "owner" };
   ownerB = { userId: await makeUser(b, "owner"), tenantId: b, role: "owner" };
   salesA = { userId: await makeUser(a, "sales"), tenantId: a, role: "sales" };
-  cmoA = { userId: await makeUser(a, "cmo"), tenantId: a, role: "cmo" };
+  mktA = { userId: await makeUser(a, "marketing_lead"), tenantId: a, role: "marketing_lead" };
 });
 afterAll(() => unregisterAdapter(KEY));
 beforeEach(() => { refreshes = 0; refreshFails = false; });
@@ -104,7 +104,7 @@ describe("per-business account tokens", () => {
 
   it("lets only an owner connect or disconnect an account, and audits both", async () => {
     await expect(save(salesA, "t")).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(save(cmoA, "t")).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(save(mktA, "t")).rejects.toBeInstanceOf(ForbiddenError);
     await expect(as(salesA, (q) => Conn.disconnect(q, salesA, KEY))).rejects.toBeInstanceOf(ForbiddenError);
     await save(ownerA, "token-to-drop");
     await as(ownerA, (q) => Conn.disconnect(q, ownerA, KEY));

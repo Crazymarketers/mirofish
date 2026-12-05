@@ -9,8 +9,10 @@ export { createLead, markOptedOut, logActivity, logActivityIn, moveStage, reassi
 export { getSetup, saveSetup, setupInsights, suppressions, addSuppression, removeSuppression, SECTIONS, SECTION_LABEL, type Section, type Setup } from "./setup";
 export { INDUSTRIES, SIZE_BANDS, SIGNALS } from "@/modules/integrations/contract";
 export { reassignOpenLeads } from "./repo";
+export { outcomeSummary } from "./insight";
 export { transferBook, undoTransfer, continuity, TRANSFER_REASONS, REASON_LABEL, UNDO_DAYS } from "./continuity";
 export { findLeadByPhone } from "./calls";
+export { audienceFacts, type AudienceFacts } from "./audience";
 export { leadFacts, openLeadSignals, type Who, type LeadFacts, type HotInput } from "./assistant";
 export { saveSignalSearch, signalSearches, searchMatches, addMatchesToList, setSignalSearchPaused, deleteSignalSearch, unreadNotifications, refreshSignalSearches,
   describe as describeSearch, MAX_SEARCHES, type SavedSearch, type MatchRow, type Cadence } from "./signals";

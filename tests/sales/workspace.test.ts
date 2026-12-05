@@ -14,7 +14,7 @@ const events = async (t: string, type: string) => db<{ payload: Record<string, u
 const audits = async (t: string, action: string) => db("select * from platform.audit_log where tenant_id = $1 and action = $2", [t, action]);
 const credits = async (t: string) => (await db<{ b: number }>("select coalesce(sum(delta),0)::int b from billing.credit_ledger where tenant_id = $1", [t]))[0].b;
 
-let t: string, owner: Actor, rep: Actor, rep2: Actor, cmo: Actor, outsider: Actor;
+let t: string, owner: Actor, rep: Actor, rep2: Actor, mkt: Actor, outsider: Actor;
 
 async function business(label: string, opening = 100) {
   const id = await makeTenant(`${label} ${randomUUID().slice(0, 4)}`);
@@ -31,7 +31,7 @@ beforeAll(async () => {
   owner = { userId: await makeUser(t, "owner"), tenantId: t, role: "owner" };
   rep = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
   rep2 = { userId: await makeUser(t, "sales"), tenantId: t, role: "sales" };
-  cmo = { userId: await makeUser(t, "cmo"), tenantId: t, role: "cmo" };
+  mkt = { userId: await makeUser(t, "marketing_lead"), tenantId: t, role: "marketing_lead" };
   const o = await business("Elsewhere");
   outsider = { userId: await makeUser(o, "sales"), tenantId: o, role: "sales" };
 });
@@ -39,9 +39,9 @@ afterEach(() => setMockProspectsDown(false));
 
 describe("sales workspace permissions", () => {
   it("refuses anyone without the sales workspace, on the server", async () => {
-    await expect(S.searchCompanies(cmo, { industry: "Dental clinics" })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.dashboard(cmo)).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(S.pipeline(cmo)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.searchCompanies(mkt, { industry: "Dental clinics" })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.dashboard(mkt)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.pipeline(mkt)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(S.saveSetup(rep, meta, { section: "outcomes", data: {} })).rejects.toBeInstanceOf(ForbiddenError);
   });
 });
@@ -135,7 +135,7 @@ describe("revealing contact details", () => {
     const cost = ok(await S.revealCost(rep));
     expect(cost).toEqual({ credits: 2, phoneCredits: 10, blocked: null, phoneBlocked: null });
     expect(JSON.stringify(cost)).not.toMatch(/balance|TheirStack|Apollo|Lusha/i);
-    await expect(S.revealCost(cmo)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(S.revealCost(mkt)).rejects.toBeInstanceOf(ForbiddenError);
   });
 
   it("says up front when reveals are paused", async () => {

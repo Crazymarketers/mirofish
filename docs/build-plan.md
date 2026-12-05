@@ -18,9 +18,9 @@
 - The app role is `proveandlaunch_app`: `LOGIN NOSUPERUSER NOBYPASSRLS`, and it is not the table owner. Migrations run as the owner role.
 - Passwords are hashed with Argon2id (memoryCost 19456 KiB, timeCost 2, parallelism 1: the OWASP minimum), in WebAssembly so it runs on Workers. Hashes are standard PHC strings, so ones made by the earlier native library still verify. They are never logged.
 - Sessions use an opaque 32-byte random token. Only its SHA-256 hash is stored. The cookie is `__Host-mf_session`, `HttpOnly; Secure; SameSite=Lax; Path=/`. Sessions last 8 hours at most and end after 30 minutes idle. "Log out everywhere" revokes all of a user's sessions.
-- MFA (TOTP, 30s step, 6 digits) is required for `super_admin` and `owner`, and optional for `cmo` and `sales`. TOTP secrets are encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`.
+- MFA (TOTP, 30s step, 6 digits) is required for `super_admin` and `owner`, and optional for `marketing_lead`, `marketing_member` and `sales`. TOTP secrets are encrypted with AES-256-GCM using `MFA_ENCRYPTION_KEY`.
 - Login lockout: 5 failed attempts for one email within 15 minutes locks that email for 15 minutes. There is also a limit of 20 attempts per IP per 15 minutes. Passwords must be at least 12 characters and pass a breached-password check (HIBP k-anonymity, which can be switched off in tests).
-- Roles are `super_admin | owner | cmo | sales`. A `super_admin` has `tenant_id = null`, and every other role has a tenant.
+- Roles are `super_admin | owner | marketing_lead | marketing_member | sales` (the CMO role was replaced by the Marketing department in migration 0034; see `docs/superpowers/plans/2026-12-04-marketing-department.md` and `modules/identity/permissions.ts` for the current matrix). A `super_admin` has `tenant_id = null`, and every other role has a tenant.
 - Provider names appear only in `app/console/**`. Keys are never returned to the browser, only `••••` plus the last 4 characters.
 - Every screen has five states: loading, empty, error, success and permission denied.
 - Config comes from environment variables only (`.env.example`), with separate dev, staging and production values.

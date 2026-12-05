@@ -9,11 +9,12 @@ The app side of research: a business runs a brief past one of four research mode
 | `modelType` | Shown to a business as | Engine (server and super admin only) |
 | --- | --- | --- |
 | `buyer_panel` | Buyer panel | TinyTroupe, once its service is live |
-| `scenario_simulation` | Scenario simulation | Concordia |
+| `idea_test` | Idea test | Concordia (replaced Scenario simulation, 2026-12-04) |
 | `social_reaction` | Social reaction | MiroFish engine |
 | `market_simulation` | Market simulation | AgentSociety |
 
-All four route to the mock engine today (`modules/research/engine.ts`, `ROUTES`). Engine names never reach a business:
+All four route to the mock engine today, except the Idea test, which goes to Concordia once `RESEARCH_CONCORDIA_URL` and
+`ENGINE_SERVICE_TOKEN` are set (`modules/research/engine.ts`, `routeFor`). Engine names never reach a business:
 `getResults` returns `businessView()`, which drops `engine`, `engineCommit`, `llmModel` and `cost` from the run metadata.
 
 ## What screens call (`modules/research/index.ts`)
@@ -35,14 +36,31 @@ text in any payload or audit entry.
 
 ## What an engine adapter implements (`modules/research/contract.ts`)
 
-`ResearchEngine`: `createExperiment(tenantId, modelType, brief, audience, inputs)`, `run(ref)`, `getStatus(ref)`,
-`getResults(ref)`, `cancel(ref)`, where `ref = { tenantId, experimentId }`. An engine answers `EngineNotFound` when the
+`ResearchEngine`: `createExperiment(plan: RunPlan)`, `run(ref)`, `getStatus(ref)`, `getResults(ref)` →
+`{ result, transcript }`, `cancel(ref)`, where `ref = { tenantId, experimentId }`. An engine answers `EngineNotFound` when the
 business doesn't match. Only `runResearchJobs()` (the scheduled job, `/api/jobs/run`) calls an engine.
 
 To add an engine: write the adapter in `modules/research/adapters/`, add it to `ENGINE_FACTORIES`, and point its model in
 `ROUTES`. `tests/research/engine-contract.test.ts` then runs it through a full experiment for every model it supports and
 checks it returns a valid `ResearchResult`. An HTTP adapter maps onto the engine services' contract: `POST /runs`
 (createExperiment + run), `GET /runs/{id}` with the tenant header (getStatus, getResults).
+
+## The Idea test (`modules/research/models/idea-test`)
+
+Design: `docs/superpowers/specs/2026-12-04-idea-test-design.md`. Its own inputs (`IdeaTestInputsSchema`: problem, B2B or
+B2C, proposed price and pricing model, 3 to 6 price points or 0.6×/1×/1.4×/2× derived, alternatives with "doing nothing"
+always added, features, segments, 10 to 60 personas in threes for B2B, 3/6/12-month horizon) and its own results section
+(`ResearchResult.ideaTest`: viability, pricing, best customers, barriers, switching, features, retention, sceptic
+challenge, B2B buying group, product changes, validation scenarios, predictions for the learning loop). Migration
+`0039_research_idea_test.sql` swaps `scenario_simulation` for `idea_test` in the model type check.
+
+It plugs into the shared research layer like any model: `panelView()` shows the layer its tested prices as options
+("$99 a month") plus its segments, questions and 1 to 3 discussion rounds; `models/idea-test/profile.ts` registers
+`IDEA_TEST_PROFILE` (estimate from the plan shape, 10 to 60 personas, a panel step of 3 for B2B only, so the layer's
+`panel.step` may be a function of the inputs). Adapter: `adapters/concordia.ts` sends the approved focus group by key,
+the evidence without links, the protocol and the accepted token cap, and returns the scenario's protocol transcript
+(links and phone numbers the business didn't write are scrubbed from it) with `price_acceptance` findings per tested
+price and `purchase_intent` at the proposed price. Scenario: `engines/concordia/service/scenarios/idea_test.py`.
 
 ## The standard ResearchResult (`modules/research/types.ts`)
 
@@ -59,7 +77,45 @@ Checked with `ResearchResultSchema` before anything is stored; an invalid answer
 - `evidence`: sources with http(s) links only
 - `runMetadata`: model, engine, engine commit, LLM model, persona count, rounds, tokens, cost, duration
 
+## The shared research layer (migration 0037)
+
+Design: `docs/superpowers/specs/2026-12-04-research-layer-design.md`. Every model goes through the same steps:
+
+1. `prepare(actor, meta, id)` → `preparing`: a background job gathers evidence (`modules/research/evidence.ts`: market web
+   search, academic papers, competitor news, the business's own sales history as anonymised counts from
+   `sales.audienceFacts`), stores it in `research.evidence` (E1, E2... with link, published and retrieved dates), drafts
+   or reuses personas (`research.personas`, the business's library) and proposes a focus group → `awaiting_approval`.
+   The prepare fee is the platform setting `research.prepareFeeCredits` (default 0; super admin `setResearchSettings`).
+2. `focusGroupFor`, `updatePersona`, `addPersona`, `removeFromFocusGroup`, `moveToGroup`, then `approveFocusGroup`
+   (permission `research.approve`). Approval freezes a snapshot; that is what the engine gets. Size is checked against
+   the model's `ModelProfile.panel` and the plan cap.
+3. `estimateCost` → `{ credits, estimateId }`; `run(actor, meta, id, { acceptedEstimateId })` holds the credits
+   (ledger op `research_tokens`). Unused credits come back at the end; all of them on failure or cancel.
+4. Engines receive a `RunPlan` (persona records with keys P01..., evidence without links, Learning phrases, protocol,
+   `limits.maxTokens`) and return `{ result, transcript }`. `protocol.ts` checks the five stages (independent evaluation,
+   group discussion, adversarial review, interviews, synthesis) and traces every claim to gathered evidence or labels it
+   `simulated_opinion`; the evidence list shown is always ours.
+5. On completion: transcript saved, prediction saved (`research.predictions`, `predictionFor`), findings compared with
+   other models in the same `studyId` (`research.validations`, `validationsFor`), event `research.validation_conflict`.
+
+Plug-in points for model threads: `registerModelProfile(modelType, { estimate, panel, maxRounds })`,
+`registerEvidenceSource({ key, gather })`. Learning feeds back through `learning.grounding_updated` (consumer
+`research.grounding`). Tests: `tests/research/layer.test.ts`.
+
 ## Not built yet
 
-Real HTTP engine adapters, research screens, charging research credits, and mapping `buyerProfile` onto prospect search
-filters (the sales hand-off).
+Real HTTP engine adapters, research screens, a live persona writer (the demo writer is deterministic), the Marketing
+department's budget gate in `run`, and mapping `buyerProfile` onto prospect search filters (the sales hand-off).
+
+## AI simulation disclaimer
+
+- `createExperiment`, `prepare` and `run` refuse with `{ ok: false, field: "consent" }` until the signed-in person has accepted the
+  current disclaimer version (per person, per business). Send them to `/app/research/consent?next=<this page>`.
+- Wording and version: `modules/disclaimer/text.ts`. Changing the agreed wording needs a new version and fingerprint
+  (`modules/disclaimer/fingerprint.ts`); a new version asks everyone to accept again.
+- Screens use `components/research/Disclaimer.tsx`: `SimulationNotice` (top of results) and `SimulationFooter` (bottom),
+  `SimulatedLabel kind="persona"` on persona cards and quotes, `SimulatedLabel kind="sales"` on buyer profiles and
+  playbooks sent to sales, `OutcomeCaveat` in desired-outcome mode.
+- Exports: `withDisclaimer(html)` for shared links and HTML-to-PDF, `disclaimerText("short" | "full")` for other PDF
+  renderers. tests/disclaimer/screens.test.tsx fails if a research file named `*export*`, `*pdf*` or `*share*` doesn't
+  import the disclaimer.
