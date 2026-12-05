@@ -7,6 +7,7 @@ import { withPlatform, withSystem, withTenant, SYSTEM_USER_ID } from "@/shared/d
 import type { Queryable } from "@/shared/db/client";
 import { audit } from "@/shared/security/audit";
 import { publish } from "@/shared/events/outbox";
+import { assertCurrentConsent, ConsentRequired } from "@/modules/disclaimer";
 import { EngineNotFound, type EngineRef } from "./contract";
 import { engineByKey, engineFor } from "./engine";
 import * as R from "./repo";
@@ -23,6 +24,7 @@ import {
  *   the signed-in person (never from the caller), and every call is checked on the server (research.workspace: owners
  *   and the Marketing department) and runs inside that business's row-level security.
  * - run() only queues. The engine is called by runResearchJobs, from the scheduled job, never while a request waits.
+ * - Creating or running an experiment needs the person's acceptance of the current AI simulation disclaimer (modules/disclaimer).
  * - Engines are outside our trust boundary: their answers are checked against ResearchResultSchema before anything is
  *   stored, their error text is never shown, and which engine ran is only shown in the super admin console.
  */
@@ -71,6 +73,8 @@ async function tx<T>(actor: Actor, fn: (c: Ctx) => Promise<Result<T>>): Promise<
       return { ok: false, error: msg, field: i?.path.join(".") || undefined };
     }
     if (e instanceof ReadOnlyAccount) return { ok: false, error: e.message };
+    // field "consent": the screen sends the person to read and accept the AI simulation disclaimer.
+    if (e instanceof ConsentRequired) return { ok: false, error: e.message, field: "consent" };
     throw e;
   }
 }
@@ -84,6 +88,7 @@ const mustGet = async (c: Ctx, id: string, lock = false) => (await R.get(c.q, c.
 export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof CreateExperimentSchema>): Promise<Result<{ experimentId: string }>> {
   return tx(actor, async (c) => {
     const p = CreateExperimentSchema.parse(input);
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     await assertWritable(c.q, c.tenantId, actor.role === "owner" ? "owner" : "team");
     if ((await R.createdSince(c.q, c.tenantId, new Date(Date.now() - 3600_000))) >= HOURLY_LIMIT)
       refuse(`Your business has set up ${HOURLY_LIMIT} experiments in the last hour. Try again later.`);
@@ -102,6 +107,7 @@ export function run(actor: Actor, meta: Meta, experimentId: string): Promise<Res
     const e = await mustGet(c, experimentId, true);
     if (isActive(e.status)) refuse("This experiment is already running.");
     if (e.status === "complete") refuse("This experiment has already finished. Copy it to run it again.");
+    await assertCurrentConsent(c.q, c.tenantId, c.userId);
     await assertWritable(c.q, c.tenantId, actor.role === "owner" ? "owner" : "team");
     // Serialise the limit check per business, so two clicks at once can't both get past it.
     await c.q.query("select pg_advisory_xact_lock(hashtextextended('research.active:' || $1, 0))", [c.tenantId]);

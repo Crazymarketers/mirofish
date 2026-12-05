@@ -12,7 +12,7 @@ import type { Actor } from "@/modules/identity/permissions";
 import { dispatchEvents } from "@/shared/events/consume";
 import { publish } from "@/shared/events/outbox";
 import { withPlatform, withSystem } from "@/shared/db/tenant";
-import { PLATFORM_ACTOR, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
+import { PLATFORM_ACTOR, acceptDisclaimer, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
 
 /**
  * The research → sales → learning loop, end to end with the mock engine and the demo prospect data:
@@ -101,6 +101,7 @@ beforeAll(async () => {
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
   otherLead = { userId: await makeUser(o, "marketing_lead"), tenantId: o, role: "marketing_lead" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
+  await acceptDisclaimer(owner, mlead, otherOwner, otherLead);
 });
 beforeEach(() => {
   clock = { t: Date.now() };
@@ -112,6 +113,7 @@ afterEach(() => { setEngineForTests(null); Research.setJobTimingForTests(null); 
 describe("1. research → buyer list and playbook", () => {
   it("a marketing member can't send a buyer profile directly; it reaches sales once a lead approves their submission", async () => {
     const member: Actor = { userId: await makeUser(t, "marketing_member"), tenantId: t, role: "marketing_member" };
+    await acceptDisclaimer(member);
     const id = await completedExperiment(member);
     await expect(Research.sendBuyerProfile(member, meta, id)).rejects.toBeInstanceOf(ForbiddenError);
     const { id: approvalId } = ok(await Marketing.submit(member, meta, { kind: "buyer_profile", title: "Dental clinic owners", payload: {}, experimentId: id }));

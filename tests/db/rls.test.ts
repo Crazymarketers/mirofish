@@ -41,6 +41,7 @@ const TENANT_TABLES = [
   "integrations.texting_registrations",
   "research.experiments",
   "research.jobs",
+  "disclaimer.acceptances",
   "sales.playbooks",
   "ads.campaign_drafts",
   "ads.receipts",

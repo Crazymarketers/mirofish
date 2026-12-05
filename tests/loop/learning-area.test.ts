@@ -12,7 +12,7 @@ import type { Actor } from "@/modules/identity/permissions";
 import { dispatchEvents } from "@/shared/events/consume";
 import { publish } from "@/shared/events/outbox";
 import { withPlatform, withSystem } from "@/shared/db/tenant";
-import { PLATFORM_ACTOR, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
+import { PLATFORM_ACTOR, acceptDisclaimer, makeTenant, makeUser, seedPriceBook } from "../helpers/fixtures";
 
 /**
  * The Learning area: one page for marketing and the owner, an owner card and the console's accuracy per engine, plus the
@@ -85,6 +85,7 @@ beforeAll(async () => {
   otherOwner = { userId: await makeUser(o, "owner"), tenantId: o, role: "owner" };
   otherLead = { userId: await makeUser(o, "marketing_lead"), tenantId: o, role: "marketing_lead" };
   admin = { userId: await makeUser(null, "super_admin"), tenantId: null, role: "super_admin" };
+  await acceptDisclaimer(owner, mlead, otherOwner, otherLead);
   panel = await completed(mlead, "buyer_panel");
   reaction = await completed(mlead, "social_reaction");
   market = await completed(mlead, "market_simulation");
