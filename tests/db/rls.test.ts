@@ -132,6 +132,13 @@ describe("tenant isolation (row-level security)", () => {
     expect(upd.rowCount).toBe(0);
   });
 
+  it("a business can read the public figures cache but never change it", async () => {
+    await expect(withTenant(asA(), (q) =>
+      q.query("insert into research.public_figures(country_code, indicator, value, year, fetched_at) values ('ZZ', 'X', 1, 2024, now())"))).rejects.toThrow(/row-level security|permission denied/);
+    const upd = await withTenant(asA(), (q) => q.query("update research.public_figures set value = 0"));
+    expect(upd.rowCount).toBe(0);
+  });
+
   it("the platform context sees every business", async () => {
     const rows = await withPlatform(PLATFORM_ACTOR, (q) => q.query("select distinct tenant_id from billing.credit_ledger"));
     const ids = rows.rows.map((r) => r.tenant_id);
@@ -224,7 +231,9 @@ describe("database roles and RLS coverage", () => {
             -- Where each event consumer has read up to: platform-only, no tenant data (listed in PLATFORM_ONLY).
             'platform.event_cursors',
             -- The national Do Not Call registry and its import log: platform-wide, fingerprints only (listed in PLATFORM_ONLY).
-            'integrations.national_dnc','integrations.dnc_imports')
+            'integrations.national_dnc','integrations.dnc_imports',
+            -- World Bank figures per country (Market research): public data, readable by all, written only by the platform (checked above).
+            'research.public_figures')
           and not exists (select 1 from information_schema.columns c where c.table_schema = tables.table_schema and c.table_name = tables.table_name and c.column_name = 'tenant_id')`);
       expect(r.rows.map((x) => x.t)).toEqual([]);
     } finally {

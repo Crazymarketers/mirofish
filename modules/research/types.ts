@@ -17,15 +17,15 @@ import { IdeaTestBlockSchema } from "./models/idea-test/result";
  * idea_test replaced scenario_simulation on 2026-12-04 (the business-facing models are Ad, Idea, Reaction and Market).
  * Scenario simulation never ran in production, so nothing was migrated.
  */
-export const MODEL_TYPES = ["buyer_panel", "idea_test", "social_reaction", "market_simulation"] as const;
+export const MODEL_TYPES = ["buyer_panel", "idea_test", "reaction", "market"] as const;
 export type ModelType = (typeof MODEL_TYPES)[number];
 
 /** What each model is called and does, in the words a business sees. */
 export const MODEL_LABELS: Record<ModelType, { name: string; summary: string }> = {
   buyer_panel: { name: "Buyer panel", summary: "Simulated buyers react to your offer one by one, then discuss it as a group." },
   idea_test: { name: "Idea test", summary: "Simulated buyers decide whether to buy a new product or offer, at what price, and whether they'd stay." },
-  social_reaction: { name: "Social reaction", summary: "Simulated people react to your message and to each other, as they would online." },
-  market_simulation: { name: "Market simulation", summary: "A larger simulated market shows which segments take up your offer, and why." },
+  reaction: { name: "Reaction", summary: "See how customers, staff, competitors, media and communities react to an announcement, and how opinion shifts over time." },
+  market: { name: "Market", summary: "Compare 2 to 10 markets for your product and price, ranked with reasons and an entry plan for each." },
 };
 
 // ---------- Status ----------
@@ -99,21 +99,89 @@ export const InputsSchema = z.object({
 export type Audience = z.output<typeof AudienceSchema>;
 export type Inputs = z.output<typeof InputsSchema>;
 
-/** Inputs as stored: the panel shape, or a model's own shape for models that have one (Idea test). */
-export type ExperimentInputs = Inputs | IdeaTestInputs;
+// ---------- Reaction inputs ----------
+
+export const ANNOUNCEMENT_TYPES = ["launch", "price_rise", "pr_campaign", "crisis_statement", "policy", "other"] as const;
+export const STAKEHOLDER_KINDS = ["customers", "employees", "competitors", "media", "communities", "investors", "partners", "other"] as const;
+export const CHANNELS = ["press", "social", "email", "website", "in_store", "internal"] as const;
+const WEIGHTS = ["low", "medium", "high"] as const;
+/** Seed documents are the business's own text: capped per document and in total, and never logged, audited or sent in events. */
+export const SEED_TOTAL_MAX = 60_000;
+
+const uniqueBy = <T>(key: (x: T) => string) => (xs: T[]) => new Set(xs.map(key)).size === xs.length;
+
+export const ReactionInputsSchema = z.object({
+  announcementType: z.enum(ANNOUNCEMENT_TYPES, { message: "Pick what kind of announcement this is" }),
+  channels: z.array(z.enum(CHANNELS)).min(1).max(4, "Up to 4 channels").refine(uniqueBy((c: string) => c), "Each channel once").default(["social"]),
+  stakeholders: z.array(z.object({
+    kind: z.enum(STAKEHOLDER_KINDS),
+    label: text(1, 80, "The group name"),
+    description: text(1, 400, "The group description").optional(),
+    weight: z.enum(WEIGHTS).default("medium"),
+  }).strict()).min(1, "Add at least one stakeholder group").max(6, "Up to 6 stakeholder groups")
+    .refine(uniqueBy((g: { label: string }) => g.label.toLowerCase()), "Give each stakeholder group a different name"),
+  seedDocuments: z.array(z.object({ title: text(1, 120, "The document title"), text: text(1, 20_000, "A seed document") }).strict())
+    .max(5, "Up to 5 seed documents").default([])
+    .refine((ds) => ds.reduce((n, d) => n + d.text.length, 0) <= SEED_TOTAL_MAX, `Seed documents can be up to ${SEED_TOTAL_MAX.toLocaleString("en-US")} characters in total`),
+  competitors: z.array(z.object({ name: text(1, 80, "The competitor name"), note: text(1, 300, "The competitor note").optional() }).strict())
+    .max(5, "Up to 5 competitors").default([]),
+  questions: list(8, 300, "Questions").default([]),
+  rounds: z.number().int().min(3, "At least 3 rounds").max(10, "Up to 10 rounds").default(5),
+  personaCount: z.number().int().min(20, "At least 20 people").max(200, "Up to 200 people").default(60),
+}).strict();
+
+// ---------- Market inputs ----------
+
+export const MARKET_KINDS = ["country", "state", "city"] as const;
+export const PRICE_PERIODS = ["one_time", "monthly", "yearly"] as const;
+const Currency = z.string().regex(/^[A-Z]{3}$/, "Use a three-letter currency code, like USD");
+
+export const MarketInputsSchema = z.object({
+  product: z.object({
+    name: text(1, 80, "The product name"),
+    category: text(1, 80, "The product category"),
+    sells: z.enum(["b2b", "b2c"]),
+    price: z.object({ amount: z.number().positive("The price must be more than 0").max(1_000_000), currency: Currency, period: z.enum(PRICE_PERIODS) }).strict(),
+  }).strict(),
+  markets: z.array(z.object({
+    name: text(1, 80, "The market name"),
+    kind: z.enum(MARKET_KINDS),
+    countryCode: z.string().transform((c) => c.trim().toUpperCase()).pipe(z.string().regex(/^[A-Z]{2}$/, "Use the two-letter country code, like KE")),
+  }).strict()).min(2, "Compare at least 2 markets").max(10, "Up to 10 markets")
+    .refine(uniqueBy((m: { name: string; countryCode: string }) => `${m.name.toLowerCase()}|${m.countryCode}`), "Each market can only be listed once"),
+  horizonMonths: z.union([z.literal(12), z.literal(24), z.literal(36)]).default(24),
+  personaCount: z.number().int().min(20, "At least 20 people per market").max(100, "Up to 100 people per market").default(40),
+}).strict();
+
+export type ReactionInputs = z.output<typeof ReactionInputsSchema>;
+export type MarketInputs = z.output<typeof MarketInputsSchema>;
+/** Inputs as stored: the panel shape, or a model's own shape for models that have one (Idea test, Reaction, Market). */
+export type ExperimentInputs = Inputs | IdeaTestInputs | ReactionInputs | MarketInputs;
 export type { IdeaTestInputs };
 export { isIdeaTestInputs };
-/** How many personas the run uses, whichever input shape it has. */
-export const panelSize = (i: ExperimentInputs): number => i.personaCount;
+export const isReactionInputs = (i: unknown): i is ReactionInputs => !!i && typeof i === "object" && "stakeholders" in i && "announcementType" in i;
+export const isMarketInputs = (i: unknown): i is MarketInputs => !!i && typeof i === "object" && "markets" in i && "product" in i;
+/** Market focus groups: one per market, named by the market (with its country code when two markets share a name). */
+export function marketGroupNames(i: MarketInputs): string[] {
+  return i.markets.map((m) => (i.markets.filter((x) => x.name.toLowerCase() === m.name.toLowerCase()).length > 1 ? `${m.name} (${m.countryCode})` : m.name));
+}
 /**
  * The panel-shaped view of any model's inputs, for the shared layer (evidence, personas, protocol, estimate). An Idea
  * test's tested prices are its options ("$99 a month"), so option scores and price findings line up across models.
+ * Reaction's groups are its stakeholder groups; Market has one group per market, a panel per market, and one discussion
+ * round per year of the horizon (1, 2 or 3), which fits the plans' round limits (adoption is still per quarter).
  */
-export const panelView = (i: ExperimentInputs): Inputs =>
-  isIdeaTestInputs(i)
-    ? { options: i.pricing.pricePoints.map((p) => priceLabel(p, i.pricing.currency, i.pricing.model, i.pricing.unit)), segments: i.segments,
-        questions: i.questions, personaCount: i.personaCount, rounds: i.rounds }
-    : i;
+export const panelView = (i: ExperimentInputs): Inputs => {
+  if (isIdeaTestInputs(i)) {
+    return { options: i.pricing.pricePoints.map((p) => priceLabel(p, i.pricing.currency, i.pricing.model, i.pricing.unit)), segments: i.segments,
+      questions: i.questions, personaCount: i.personaCount, rounds: i.rounds };
+  }
+  if (isReactionInputs(i)) return { options: [], segments: i.stakeholders.map((g) => g.label), questions: i.questions, personaCount: i.personaCount, rounds: i.rounds };
+  if (isMarketInputs(i)) return { options: [], segments: marketGroupNames(i), questions: [], personaCount: i.personaCount * i.markets.length, rounds: i.horizonMonths / 12 };
+  return i;
+};
+/** How many personas the run uses, whichever input shape it has. */
+export const panelSize = (i: ExperimentInputs): number => panelView(i).personaCount;
 
 const Domain = z.string().transform((s) => clean(s).toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/^www\./, ""))
   .pipe(z.string().regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, "Enter competitor websites like example.com").max(120));
@@ -126,17 +194,27 @@ const experimentCommon = {
   /** Competitor websites to gather news about as evidence. */
   competitors: z.array(Domain).max(5, "Up to 5 competitors").default([]),
 };
-const PANEL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, "idea_test"> => m !== "idea_test");
+type OwnInputsModel = "idea_test" | "reaction" | "market";
+const PANEL_MODELS = MODEL_TYPES.filter((m): m is Exclude<ModelType, OwnInputsModel> => m !== "idea_test" && m !== "reaction" && m !== "market");
 const PanelExperiment = z.object({
-  modelType: z.enum(PANEL_MODELS as [Exclude<ModelType, "idea_test">, ...Exclude<ModelType, "idea_test">[]]),
+  modelType: z.enum(PANEL_MODELS as [Exclude<ModelType, OwnInputsModel>, ...Exclude<ModelType, OwnInputsModel>[]]),
   inputs: InputsSchema.default(InputsSchema.parse({})),
   ...experimentCommon,
 }).strict();
 /** brief is the idea itself; audience is the target customer. */
 const IdeaTestExperiment = z.object({ modelType: z.literal("idea_test"), inputs: IdeaTestInputsSchema, ...experimentCommon }).strict();
 
-export const CreateExperimentSchema = z.discriminatedUnion("modelType", [PanelExperiment, IdeaTestExperiment],
+/** brief is the announcement or action. */
+const ReactionExperiment = z.object({ modelType: z.literal("reaction"), inputs: ReactionInputsSchema, ...experimentCommon }).strict();
+const MarketExperiment = z.object({ modelType: z.literal("market"), inputs: MarketInputsSchema, ...experimentCommon }).strict();
+
+export const CreateExperimentSchema = z.discriminatedUnion("modelType", [PanelExperiment, IdeaTestExperiment, ReactionExperiment, MarketExperiment],
   { error: (i) => (i.code === "invalid_union" ? "Pick a research model" : undefined) });
+
+/** The inputs schema for a model, for reading stored experiments back. */
+export function inputsSchemaFor(m: ModelType) {
+  return m === "reaction" ? ReactionInputsSchema : m === "market" ? MarketInputsSchema : m === "idea_test" ? IdeaTestInputsSchema : InputsSchema;
+}
 
 // ---------- The standard ResearchResult ----------
 
@@ -175,6 +253,82 @@ const Theme = z.object({
   evidenceIds: Cites,
   basis: Basis,
 });
+
+const Sentiment = z.number().min(-100).max(100);
+const Pct = z.number().min(0).max(100);
+
+export const ReactionBlockSchema = z.object({
+  announcementType: z.enum(ANNOUNCEMENT_TYPES),
+  riskLevel: z.enum(["low", "medium", "high", "critical"]),
+  riskReasons: z.array(Short(300)).min(1).max(5),
+  groups: z.array(z.object({
+    label: Short(80),
+    kind: z.enum(STAKEHOLDER_KINDS),
+    startSentiment: Sentiment,
+    endSentiment: Sentiment,
+    shares: z.object({ positive: z.number().min(0).max(1), neutral: z.number().min(0).max(1), negative: z.number().min(0).max(1) })
+      .refine((x) => Math.abs(x.positive + x.neutral + x.negative - 1) <= 0.01, "Shares must add up to 1"),
+    summary: Short(600),
+    topConcerns: z.array(Short(200)).max(5),
+    likelyActions: z.array(Short(200)).max(5),
+  }).strict()).min(1).max(6),
+  /** Round 0 is everyone's first reaction alone; then one point per round of spread. */
+  timeline: z.array(z.object({
+    round: z.number().int().min(0),
+    label: Short(40),
+    sentiment: Sentiment,
+    groups: z.array(z.object({ group: Short(80), sentiment: Sentiment }).strict()).max(6),
+    volume: Pct,
+    event: Short(300),
+  }).strict()).min(2).max(11).refine((t) => t.every((p, i) => p.round === i), "Timeline rounds must run 0, 1, 2..."),
+  narratives: z.array(z.object({
+    rank: z.number().int().min(1), label: Short(120), detail: Short(600), originGroup: Short(80), reach: z.number().min(0).max(1),
+    sentiment: Sentiment, trend: z.enum(["rising", "steady", "fading"]), exampleQuote: Short(400),
+  }).strict()).max(8).refine(ranked, "Narratives must be ranked 1, 2, 3..."),
+  /** Simulated people, described by role. There is deliberately no name field. */
+  influencers: z.array(z.object({
+    rank: z.number().int().min(1), group: Short(80), role: Short(200), influence: Pct, stance: z.enum(["positive", "neutral", "negative"]), why: Short(400),
+  }).strict()).max(8).refine(ranked, "Influencers must be ranked 1, 2, 3..."),
+  backlash: z.object({ level: z.enum(["low", "medium", "high", "critical"]), triggers: z.array(Short(200)).max(5), earlyWarningSigns: z.array(Short(200)).max(5) }).strict(),
+  competitorResponses: z.array(z.object({ competitor: Short(80), move: Short(300), likelihood: Level, counter: Short(300) }).strict()).max(5),
+  messaging: z.array(z.object({ rank: z.number().int().min(1), group: Short(80), message: Short(400), why: Short(400), avoid: z.array(Short(100)).max(5) }).strict())
+    .max(6).refine(ranked, "Messages must be ranked 1, 2, 3..."),
+}).strict();
+
+export const BASES = ["figure", "simulation", "ai_judgement"] as const;
+/** An evidence id (E1, E2...) as the app numbers the gathered evidence. */
+const Ref = z.string().regex(/^E[0-9]{1,3}$/);
+const MarketBasis = z.enum(BASES);
+export const DIMENSIONS = ["purchasing", "affordability", "culturalFit", "techReadiness", "distribution", "regulation", "growth"] as const;
+const Dim = z.object({ score: Pct, basis: MarketBasis }).strict();
+
+export const MarketBlockSchema = z.object({
+  horizonMonths: z.union([z.literal(12), z.literal(24), z.literal(36)]),
+  price: z.object({ amount: z.number().positive(), currency: z.string().regex(/^[A-Z]{3}$/), period: z.enum(PRICE_PERIODS), yearlyUsd: z.number().min(0).nullable() }).strict(),
+  markets: z.array(z.object({
+    rank: z.number().int().min(1),
+    name: Short(80),
+    kind: z.enum(MARKET_KINDS),
+    countryCode: z.string().regex(/^[A-Z]{2}$/),
+    score: Pct,
+    verdict: z.enum(["enter_now", "enter_later", "avoid"]),
+    reasons: z.array(z.object({ text: Short(400), basis: MarketBasis, evidenceId: Ref.optional() }).strict()).min(1).max(6)
+      .refine((rs) => rs.every((x) => x.basis !== "figure" || !!x.evidenceId), "A reason based on a figure must name its source"),
+    dimensions: z.object(Object.fromEntries(DIMENSIONS.map((d) => [d, Dim])) as Record<(typeof DIMENSIONS)[number], typeof Dim>).strict(),
+    adoption: z.array(z.object({ month: z.number().int().min(0).max(36), percent: Pct }).strict()).max(13),
+    entryStrategy: z.object({
+      mode: z.enum(["direct", "partner", "distributor", "online_only", "pilot_city"]),
+      firstSteps: z.array(Short(200)).max(5), channels: z.array(Short(80)).max(5), pricingAdvice: Short(300),
+    }).strict(),
+    prioritySegments: z.array(z.object({ segment: Short(120), why: Short(300) }).strict()).max(3),
+    localisation: z.array(z.object({ area: z.enum(["language", "payments", "pricing", "product", "support", "legal", "marketing"]), need: Short(300) }).strict()).max(6),
+    economicRisks: z.array(z.object({ risk: Short(200), level: Level, basis: MarketBasis }).strict()).max(5),
+    figures: z.array(z.object({
+      indicator: Short(40), label: Short(80), value: z.number(), unit: Short(40), year: z.number().int().min(1960).max(2100), evidenceId: Ref, countryLevel: z.boolean(),
+    }).strict()).max(12),
+  }).strict()).min(2).max(10).refine(ranked, "Markets must be ranked 1, 2, 3..."),
+  crossMarketNotes: z.array(Short(400)).max(3),
+}).strict();
 
 export const ResearchResultSchema = z.object({
   /** One sentence. */
@@ -218,7 +372,7 @@ export const ResearchResultSchema = z.object({
     locations: z.array(Short(80)).max(10),
     jobTitles: z.array(Short(80)).min(1).max(15),
     signals: z.array(z.object({ kind: z.enum(["hiring", "expanding", "website", "tech", "funding", "other"]), detail: Short(200) })).max(10),
-  }),
+  }).nullable(),
   evidence: z.array(z.object({
     id: Short(20),
     title: Short(200),
@@ -227,7 +381,7 @@ export const ResearchResultSchema = z.object({
     /** Filled in by the app from the evidence it gathered (engines can't set links or dates the app didn't find). */
     publishedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
     retrievedAt: z.string().max(40).nullable().optional(),
-  })).min(1).max(60),
+  })).min(1).max(60).refine(uniqueBy((e: { id: string }) => e.id), "Evidence ids must be unique"),
   /**
    * Comparable findings for cross-model validation (optional; the app also derives them from segments, scores and
    * objections). value is 0 to 100.
@@ -253,10 +407,23 @@ export const ResearchResultSchema = z.object({
   }),
   /** The Idea test's own section. Required for an Idea test, absent for every other model. */
   ideaTest: IdeaTestBlockSchema.optional(),
+  /** Reaction only: how each stakeholder group reacts and how opinion moves. */
+  reaction: ReactionBlockSchema.optional(),
+  /** Market only: the markets ranked, with an entry plan for each. */
+  market: MarketBlockSchema.optional(),
 }).superRefine((r, ctx) => {
-  const idea = r.runMetadata.modelType === "idea_test";
-  if (idea && !r.ideaTest) ctx.addIssue({ code: "custom", path: ["ideaTest"], message: "An Idea test needs its Idea test section" });
-  if (!idea && r.ideaTest) ctx.addIssue({ code: "custom", path: ["ideaTest"], message: "Only an Idea test has an Idea test section" });
+  const m = r.runMetadata.modelType;
+  const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  const idea = m === "idea_test";
+  if (idea && !r.ideaTest) issue(["ideaTest"], "An Idea test needs its Idea test section");
+  if (!idea && r.ideaTest) issue(["ideaTest"], "Only an Idea test has an Idea test section");
+  if ((m === "reaction") !== !!r.reaction) issue(["reaction"], m === "reaction" ? "A reaction result needs its reaction section" : "Only a reaction result has a reaction section");
+  if ((m === "market") !== !!r.market) issue(["market"], m === "market" ? "A market result needs its market section" : "Only a market result has a market section");
+  // Reaction finds no buyers; Market has none for consumer products or when no job titles were given. Nothing is invented.
+  // Market citations are checked against the gathered evidence after the run (traceMarket), like every other citation.
+  if (m === "reaction" && r.buyerProfile !== null) issue(["buyerProfile"], "A reaction result has no buyer profile");
+  if (m !== "reaction" && m !== "market" && r.buyerProfile === null) issue(["buyerProfile"], "This result needs a buyer profile");
+  if (r.reaction && r.reaction.timeline.length !== r.runMetadata.rounds + 1) issue(["reaction", "timeline"], "The timeline needs one point per round, plus the first reactions");
 });
 
 export type ResearchResult = z.output<typeof ResearchResultSchema>;
@@ -339,6 +506,14 @@ export type RunPlan = {
   protocol: { stages: readonly ProtocolStage[]; rounds: number; interviews: number; questions: string[] };
   /** The engine must stop at this many tokens: it is the estimate the business accepted. */
   limits: { maxTokens: number };
+  /** Market only: the public figures the app holds for each market, and the price in US dollars a year. */
+  market?: MarketContext;
+};
+
+/** Figures per market as the engine sees them; evidenceId is the market's World Bank evidence item, when there is one. */
+export type MarketContext = {
+  yearlyUsd: number | null;
+  markets: { name: string; countryCode: string; evidenceId: string | null; affordability: number | null; figures: { indicator: string; label: string; value: number; unit: string; year: number }[] }[];
 };
 
 /**

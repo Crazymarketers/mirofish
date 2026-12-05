@@ -327,14 +327,14 @@ describe("4. the run protocol and claim tracing", () => {
 });
 
 describe("5. cross-model validation", () => {
-  it("flags conflicts between two models in the same study, and agreements", async () => {
+  it("flags conflicts between two models in the same study", async () => {
     const study = randomUUID();
     const scored = (score: number): ResearchEngine => {
       const base = mockEngine({ now: () => clock.t });
       return { ...base, createExperiment: async (p) => base.createExperiment(p), getResults: async (ref) => {
         const out = await base.getResults(ref);
         const result = structuredClone(out.result) as Research.ResearchResultInput;
-        result.scores = result.scores.map((s, i) => ({ ...s, score: i === 0 ? score : 50 }));
+        result.scores = result.scores.map((s) => ({ ...s, score: s.label === "$99 a month" ? score : 50 }));
         result.findings = [{ dimension: "price_acceptance", subject: "$99 a month", value: score }];
         return { ...out, result };
       } };
@@ -343,11 +343,16 @@ describe("5. cross-model validation", () => {
     const a = await approved(owner, { ...INPUT, studyId: study });
     await runToEnd(owner, a);
     setEngineForTests(scored(30));
-    const b = await approved(owner, { ...INPUT, modelType: "market_simulation", studyId: study });
+    // The second model is an Idea test: its tested prices are its options, so "$99 a month" lines up with the panel's.
+    const b = await approved(owner, { ...INPUT, modelType: "idea_test", studyId: study, inputs: {
+      problem: "Dental clinics lose bookings when nobody answers the phone during busy hours.", market: "b2b",
+      pricing: { proposedPrice: 99, model: "subscription_monthly", pricePoints: [79, 99, 119] }, alternatives: [{ name: "Answering service", kind: "competitor" }],
+      features: ["Books straight into the calendar"], personaCount: 12,
+    } });
     await runToEnd(owner, b);
     const v = ok(await Research.validationsFor(owner, b));
     expect(v.find((x) => x.dimension === "price_acceptance")).toMatchObject({ verdict: "conflict", value: 30, otherValue: 80, otherModelName: "Buyer panel" });
-    expect(v.find((x) => x.dimension === "option_score" && x.subject === "$899 a year")).toMatchObject({ verdict: "agree" });
+    expect(v.find((x) => x.dimension === "option_score" && x.subject === "$99 a month")).toMatchObject({ verdict: "conflict", value: 30, otherValue: 80 });
     expect(ok(await Research.validationsFor(owner, a)).find((x) => x.dimension === "price_acceptance")).toMatchObject({ value: 80, otherValue: 30 });
     const ev = await db("select 1 from platform.events_outbox where type = 'research.validation_conflict' and payload->>'experimentId' = $1", [b]);
     expect(ev.length).toBe(1);
