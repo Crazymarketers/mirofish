@@ -21,6 +21,17 @@ const RULES = {
   "research.workspace": ["owner", "cmo"],
   /** Edit and approve a focus group, accept a cost estimate and start a run (shared research layer). */
   "research.approve": ["owner", "cmo"],
+  // Marketing department keys (the Marketing department change renames cmo to marketing_lead / marketing_member).
+  /** Approve: send a buyer profile to sales, approve a research list and its playbook. */
+  "marketing.approve": ["owner", "cmo"],
+  /** Summarised sales insight and prediction accuracy. Aggregates only, never a single call, email or rep. */
+  "marketing.insight": ["owner", "cmo"],
+  /** Approved playbooks (objections, answers, messaging). Everyone in the business. */
+  "playbooks.read": ["owner", "cmo", "sales"],
+  /** Revenue influenced by research, credits spent and return. */
+  "research.owner_summary": ["owner"],
+  /** Log post-launch observations by hand on the Learning page. Marketing lead (and owner) only, never a marketing member. */
+  "learning.record_signal": ["owner", "cmo"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof RULES;

@@ -59,7 +59,7 @@ Checked with `ResearchResultSchema` before anything is stored; an invalid answer
 - `evidence`: sources with http(s) links only
 - `runMetadata`: model, engine, engine commit, LLM model, persona count, rounds, tokens, cost, duration
 
-## The shared research layer (migration 0035)
+## The shared research layer (migration 0037)
 
 Design: `docs/superpowers/specs/2026-12-04-research-layer-design.md`. Every model goes through the same steps:
 

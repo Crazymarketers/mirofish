@@ -77,6 +77,18 @@ export async function twoTenants() {
       await q.query("insert into integrations.texting_registrations(tenant_id, details_ct, updated_by) values ($1, 'x', $2)", [t, u]);
       const rx = (await q.query<{ id: string }>("insert into research.experiments(tenant_id, created_by, model_type, brief, audience) values ($1, $2, 'buyer_panel', 'A test brief that is long enough', '{}') returning id", [t, u])).rows[0].id;
       await q.query("insert into research.jobs(tenant_id, experiment_id, operation, status) values ($1, $2, 'start', 'done')", [t, rx]);
+      await q.query("insert into sales.playbooks(tenant_id, experiment_id, list_id, title) values ($1, $2, $3, 'Test playbook')", [t, rx, li]);
+      await q.query("insert into ads.campaign_drafts(tenant_id, experiment_id, option_label, headline, body, created_by) values ($1, $2, 'A', 'H', 'B', $3)", [t, rx, u]);
+      await q.query("insert into ads.receipts(tenant_id, event_id) values ($1, $2)", [t, Math.floor(Math.random() * 1e9)]);
+      await q.query("insert into learning.experiments(tenant_id, experiment_id, model_type) values ($1, $2, 'buyer_panel')", [t, rx]);
+      await q.query("insert into learning.signals(tenant_id, event_id, experiment_id, lead_id, kind, at) values ($1, $2, $3, $4, 'call_made', now())", [t, Math.floor(Math.random() * 1e9), rx, ld]);
+      await q.query("insert into learning.phrases(tenant_id, event_id, experiment_id, lead_id, outcome, category, phrase, at) values ($1, $2, $3, $4, 'not_now', 'timing', 'later', now())", [t, Math.floor(Math.random() * 1e9), rx, ld]);
+      await q.query("insert into learning.ad_campaigns(tenant_id, campaign_id, experiment_id, option_label) values ($1, $2, $3, 'A')", [t, randomUUID(), rx]);
+      await q.query("insert into learning.ad_results(tenant_id, event_id, campaign_id, experiment_id, impressions, clicks, conversions, period_end) values ($1, $2, $3, $4, 1, 0, 0, now())", [t, Math.floor(Math.random() * 1e9), randomUUID(), rx]);
+      await q.query("insert into learning.accuracy(tenant_id, experiment_id, model_type, dimension, label) values ($1, $2, 'buyer_panel', 'top_objection', 'waiting')", [t, rx]);
+      await q.query("insert into learning.changes(tenant_id, model_type, text) values ($1, 'buyer_panel', 'Test change')", [t]);
+      await q.query("insert into learning.grounding_state(tenant_id, model_type) values ($1, 'buyer_panel')", [t]);
+      await q.query("insert into learning.manual_signals(tenant_id, experiment_id, dimension, actual, observation, observed_at, recorded_by) values ($1, $2, 'price_accepted', '$79', 'Test observation', current_date, $3)", [t, rx, u]);
       await q.query("insert into privacy.deletion_requests(tenant_id, hashes, masked, channel, created_by) values ($1, array[$2], 'te•••@example.test', 'business', $3)", [t, tag.padEnd(64, "0"), u]);
     }
     await q.query("insert into admin.security_alerts(tenant_id, kind, severity, summary) values ($1,'unusual_login','high','test')", [a]);

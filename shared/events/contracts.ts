@@ -105,15 +105,60 @@ export type EventPayloads = {
   /** Evidence gathered and personas drafted: the focus group waits for approval. */
   "research.focus_group_proposed": { experimentId: string; personas: number };
   "research.focus_group_approved": { experimentId: string; personas: number };
-  /** A finished run's prediction is saved for later scoring against real results (calibration store). */
-  "research.prediction_recorded": { experimentId: string; predictionId: string; modelType: string };
   /** Two models disagree on an overlapping finding. */
   "research.validation_conflict": { experimentId: string; otherExperimentId: string; dimension: string };
-  /** Personas in a segment took in what real customers said. */
+  /**
+   * The marketing lead sent an experiment's buyer profile to sales. The profile is targeting criteria (industries, size,
+   * places, job titles, signals), never personal data; the playbook seeds are the experiment's own objections and advice.
+   */
+  "research.buyer_profile.approved": {
+    experimentId: string; modelType: string;
+    profile: {
+      industries: string[]; companySize: { minEmployees: number; maxEmployees: number | null; label: string };
+      locations: string[]; jobTitles: string[]; signals: { kind: string; detail: string }[];
+    };
+    playbook: { objections: { label: string; detail: string }[]; recommendations: { change: string; why: string }[] };
+  };
+  /** The shared research layer stored a prediction (calibration store) for a finished experiment. */
+  "research.prediction_recorded": { experimentId: string; predictionId: string; modelType: string };
+  /** Personas were refreshed with real customer language (learning.grounding_updated). */
   "research.personas_refreshed": { segment: string; personaIds: string[]; groundingVersion: number };
-  // Learning (owned by the Learning module; research consumes it)
-  /** What real customers said for one model and segment, already cleaned of emails, phones, links and names. */
-  "learning.grounding_updated": { modelType: string; segment: string; version?: number; phrases: { text: string; category: string; share: number }[] };
+  // The loop: research → sales → learning → research
+  /** Sales built a draft buyer list and playbook from a buyer profile. Nothing was revealed, so nothing was charged. */
+  "prospect_list.drafted": { listId: string; experimentId: string; companies: number; people: number };
+  /** The marketing lead approved a research list and its playbook: it now reaches sales. */
+  "prospect_list.approved": { listId: string; experimentId: string };
+  "lead.stage_changed": { leadId: string; from: string; to: string };
+  /** Something happened on a lead from a research list. segment = "industry · size band". Ids and numbers only. */
+  "sales.lead_signal": {
+    experimentId: string; leadId: string;
+    kind: "lead_added" | "call_made" | "call_connected" | "email_sent" | "email_replied" | "meeting_booked" | "meeting_held" | "outcome_tagged" | "stage_changed" | "deal_won" | "deal_lost";
+    outcome: "interested" | "too_expensive" | "not_now" | "wrong_fit" | null; stage: string | null; valueCents: number | null; segment: string; at: string;
+  };
+  /**
+   * What a customer said when the rep tagged an outcome, in their words. The only free text in any event: cleaned by sales
+   * (no emails, phone numbers, links or the lead's or company's name), at most 200 characters, and read only by learning.
+   */
+  "sales.objection_heard": { experimentId: string; leadId: string; outcome: "interested" | "too_expensive" | "not_now" | "wrong_fit"; phrase: string; segment: string; at: string };
+  /** An ad draft made from a winning option, waiting for the marketing approvals inbox. */
+  "ad.draft_created": { draftId: string; experimentId: string; optionLabel: string; submittedBy: string };
+  "ad.copy_approved": { draftId: string; experimentId: string };
+  /** Arrives once ads are live (Meta, Google). Learning already counts it. */
+  "ad.results_reported": { campaignId: string; experimentId: string; impressions: number; clicks: number; conversions: number; spendCents: number; periodEnd: string };
+  /** The marketing approvals inbox decided. editedPayload carries changed copy on "edited_approved". */
+  "marketing.approval_decided": {
+    approvalId: string; kind: string; sourceRef: { module: string; id: string }; decision: "approved" | "rejected" | "edited_approved";
+    experimentId: string | null; note: string | null; editedPayload: Record<string, unknown> | null;
+  };
+  /** A marketing lead recorded a real-world observation by hand (Reaction and Market models). */
+  "learning.manual_signal_recorded": { experimentId: string; dimension: string; metric?: string; value?: number; observedAt: string };
+  /**
+   * Real customer language for one model and segment, for that business's personas. Never leaves the business: it
+   * travels in that business's outbox and is consumed inside its row-level security.
+   */
+  "learning.grounding_updated": { modelType: string; segment: string; version: number; phrases: { text: string; category: string; share: number }[] };
+  /** A prediction got a verdict (match, partial, miss) or a new score. */
+  "learning.accuracy_updated": { experimentId: string; modelType: string; dimension: string; label: string; score: number | null };
   // Privacy (never personal data in a payload)
   "privacy.opted_out": { source: "person" | "business" | "console" | "deletion"; added: number };
   "privacy.opt_out_removed": { optOutId: string };
