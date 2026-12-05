@@ -21,13 +21,14 @@ import "./ad-test"; // registers the Ad test profile with the shared layer
 import { ImageRefused, assetsBelong, purgeExpiredAdImages, storeAdImage, touchAssets } from "./ad-images";
 import { gather } from "./evidence";
 import { personaWriter, segmentsFor, spread, withGrounding, type StoredEvidence } from "./personas";
-import { groupsFor, panelProblem, profileFor, protocolFor, type PlanShape } from "./profiles";
+import { groupsFor, panelProblem, profileFor, protocolFor, stepFor, type PlanShape } from "./profiles";
+import "./models/idea-test/profile"; // registers the Idea test profile with the shared layer
 import { checkTranscript, traceClaims } from "./protocol";
 import { compare, predictionOf } from "./validation";
 import * as R from "./repo";
 import * as L from "./layer-repo";
 import {
-  CreateExperimentSchema, MODEL_LABELS, panelView, PersonaFieldsSchema, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
+  CreateExperimentSchema, MODEL_LABELS, panelSize, panelView, PersonaFieldsSchema, STATUS_LABELS, businessView, isActive, isFinal, statusOrder, validateResult,
   type BusinessResult, type ExperimentStatus, type ModelType, type Persona, type PersonaRecord, type ResearchResult, type RunPlan, type Status,
 } from "./types";
 
@@ -115,6 +116,17 @@ const writable = (c: Ctx) => assertWritable(c.q, c.tenantId, c.actor.role === "o
 const asPlatform = <T>(fn: (q: Queryable) => Promise<T>) => withPlatform({ userId: SYSTEM_USER_ID }, fn);
 const settings = () => asPlatform((q) => researchSettings(q));
 
+/** Counts only: what was set up, never the business's words or prices. */
+function auditShape(p: z.output<typeof CreateExperimentSchema>): Record<string, string | number> {
+  if (p.modelType === "idea_test")
+    return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, market: p.inputs.market, pricePoints: p.inputs.pricing.pricePoints.length,
+      alternatives: p.inputs.alternatives.length, features: p.inputs.features.length, horizonMonths: p.inputs.horizonMonths, competitors: p.competitors.length };
+  if (p.modelType === "ad_test")
+    return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, ads: p.inputs.ads.length,
+      images: p.inputs.ads.filter((x) => x.format === "image").length, competitors: p.competitors.length };
+  return { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, options: p.inputs.options.length, competitors: p.competitors.length };
+}
+
 // ---------- Experiments ----------
 
 /** Saves a new experiment as a draft. Nothing is gathered or run until prepare(). Returns our experiment id. */
@@ -133,8 +145,7 @@ export function createExperiment(actor: Actor, meta: Meta, input: z.input<typeof
     const id = await R.insert(c.q, c.tenantId, { createdBy: c.userId, modelType: p.modelType, brief: p.brief, audience: p.audience, inputs: p.inputs, studyId: p.studyId, competitors: p.competitors });
     // The brief and audience are the business's own words: kept out of the audit log and events.
     await audit(c.q, { action: "research.experiment_created", targetType: "research_experiment", targetId: id, ip: meta.ip, userAgent: meta.userAgent,
-      metadata: { modelType: p.modelType, personaCount: p.inputs.personaCount, rounds: p.inputs.rounds, competitors: p.competitors.length,
-        ...(p.modelType === "ad_test" ? { ads: p.inputs.ads.length, images: p.inputs.ads.filter((x) => x.format === "image").length } : { options: p.inputs.options.length }) } });
+      metadata: auditShape(p) });
     await publish(c.q, { type: "research.experiment_created", payload: { experimentId: id, modelType: p.modelType } });
     return ok({ experimentId: id }, "Experiment saved");
   });
@@ -266,7 +277,7 @@ async function viewOf(c: Ctx, e: R.Experiment, g: L.FocusGroupRow, s: ResearchSe
   const prof = profileFor(e.modelType), cap = await planCap(c, s);
   return {
     experimentId: e.id, status: g.status, approvedAt: g.approvedAt, groups: [...groups].map(([name, count]) => ({ name, count })), personas,
-    limits: { min: prof.panel.min, max: Math.min(prof.panel.max, cap.maxPersonas), step: prof.panel.step ?? null, planMax: cap.maxPersonas, maxRounds: Math.min(prof.maxRounds, cap.maxRounds) },
+    limits: { min: prof.panel.min, max: Math.min(prof.panel.max, cap.maxPersonas), step: stepFor(e.modelType, e.inputs) > 1 ? stepFor(e.modelType, e.inputs) : null, planMax: cap.maxPersonas, maxRounds: Math.min(prof.maxRounds, cap.maxRounds) },
   };
 }
 
@@ -368,7 +379,7 @@ export async function approveFocusGroup(actor: Actor, meta: Meta, experimentId: 
     const g = (await L.focusGroup(c.q, c.tenantId, e.id, true)) ?? refuse("This experiment doesn’t have a focus group yet. Prepare it first.");
     if (g.status === "approved") refuse("This focus group is already approved.");
     const size = g.members.length;
-    const problem = panelProblem(e.modelType, size);
+    const problem = panelProblem(e.modelType, size, e.inputs);
     if (problem) refuse(problem);
     const cap = await planCap(c, s);
     if (size > cap.maxPersonas) refuse(`Your plan allows up to ${cap.maxPersonas} personas in a focus group. Remove some, or upgrade your plan.`);
@@ -688,8 +699,9 @@ async function prep(e: R.Experiment): Promise<Again> {
     const facts = await audienceFacts(q).catch(() => null);
     const grounding = await L.groundingFor(q, e.tenantId, e.modelType);
     const prof = profileFor(e.modelType), cap = capFor(s, (await getTenant(q, e.tenantId))?.planKey ?? null);
-    let n = Math.max(prof.panel.min, Math.min(panelView(e.inputs).personaCount, cap.maxPersonas, prof.panel.max));
-    if (prof.panel.step) n = Math.max(prof.panel.step, n - (n % prof.panel.step));
+    let n = Math.max(prof.panel.min, Math.min(panelSize(e.inputs), cap.maxPersonas, prof.panel.max));
+    const step = stepFor(e.modelType, e.inputs);
+    if (step > 1) n = Math.max(step, n - (n % step));
     const members: { personaId: string; groupName: string }[] = [];
     for (const grp of spread(n, segmentsFor(e.audience, panelView(e.inputs)))) {
       const said = grounding.find((x) => x.segment.toLowerCase() === grp.name.toLowerCase());

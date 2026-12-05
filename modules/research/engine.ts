@@ -2,6 +2,7 @@ import type { ModelType } from "./types";
 import type { EngineFactory, ResearchEngine } from "./contract";
 import { mockEngine } from "./adapters/mock";
 import { tinytroupeEngine } from "./adapters/tinytroupe";
+import { concordiaEngine, concordiaConfigured } from "./adapters/concordia";
 
 /** Picks the engine adapter for each research model. Server-side only: which engine ran is never shown to a business. */
 
@@ -11,19 +12,24 @@ import { tinytroupeEngine } from "./adapters/tinytroupe";
  */
 export const ENGINE_FACTORIES: Record<string, EngineFactory> = {
   mock: (o) => mockEngine(o),
+  concordia: (o) => concordiaEngine(o),
   tinytroupe: (o) => tinytroupeEngine(o),
 };
 
-/** Which engine runs each research model. The panel models use the mock until their engine services are live. */
-const ROUTES: Record<ModelType, string> = { buyer_panel: "mock", scenario_simulation: "mock", social_reaction: "mock", market_simulation: "mock", ad_test: "tinytroupe" };
+/** The TinyTroupe service is configured: its URL and the shared service token (32+ characters). */
+export function tinytroupeConfigured(env: Record<string, string | undefined> = process.env): boolean {
+  return !!env.RESEARCH_TINYTROUPE_URL && !!env.ENGINE_SERVICE_TOKEN && env.ENGINE_SERVICE_TOKEN.length >= 32;
+}
 
-/** An engine whose service isn't configured yet falls back to the mock (demo data, clearly labelled as such). */
-const configured: Record<string, () => boolean> = {
-  tinytroupe: () => !!process.env.RESEARCH_TINYTROUPE_URL && !!process.env.ENGINE_SERVICE_TOKEN,
-};
-export function routeFor(modelType: ModelType): string {
-  const key = ROUTES[modelType];
-  return configured[key] && !configured[key]() ? "mock" : key;
+/**
+ * Which engine runs each research model. A model moves to its engine only once that engine's service is configured
+ * (URL and token in the environment); until then it stays on the demo engine. Read at call time, so config changes
+ * need no code change.
+ */
+export function routeFor(modelType: ModelType, env: Record<string, string | undefined> = process.env): string {
+  if (modelType === "idea_test" && concordiaConfigured(env)) return "concordia";
+  if (modelType === "ad_test" && tinytroupeConfigured(env)) return "tinytroupe";
+  return "mock";
 }
 
 const engines = new Map<string, ResearchEngine>();

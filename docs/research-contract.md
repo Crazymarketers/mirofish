@@ -9,12 +9,13 @@ The app side of research: a business runs a brief past one of four research mode
 | `modelType` | Shown to a business as | Engine (server and super admin only) |
 | --- | --- | --- |
 | `buyer_panel` | Buyer panel | TinyTroupe, once its service is live |
-| `scenario_simulation` | Scenario simulation | Concordia |
+| `idea_test` | Idea test | Concordia (replaced Scenario simulation, 2026-12-04) |
 | `social_reaction` | Social reaction | MiroFish engine |
 | `market_simulation` | Market simulation | AgentSociety |
 | `ad_test` | Ad test | TinyTroupe (`modules/research/adapters/tinytroupe.ts`) when `RESEARCH_TINYTROUPE_URL` and `ENGINE_SERVICE_TOKEN` are set, else the mock |
 
-All four route to the mock engine today (`modules/research/engine.ts`, `ROUTES`). Engine names never reach a business:
+All four route to the mock engine today, except the Idea test, which goes to Concordia once `RESEARCH_CONCORDIA_URL` and
+`ENGINE_SERVICE_TOKEN` are set (`modules/research/engine.ts`, `routeFor`). Engine names never reach a business:
 `getResults` returns `businessView()`, which drops `engine`, `engineCommit`, `llmModel` and `cost` from the run metadata.
 
 ## What screens call (`modules/research/index.ts`)
@@ -44,6 +45,23 @@ To add an engine: write the adapter in `modules/research/adapters/`, add it to `
 `ROUTES`. `tests/research/engine-contract.test.ts` then runs it through a full experiment for every model it supports and
 checks it returns a valid `ResearchResult`. An HTTP adapter maps onto the engine services' contract: `POST /runs`
 (createExperiment + run), `GET /runs/{id}` with the tenant header (getStatus, getResults).
+
+## The Idea test (`modules/research/models/idea-test`)
+
+Design: `docs/superpowers/specs/2026-12-04-idea-test-design.md`. Its own inputs (`IdeaTestInputsSchema`: problem, B2B or
+B2C, proposed price and pricing model, 3 to 6 price points or 0.6×/1×/1.4×/2× derived, alternatives with "doing nothing"
+always added, features, segments, 10 to 60 personas in threes for B2B, 3/6/12-month horizon) and its own results section
+(`ResearchResult.ideaTest`: viability, pricing, best customers, barriers, switching, features, retention, sceptic
+challenge, B2B buying group, product changes, validation scenarios, predictions for the learning loop). Migration
+`0039_research_idea_test.sql` swaps `scenario_simulation` for `idea_test` in the model type check.
+
+It plugs into the shared research layer like any model: `panelView()` shows the layer its tested prices as options
+("$99 a month") plus its segments, questions and 1 to 3 discussion rounds; `models/idea-test/profile.ts` registers
+`IDEA_TEST_PROFILE` (estimate from the plan shape, 10 to 60 personas, a panel step of 3 for B2B only, so the layer's
+`panel.step` may be a function of the inputs). Adapter: `adapters/concordia.ts` sends the approved focus group by key,
+the evidence without links, the protocol and the accepted token cap, and returns the scenario's protocol transcript
+(links and phone numbers the business didn't write are scrubbed from it) with `price_acceptance` findings per tested
+price and `purchase_intent` at the proposed price. Scenario: `engines/concordia/service/scenarios/idea_test.py`.
 
 ## The standard ResearchResult (`modules/research/types.ts`)
 
